@@ -1,7 +1,7 @@
 """Shared fixtures for pseudotest tests.
 
 The ``ws`` fixture builds a self-contained workspace for end-to-end tests: mock executables, input files and a YAML
-test file, and runs the ``pseudotest`` and ``pseudotest-update`` entry points on them.
+test file, and runs the entry points of the commands on them.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from typing import Any, NamedTuple
 import pytest
 
 from pseudotest import matchers
+from pseudotest.cli_compare import main as compare_main
 from pseudotest.cli_run import main
 from pseudotest.cli_update import main as update_main
 from pseudotest.config import yaml
@@ -142,6 +143,11 @@ class Workspace:
     def update(self, mode: str, *args: str, test_file: Path | None = None) -> RunResult:
         """Run ``pseudotest-update`` in *mode* (``-t``, ``-r`` or ``-R``) on the test file."""
         return self._call(update_main, [str(test_file or self.test_file), "-D", str(self.bin), mode, *args])
+
+    def compare(self, *args: str, test_file: Path | None = None) -> RunResult:
+        """Run ``pseudotest-compare`` on the test file, with ``bin/`` as the baseline and ``new/`` as the candidate."""
+        builds = ["--baseline", str(self.bin), "--candidate", str(self.root / "new")]
+        return self._call(compare_main, [str(test_file or self.test_file), *builds, *args])
 
     def run_output(self) -> str:
         """Return the standard output written since the last call, e.g. by a run made with the Python API."""

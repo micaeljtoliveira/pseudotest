@@ -5,6 +5,11 @@ All notable changes to `pseudotest` are listed here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `pseudotest-compare` runs a test with two builds, the baseline and the candidate, and checks that they write the same
+  files, byte for byte. A masks file hides the text that legitimately changes, such as a date or a version.
+
 ## [1.0.0] - 2026-11-02
 
 First stable release. Its public API, listed in the [Reference](docs/reference.md#public-api), follows semantic

@@ -47,6 +47,7 @@ docs = [
 [project.scripts]
 pseudotest = "pseudotest.cli_run:main"
 pseudotest-update = "pseudotest.cli_update:main"
+pseudotest-compare = "pseudotest.cli_compare:main"
 
 [project.urls]
 Homepage = "https://github.com/micaeljtoliveira/pseudotest"

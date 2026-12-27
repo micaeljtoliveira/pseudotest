@@ -1,0 +1,414 @@
+"""Comparison of the output files of two builds, for ``pseudotest-compare``.
+
+The ``BuildComparator`` class runs the inputs of a test with two builds, the baseline and the candidate, and compares
+every file they write byte for byte, except for the text hidden by :mod:`pseudotest.masks`. The matches of the test
+are not evaluated.
+"""
+
+import hashlib
+import logging
+import os
+import shutil
+import tempfile
+from dataclasses import dataclass, field
+from itertools import islice, zip_longest
+from pathlib import Path
+from typing import Any
+
+from pseudotest.config import TestConfig, yaml
+from pseudotest.exceptions import ExitCode, UsageError
+from pseudotest.executor import TestExecutor
+from pseudotest.formatting import Colors, display_failure_details, display_match_status, indent
+from pseudotest.masks import Mask, load_masks, mask_text
+
+SIDES = ("baseline", "candidate")
+
+# Written by TestExecutor in the working directory. They are not output files, and often hold times.
+_STREAMS = {"stdout", "stderr"}
+
+# Longest line displayed; the report has the whole line
+_DISPLAY_WIDTH = 160
+
+# Number of bytes of the binary files compared at once
+_CHUNK = 65536
+
+
+@dataclass(frozen=True)
+class FileDifference:
+    """How an output file differs between the two builds.
+
+    Attributes:
+        file: Path of the file, relative to the working directory
+        kind: ``"text"``, ``"binary"``, ``"only in baseline"`` or ``"only in candidate"``
+        position: 1-based number of the first line, or byte for a binary file, that differs
+        count: Number of lines, or bytes, that differ
+        baseline: The first line that differs as written by the baseline, ``None`` if there is no such line
+        candidate: The same for the candidate
+    """
+
+    file: str
+    kind: str
+    position: int | None = None
+    count: int | None = None
+    baseline: str | None = None
+    candidate: str | None = None
+
+    def details(self) -> list[str]:
+        """Return the lines describing the difference in the output."""
+        file = _printable(self.file)
+        if self.kind == "binary":
+            return [f"{file}: binary files differ from byte {self.position} ({self.count} bytes differ)"]
+        if self.kind != "text":
+            return [f"{file}: {self.kind}"]
+        return [
+            f"{file}:{self.position}: first of {self.count} different lines",
+            f"  baseline  : {_display_line(self.baseline)}",
+            f"  candidate : {_display_line(self.candidate)}",
+        ]
+
+    def report_entry(self) -> dict[str, Any]:
+        """Return the entry of the difference in the report."""
+        entry: dict[str, Any] = {"kind": self.kind}
+        if self.kind == "binary":
+            entry.update({"byte": self.position, "count": self.count})
+        elif self.kind == "text":
+            lines = [None if line is None else _printable(line) for line in (self.baseline, self.candidate)]
+            entry.update({"line": self.position, "count": self.count, "baseline": lines[0], "candidate": lines[1]})
+        return entry
+
+
+def _display_line(line: str | None) -> str:
+    """Return *line* on one line of printable characters, shortened if it is too long."""
+    if line is None:
+        return "(no such line)"
+    text = ascii(line)
+    return text if len(text) <= _DISPLAY_WIDTH else f"{text[:_DISPLAY_WIDTH]}..."
+
+
+@dataclass
+class InputComparison:
+    """Outcome of one input run with the two builds.
+
+    Attributes:
+        name: Name of the input
+        expected_failure: Whether the executable is expected to fail
+        exit_codes: Exit code with each build, ``None`` when it timed out or could not run
+        differences: Differences between the output files
+        outputs: SHA-256 of each file written with the baseline by this input, computed after masking
+    """
+
+    name: str
+    expected_failure: bool
+    exit_codes: dict[str, int | None]
+    differences: list[FileDifference] = field(default_factory=list)
+    outputs: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def same_execution(self) -> bool:
+        """Whether both builds ran to completion, with the same exit code."""
+        baseline, candidate = (self.exit_codes[side] for side in SIDES)
+        return baseline is not None and baseline == candidate
+
+    @property
+    def passed(self) -> bool:
+        """Whether the two builds cannot be told apart."""
+        return self.same_execution and not self.differences
+
+    @property
+    def unexpected(self) -> bool:
+        """Whether both builds ended in the same way, but not as the test expects."""
+        return self.same_execution and (self.exit_codes["baseline"] != 0) != self.expected_failure
+
+
+@dataclass
+class ComparisonSummary:
+    """Outcome of the comparison of a test."""
+
+    name: str
+    enabled: bool = True
+    inputs: list[InputComparison] = field(default_factory=list)
+
+    @property
+    def nothing_ran(self) -> bool:
+        """Whether no input that should succeed did, in which case identical outputs do not show anything."""
+        to_succeed = [result for result in self.inputs if not result.expected_failure]
+        return bool(to_succeed) and all(result.exit_codes["baseline"] != 0 for result in to_succeed)
+
+    @property
+    def passed(self) -> bool:
+        """Whether the two builds give the same outputs."""
+        return not self.nothing_ran and all(result.passed for result in self.inputs)
+
+    @property
+    def exit_code(self) -> int:
+        """Exit code of the command."""
+        return ExitCode.OK if self.passed else ExitCode.TEST_FAILURE
+
+
+def compare_contents(path: str, baseline: bytes, candidate: bytes, masks: list[Mask]) -> FileDifference | None:
+    """Compare the contents of a file written by the two builds.
+
+    Files with a null byte are binary: masks do not apply to them. The lines of the others are separated by ``\\n``
+    only, so that any other change, such as a trailing space or a missing last newline, is a difference.
+
+    Returns:
+        The difference, or ``None`` if the contents are the same after masking.
+    """
+    if baseline == candidate:
+        return None
+    if b"\0" in baseline or b"\0" in candidate:
+        return _compare_binaries(path, baseline, candidate)
+
+    texts = [_decode(content) for content in (baseline, candidate)]
+    masked = [mask_text(path, text, masks).split("\n") for text in texts]
+    numbers = [i for i, (a, b) in enumerate(zip_longest(*masked)) if a != b]
+    if not numbers:
+        return None
+    first = [next(islice(text.split("\n"), numbers[0], None), None) for text in texts]
+    return FileDifference(path, "text", numbers[0] + 1, len(numbers), first[0], first[1])
+
+
+def _compare_binaries(path: str, baseline: bytes, candidate: bytes) -> FileDifference:
+    """Return the difference between two contents that are not the same, byte by byte."""
+    first = count = 0
+    # Chunks that are the same are skipped at once, as going through the bytes one by one is slow
+    for offset in range(0, max(len(baseline), len(candidate)), _CHUNK):
+        chunks = [content[offset : offset + _CHUNK] for content in (baseline, candidate)]
+        if chunks[0] != chunks[1]:
+            for position, (a, b) in enumerate(zip_longest(*chunks), offset + 1):
+                if a != b:
+                    first = first or position
+                    count += 1
+    return FileDifference(path, "binary", first, count)
+
+
+def _decode(content: bytes) -> str:
+    """Decode a text file as UTF-8, like the masks file, keeping any invalid byte so that no difference is lost."""
+    return content.decode("utf-8", "surrogateescape")
+
+
+def _printable(text: str) -> str:
+    """Return *text*, a line or a path, with the bytes that are not valid UTF-8 escaped, as they cannot be written."""
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+
+
+def _masked_digest(path: str, content: bytes, masks: list[Mask]) -> str:
+    """Return the SHA-256 of a file, computed after masking unless it is binary."""
+    if b"\0" not in content:
+        content = mask_text(path, _decode(content), masks).encode("utf-8", "surrogateescape")
+    return hashlib.sha256(content).hexdigest()
+
+
+def _output_files(work_dir: Path) -> set[str]:
+    """Return the relative paths of the output files of *work_dir*, including symbolic links."""
+    files = (file for file in work_dir.rglob("*") if file.is_symlink() or file.is_file())
+    return {file.relative_to(work_dir).as_posix() for file in files} - _STREAMS
+
+
+def _read_output(file: Path) -> bytes | None:
+    """Return the content of an output file, or ``None`` if it does not exist.
+
+    A symbolic link is described by its target. Links into the working directory are broken once it has been renamed,
+    and the files they point to are compared anyway.
+    """
+    if file.is_symlink():
+        return b"symbolic link to " + os.fsencode(file.readlink())
+    return file.read_bytes() if file.is_file() else None
+
+
+class BuildComparator:
+    """Run the inputs of a test with two builds and compare their output files.
+
+    Args:
+        colors: Terminal colour helper (default: auto-detect TTY).
+    """
+
+    def __init__(self, colors: Colors | None = None):
+        self.colors = colors or Colors()
+        self.executor = TestExecutor(keep_input=True)
+        self.masks: list[Mask] = []
+        # Digests of the files left by the previous input with each build, by path
+        self._previous: dict[str, tuple[str | None, ...]] = {}
+
+    def run(
+        self,
+        test_file_path: str,
+        baseline_directory: str,
+        candidate_directory: str,
+        masks_file: str | None = None,
+        preserve_workdir: bool = False,
+        timeout: int = 600,
+        report_file: str | None = None,
+    ) -> ComparisonSummary:
+        """Compare the two builds on every input of a test.
+
+        Args:
+            test_file_path: Path to YAML test configuration file
+            baseline_directory: Directory containing the executables of the baseline
+            candidate_directory: Directory containing the executables of the candidate
+            masks_file: Optional path of the masks file
+            preserve_workdir: Whether to preserve the temporary working directories
+            timeout: Timeout of each execution in seconds
+            report_file: Optional path to write a YAML report
+
+        Returns:
+            The summary of the comparison, whose ``exit_code`` is the exit code of the command
+        """
+        test_config = TestConfig()
+        test_config.load(Path(test_file_path))
+        self.masks = load_masks(Path(masks_file)) if masks_file else []
+        self._previous = {}
+        summary = ComparisonSummary(test_config.data["Name"], enabled=test_config.data.get("Enabled", True))
+        print(f"{self.colors.BLUE}***** {summary.name} *****{self.colors.RESET}")
+
+        if summary.enabled:
+            test_config.validate()
+            _check_executables(test_config)
+            builds = {"baseline": Path(baseline_directory), "candidate": Path(candidate_directory)}
+            self._run_inputs(
+                test_config, Path(test_file_path).resolve().parent, builds, timeout, preserve_workdir, summary
+            )
+            self._print_summary(summary)
+        else:
+            print("Test disabled: skipping test")
+
+        if report_file:
+            _write_report(report_file, test_file_path, summary)
+        return summary
+
+    def _run_inputs(
+        self,
+        test_config: TestConfig,
+        test_directory: Path,
+        builds: dict[str, Path],
+        timeout: int,
+        preserve_workdir: bool,
+        summary: ComparisonSummary,
+    ) -> None:
+        """Run and compare every input, adding the outcomes to *summary*."""
+        root = Path(tempfile.mkdtemp(prefix="pseudotest_"))
+        print(f"Using workdir: {root}")
+        print("Inputs:")
+        try:
+            for side in SIDES:
+                (root / side).mkdir()
+            for input_name in test_config.data["Inputs"]:
+                scope = test_config.input_scope(input_name)
+                result = InputComparison(input_name, scope.get("ExpectedFailure", False), {})
+                for side in SIDES:
+                    # Both builds run in the same place, as some programs write the path of their working directory
+                    work_dir = (root / side).rename(root / "run")
+                    # Failures are compared, not displayed, so the executor is told to expect them
+                    self.executor.execute(
+                        scope, Path(input_name), test_directory, builds[side], work_dir, True, timeout
+                    )
+                    result.exit_codes[side] = self.executor.exit_code
+                    work_dir.rename(root / side)
+                self._compare_outputs(root, result, (test_directory / input_name).read_bytes())
+                self._display(result)
+                summary.inputs.append(result)
+        finally:
+            if preserve_workdir:
+                logging.debug(f"Preserved working directory: {root}")
+            else:
+                shutil.rmtree(root, ignore_errors=True)
+                logging.debug(f"Removed working directory: {root}")
+
+    def _compare_outputs(self, root: Path, result: InputComparison, input_content: bytes) -> None:
+        """Compare the files of the working directories, and add their differences to *result*.
+
+        The inputs of a test share a working directory, so a file that both builds left as it was after the previous
+        input is skipped: its differences were reported for the input that made them. The copy of the input, whose
+        original content is *input_content*, is only an output if the program changed it.
+        """
+        current: dict[str, tuple[str | None, ...]] = {}
+        for path in sorted(_output_files(root / "baseline") | _output_files(root / "candidate")):
+            contents = [_read_output(root / side / path) for side in SIDES]
+            if path == self.executor.input_copy and contents == [input_content, input_content]:
+                continue
+            current[path] = tuple(None if c is None else hashlib.sha256(c).hexdigest() for c in contents)
+            if current[path] == self._previous.get(path):
+                continue
+            baseline, candidate = contents
+            if baseline is not None:
+                result.outputs[path] = _masked_digest(path, baseline, self.masks)
+            if baseline is None or candidate is None:
+                kind = "only in candidate" if baseline is None else "only in baseline"
+                result.differences.append(FileDifference(path, kind))
+            elif difference := compare_contents(path, baseline, candidate, self.masks):
+                result.differences.append(difference)
+        # The next inputs must not see the copy of this one
+        for side in SIDES:
+            (root / side / self.executor.input_copy).unlink(missing_ok=True)
+        current.pop(self.executor.input_copy, None)
+        self._previous = current
+
+    def _display(self, result: InputComparison) -> None:
+        """Print the outcome of an input and, when the builds differ, why."""
+        display_match_status(result.name, result.passed, indent_level=1, colors=self.colors)
+        details = []
+        if not result.same_execution:
+            codes = ", ".join(f"{side} {_execution_text(result.exit_codes[side])}" for side in SIDES)
+            details.append(f"Execution: {codes}")
+        for difference in result.differences:
+            details += difference.details()
+        if details:
+            display_failure_details(details, indent_level=1)
+        if result.unexpected:
+            outcome = "succeeded" if result.expected_failure else f"failed (exit code {result.exit_codes['baseline']})"
+            print(f"{indent(2)}Warning: unexpectedly {outcome} with both builds")
+
+    @staticmethod
+    def _print_summary(summary: ComparisonSummary) -> None:
+        """Print the numbers of inputs, of those that differ, and of those that did not end as expected."""
+        print("Comparison Summary:")
+        print(f"{indent(1)}Total inputs       : {len(summary.inputs):-5}")
+        print(f"{indent(1)}Different inputs   : {sum(not result.passed for result in summary.inputs):-5}")
+        print(f"{indent(1)}Unexpected outcomes: {sum(result.unexpected for result in summary.inputs):-5}")
+        if summary.nothing_ran:
+            print("No input ran successfully with the baseline: the comparison fails, as it shows nothing")
+
+
+def _check_executables(test_config: TestConfig) -> None:
+    """Check that the executables are looked up in the directories of the builds.
+
+    Raises:
+        UsageError: If an executable has an absolute path, which would be the same program with both builds
+    """
+    for input_name in test_config.data["Inputs"]:
+        executable = test_config.input_scope(input_name).get("Executable")
+        if executable and Path(executable).is_absolute():
+            raise UsageError(f"Executable '{executable}' has an absolute path: both builds would run the same program")
+
+
+def _execution_text(exit_code: int | None) -> str:
+    """Describe how an execution ended."""
+    return "did not complete" if exit_code is None else f"exit code {exit_code}"
+
+
+def _write_report(report_file: str, test_file_path: str, summary: ComparisonSummary) -> None:
+    """Append the YAML report of the comparison to *report_file*."""
+    inputs = {
+        result.name: {
+            "ExpectedFailure": result.expected_failure,
+            "Exit codes": dict(result.exit_codes),
+            "status": "pass" if result.passed else "fail",
+            "Differences": {
+                _printable(difference.file): difference.report_entry() for difference in result.differences
+            },
+            "Outputs": {_printable(path): digest for path, digest in result.outputs.items()},
+        }
+        for result in summary.inputs
+    }
+    report = {
+        test_file_path.removeprefix("./"): {
+            "Name": summary.name,
+            "Enabled": summary.enabled,
+            "status": "pass" if summary.passed else "fail",
+            "Inputs": inputs,
+        }
+    }
+    with Path(report_file).open("a") as f:
+        f.write("---\n")
+        yaml.dump(report, f)
+    logging.info(f"Report written to {report_file}")

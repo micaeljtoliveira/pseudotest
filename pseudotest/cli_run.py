@@ -71,9 +71,13 @@ def handle_errors(run: Callable[[], int], verbosity_level: int) -> int:
 
 
 def add_common_arguments(
-    parser: argparse.ArgumentParser, *, timeout_flags: tuple[str, ...], report_flags: tuple[str, ...]
+    parser: argparse.ArgumentParser,
+    *,
+    timeout_flags: tuple[str, ...],
+    report_flags: tuple[str, ...],
+    directory: bool = True,
 ) -> None:
-    """Add the arguments shared by ``pseudotest`` and ``pseudotest-update`` to *parser*.
+    """Add the arguments shared by the commands to *parser*.
 
     The flags of the timeout and of the report differ between the commands, as ``-t`` and ``-r`` select the update mode
     of ``pseudotest-update``.
@@ -82,10 +86,12 @@ def add_common_arguments(
         parser: Parser of the command
         timeout_flags: Flags of the timeout option
         report_flags: Flags of the report option
+        directory: Whether to add the option giving the directory of the executables
     """
     parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("test_file", help="YAML file describing the test to run")
-    parser.add_argument("-D", "--directory", default=".", help="Directory containing the executables")
+    if directory:
+        parser.add_argument("-D", "--directory", default=".", help="Directory containing the executables")
     parser.add_argument("-p", "--preserve", action="store_true", help="Preserve working directory after test")
     parser.add_argument(
         *timeout_flags,

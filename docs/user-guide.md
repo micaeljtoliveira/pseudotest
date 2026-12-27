@@ -20,6 +20,7 @@ Typical uses:
 - Checking numeric outputs, log messages, file sizes and directory contents
 - CI checks of numerical stability and of expected failures
 - Updating references with `pseudotest-update` after an intended change
+- Checking with `pseudotest-compare` that a refactoring changes no output at all
 
 ## Install
 
@@ -600,6 +601,57 @@ multi:
   - 1e-6
   - 0.0038
 ```
+
+## Comparing two builds
+
+`pseudotest-compare` runs a test with two builds of a program, and checks that they write the same files, byte for byte.
+Use it to show that a change, such as a refactoring, does not alter any result: unlike the matches, which it ignores, it
+sees every digit of every file.
+
+```bash
+pseudotest-compare test.yaml --baseline ./bin-old --candidate ./bin-new
+```
+
+Each build has its own working directory, in which the inputs run in the order they are listed, as with `pseudotest`.
+After each input, the files of the two directories are compared:
+
+```
+Inputs:
+  case_01.in                                               [ OK ]
+  case_02.in                                               [FAIL]
+    ---------------------------------------------
+    output.txt:12: first of 3 different lines
+      baseline  : 'Energy: -42.50001'
+      candidate : 'Energy: -42.50002'
+    ---------------------------------------------
+```
+
+- A difference is reported for the input that made it, and not again for the next ones if they leave the file as it is.
+  A file that a later input changes, e.g. by appending to it, is compared again as a whole.
+- `stdout` and `stderr` are not compared, and neither is the input file, unless the program changes it.
+- The exit codes must be the same, and no execution can time out. When both builds end in the same way, but not as the
+  test expects, the input passes with a warning. The comparison fails if no input that should succeed does with the
+  baseline.
+
+Two builds are only expected to agree to the last digit if they use the same compiler, options and libraries, and run on
+the same machine.
+
+### Ignoring dates and versions
+
+Text that legitimately changes from one run to the next is hidden with a masks file, given with `--masks`. It is a list
+of masks, each with a pattern for the files it applies to and a regular expression. Only the text matched by the
+groups of the expression, in parentheses, is ignored, for every match in the line, and the rest of the line is still
+compared:
+
+```yaml
+- file: "*.dat"
+  line: 1
+  mask: '^# Written by solver (\S+) on (\d{4}-\d{2}-\d{2})$'
+- file: "logs/*"
+  mask: 'Elapsed time: +(\S+)'
+```
+
+A line that the expression does not match is compared as it is. Without `line`, every line of the file is masked.
 
 ## MPI execution
 

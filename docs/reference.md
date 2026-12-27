@@ -133,6 +133,40 @@ pseudotest-update TEST_FILE (-t | -r | -R) [-D DIRECTORY] [-o FILE] [-p] [--time
 Exactly one of `-t`, `-r` and `-R` must be given. As they select the update mode, the timeout and the report only have
 long options, `--timeout` and `--report`, which are `-t` and `-r` for `pseudotest`.
 
+### `pseudotest-compare`
+
+```bash
+pseudotest-compare TEST_FILE -b DIR -c DIR [-m FILE] [-p] [-t TIMEOUT] [-r FILE] [-v | -vv]
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `TEST_FILE` | — | YAML test file to run; its matches are ignored |
+| `-b, --baseline DIR` | — | Directory containing the executables of the baseline |
+| `-c, --candidate DIR` | — | Directory containing the executables of the candidate |
+| `-m, --masks FILE` | — | YAML file describing the text to ignore, see [Masks file](#masks-file) |
+| `-p, --preserve` | off | Keep the working directories, `baseline` and `candidate`, after the run |
+| `-t, --timeout TIMEOUT` | `600` | Timeout of each execution, in seconds |
+| `-r, --report FILE` | — | Append a YAML report of the comparison to `FILE` |
+| `-v`, `-vv`, `-V` | — | As for `pseudotest` |
+
+Every file that the inputs leave in the working directory is compared, except `stdout`, `stderr`, and the copy of the
+input file if the program does not change it. Empty directories are ignored, and symbolic links are compared by their
+target. A file with a null byte is binary: masks do not apply to it. The others are read as UTF-8, and bytes that are
+not valid are kept.
+
+An `Executable` with an absolute path is a usage error, as both builds would run the same program.
+
+#### Masks file
+
+A YAML list, each element of which has these parameters:
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `file` | string | required | Pattern for the paths of the files, relative to the working directory, in which `*` also matches `/`, `?` any character and `[abc]` one of a set; case-sensitive |
+| `line` | int | every line | 1-based number of the only line masked |
+| `mask` | string | required | Python regular expression, searched in the line. The text matched by its groups is ignored, for every match in the line; it must have at least one |
+
 ## Environment variables
 
 | Variable | Description |
@@ -153,9 +187,9 @@ The flag giving the number of processes depends on the launcher:
 
 | Code | Meaning |
 |---|---|
-| `0` | All executions and matches passed, or the test is disabled |
-| `1` | At least one execution or match failed |
-| `2` | Usage error: invalid command line, test file missing or invalid, executable, input or extra file missing |
+| `0` | All executions and matches passed, the two builds compared are the same, or the test is disabled |
+| `1` | At least one execution or match failed, or the two builds compared differ |
+| `2` | Usage error: invalid command line, test or masks file missing or invalid, executable, input or extra file missing |
 | `3` | Runtime error (reserved, not used yet) |
 | `99` | Internal error, i.e. a bug in pseudotest; use `-vv` to see the traceback |
 
@@ -204,17 +238,52 @@ tests/solver.yaml:
   broadcast elements appear under their own names.
 - A disabled test has `Enabled: false` and no inputs.
 
+### Report of a comparison
+
+The document of `pseudotest-compare` lists the differences instead of the matches:
+
+```yaml
+---
+tests/solver.yaml:
+  Name: Solver regression suite
+  Enabled: true
+  status: fail
+  Inputs:
+    case_01.in:
+      ExpectedFailure: false
+      Exit codes:
+        baseline: 0
+        candidate: 0
+      status: fail
+      Differences:
+        output.txt:
+          kind: text
+          line: 12
+          count: 3
+          baseline: 'Energy: -42.50001'
+          candidate: 'Energy: -42.50002'
+      Outputs:
+        output.txt: 5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03
+```
+
+- An exit code is empty when the execution timed out or could not start.
+- The `kind` of a difference is `text`, with the first `line` that differs, the `count` of lines that do, and that line
+  in both files, empty when a file is shorter; `binary`, with the first `byte` that differs and the `count` of bytes; or
+  `only in baseline` or `only in candidate`.
+- `Outputs` has the SHA-256 of each file that the input wrote or changed with the baseline, computed after replacing the
+  masked text, so that it does not depend on it.
+
 ## Public API
 
 From version 1.0.0, `pseudotest` follows [semantic versioning](https://semver.org/): a change that is not backward
 compatible needs a new major version. Its public API is:
 
-- the command-line tools `pseudotest` and `pseudotest-update` (also `python -m pseudotest`), with their options and
-  exit codes;
-- the format of the test files, and the match parameters;
+- the command-line tools `pseudotest`, `pseudotest-update` and `pseudotest-compare` (also `python -m pseudotest`), with
+  their options and exit codes;
+- the format of the test files, with the match parameters, and of the masks files;
 - the format of the reports;
 - the Python names exported by the `pseudotest` package: `PseudoTestRunner`, `RunSummary`, `MatchResult`,
-  `UpdateMode`, `Colors`, `ReportWriter`, `main` and `update_main`, and, for new match types,
+  `UpdateMode`, `Colors`, `ReportWriter`, `main`, `update_main` and `compare_main`, and, for new match types,
   `register_match_handler` and `ExtractionError`.
 
 The modules of the package and everything they contain are internal, except for these names, and can change in any
