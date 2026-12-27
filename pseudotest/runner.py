@@ -66,7 +66,8 @@ class PseudoTestRunner:
             if isinstance(node, MatchGroup):
                 report[node.name] = self.run_matches(node.children, work_dir, left_files, nested_level)
             else:
-                report.update(self._run_leaf_match(node, work_dir, left_files, nested_level))
+                entries = self._run_leaf_match(node, work_dir, left_files, nested_level)
+                report.update({node.name: entries} if node.nested else entries)
         return report
 
     @staticmethod
@@ -178,8 +179,15 @@ class PseudoTestRunner:
         report_inputs: dict[str, Any] = {}
         if self.summary.enabled:
             test_config.validate()
+            test_directory = test_config_file.resolve().parent
             for input_filename in test_config.data["Inputs"]:
                 self._parse_matches(test_config, input_filename)
+                self.executor.check_files(
+                    test_config.input_scope(input_filename),
+                    Path(input_filename),
+                    test_directory,
+                    Path(executable_directory),
+                )
 
             with working_directory(preserve_workdir) as work_dir:
                 print("Inputs:")
@@ -188,7 +196,7 @@ class PseudoTestRunner:
                     report_inputs[input_filename] = self._run_input(
                         test_config,
                         input_filename,
-                        test_config_file.resolve().parent,
+                        test_directory,
                         Path(executable_directory),
                         work_dir,
                         timeout,

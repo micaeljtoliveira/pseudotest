@@ -91,7 +91,8 @@ the number of MPI processes (`Processors`), and whether the executable must fail
   next ones, e.g. to restart from a previous calculation.
 - **Files of a previous input are not outputs.** A match fails if its file was written by a previous input and not by
   the one being checked. Otherwise, a program that writes nothing would pass with the files of the previous input. Add
-  `from_previous: true` to a match, or to a group, to check such a file on purpose. `count_files` counts all the files.
+  `from_previous: true` to a match, or to a group, to check such a file on purpose. Files reached by a symbolic link
+  outside the working directory are not recognised. `count_files` counts all the files.
 - **Files are copied flat.** The input file and the `ExtraFiles`, given relative to the directory of the test file,
   are copied into the working directory under their file names, without their directories.
 - **The input file is removed after its run**, whatever the input method, so that it is not mistaken for an output.
@@ -302,7 +303,8 @@ Band Gap:
 ```
 
 If the number becomes longer, e.g. `-1.0342` or `11.0342`, it starts before the column. The match then fails, instead of
-reading `1.0342`. When the width of the output is not fixed, prefer `field`.
+reading `1.0342`. When the width of the output is not fixed, prefer `field`. Two numbers without a space between them
+cannot be told apart from a longer one, so the match fails too: make the program print a space.
 
 ### Complex number magnitude
 
@@ -411,7 +413,8 @@ Other reasons are, e.g., `'results.txt' not found`, `No line 10 in 'results.txt'
 
 When both the calculated and the reference values are numbers, they are compared numerically; otherwise they are
 compared as strings, and must be equal. Write the reference in quotes to compare it as a string although it looks like a
-number, e.g. a version or a hash: `1.10` and `1.1` are the same number, and so are `12e4` and `120000`.
+number, e.g. a version or a hash: `1.10` and `1.1` are the same number, and so are `12e4` and `120000`. A tolerance does
+not apply to a reference in quotes.
 
 Without `tol`, numbers must be equal. `tol` is an absolute tolerance:
 

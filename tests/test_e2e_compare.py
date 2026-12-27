@@ -198,6 +198,14 @@ class TestExecutions:
         # Extra files are only outputs if the program changes them
         assert ws.load_report()["Inputs"]["input.txt"]["Outputs"] == {}
 
+    def test_extra_file_of_a_previous_input_is_not_an_output(self, ws, builds):
+        ws.input("b.txt")
+        ws.config("Name: Test\nExecutable: mock.py\nInputs:\n  input.txt: {ExtraFiles: [test.yaml]}\n  b.txt:\n")
+        builds({"files": {}, "stdout": "a"}, {"files": {}, "stdout": "b"})
+        result = ws.compare("-r", str(ws.report))
+        assert result.rc == FAIL
+        assert ws.load_report()["Inputs"]["b.txt"]["Outputs"] == {}
+
     def test_same_directory(self, ws, builds):
         ws.mock()
         (ws.root / "new").rmdir()

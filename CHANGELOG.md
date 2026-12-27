@@ -7,19 +7,22 @@ All notable changes to `pseudotest` are listed here. The format is based on
 
 ### Changed
 
-**These fixes can make a test that passed fail, or stop with an error.** Such a test was not checking what it seemed to
-check:
+**These changes need a new major version, 2.0.0, as they can make a test that passed fail, or stop with an error.** In
+most cases, such a test was not checking what it seemed to check:
 
 - The whole test file is checked before the first input runs, and mistakes that were ignored are errors: an unknown key
   such as `Matchs:`, match parameters without a match name, no `Inputs`, two reference parameters in one match, a value
-  of the wrong type, or two matches with the same name. Top-level keys used to define YAML anchors must now start with
-  `x-`. ([#19])
+  of the wrong type, a parameter without effect such as `field` with `count`, or two matches with the same name.
+  Top-level keys used to define YAML anchors must now start with `x-`. ([#19])
 - `yes` and `no` are errors where `true` or `false` is expected. They are strings in YAML 1.2, so `ExpectedFailure: no`
   meant `true`. ([#19])
 - `ExpectedFailure: true` needs a non-zero exit code. A timeout and an executable that cannot be started are failures.
   ([#20])
-- A `column` match fails when the column is inside a number, instead of extracting the end of it. ([#21])
-- A reference in quotes is compared as a string, integers are compared with all their digits, and numbers too large for
+- A `column` match fails when the column is inside a number, instead of extracting the end of it. Two numbers that touch
+  cannot be told apart from a longer one, so they fail too. ([#21])
+- A reference in quotes is compared as a string, without tolerance; the failure says so when it looks like a number.
+  Remove the quotes to compare numbers. ([#23])
+- Integers are compared with all their digits, and numbers too large for
   double precision are not all equal. ([#23])
 - A match fails if its file was written by a previous input and not by this one. The new parameter `from_previous: true`
   allows it. ([#24])
@@ -28,6 +31,12 @@ check:
 
 Other changes:
 
+- In the report, the only element of a broadcast match with `match: [name]` is called `name` and not after the match, a
+  match called `1` has a text key, and the elements of several matches with the same names are nested under the names of
+  the matches. ([#27])
+- The executables, the input files and the `ExtraFiles` of all the inputs are checked before the first one runs. ([#19])
+- When it is asked to end (`SIGTERM` or `SIGHUP`), a command stops the executable, removes the working directory, and
+  ends with the code 128 plus that of the signal. ([#29])
 - `pseudotest-update` and `pseudotest` exit with code 3 when a file cannot be written. It was 99. ([#26])
 - The executable has an empty standard input, except with `InputMethod: stdin`. ([#29])
 - A run in which no match is evaluated prints a warning. ([#19])
@@ -49,7 +58,9 @@ Other changes:
     - writes a reference with enough digits for the match to pass; `-42.53434` replaced `-42.5` as `-42.5`;
     - keeps the tolerances of the elements that pass when a broadcast match inherits a list of them;
     - keeps a list of one element, the indentation of the file, a leading `---`, and zeros such as `0.00E+00`;
-    - does not replace a number with `nan`;
+    - does not replace a number with `nan`, or a Fortran number such as `1.5D+00` with a quoted one;
+    - does not change a list of tolerances that other matches share with an anchor;
+    - gives a tolerance that suits all the inputs sharing a match;
     - warns about references that it does not update, because they are inherited or shared by inputs with different
       values;
     - accepts a list for `protected`;

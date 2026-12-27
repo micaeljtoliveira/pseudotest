@@ -136,15 +136,23 @@ class TestSave:
             "x-anchor: &e a.x\nName: t\nInputs:\n  a.inp:\n    Executable: *e\n",
             # Long flow sequences are not wrapped
             f"Name: t\nInputs:\n  a.inp:\n    ExtraFiles: [{', '.join(f'file_{i}.dat' for i in range(20))}]\n",
+            # Merged keys have no position in the file
+            "x-d: &d\n  ExtraFiles:\n    - a.dat\nName: t\nInputs:\n  a.inp:\n    <<: *d\n    Executable: x\n",
+            "Name: t\nInputs:\n    a.inp: &a\n        ExtraFiles:\n        - a.dat\n    b.inp:\n        <<: *a\n",
+            "x-i: &i\n  a.inp: {Executable: x}\nName: t\nInputs:\n  <<: *i\n",
+            "# Licence\n%YAML 1.2\n--- # Tests\nName: t\nInputs:\n  a.inp:\n    Executable: x\n",
+            "Name: t\nEnabled: false\n",
         ],
-        ids=["four-spaces", "flat-list", "indented-list", "flow-style", "anchor", "long-list"],
+        ids=[
+            *("four-spaces", "flat-list", "indented-list", "flow-style", "anchor", "long-list", "merged-list"),
+            *("merged-input", "merged-inputs", "directive", "no-inputs"),
+        ],
     )
     def test_layout_is_kept(self, tmp_path, text):
         test_file = tmp_path / "test.yaml"
         test_file.write_text(text)
         test_config = TestConfig()
         test_config.load(test_file)
-        test_config.validate()
         test_config.save(test_file)
         assert test_file.read_text() == text
 

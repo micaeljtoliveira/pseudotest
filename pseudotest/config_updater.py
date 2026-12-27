@@ -18,12 +18,16 @@ import logging
 import math
 import re
 from collections.abc import MutableMapping
+from copy import deepcopy
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any
 
+from ruamel.yaml.comments import CommentedSeq
+
 from pseudotest.comparator import (
     BOOL_STRINGS,
+    QUOTED_NUMBER,
     QUOTED_STRINGS,
     compare,
     get_precision,
@@ -83,10 +87,11 @@ def cast_like(value_str: str | None, reference: Any) -> Any:
         return BOOL_STRINGS.get(value_str.strip().lower(), value_str)
     if isinstance(reference, QUOTED_STRINGS):
         return type(reference)(value_str)
-    if not isinstance(reference, int | float):
-        return value_str
-
     text = number_text(value_str)
+    if not isinstance(reference, int | float):
+        # YAML reads the numbers of Fortran, such as 1.5D+00, as text
+        return value_str if text is None or number_text(reference) is None else yaml.load(text)
+
     if text is None or not math.isfinite(float(text)):
         # Infinity and nan, or a number too large to be one
         return float(text) if text and not any(c.isdigit() for c in text) else value_str
@@ -168,6 +173,10 @@ class MatchUpdater:
         self.modified = False
         # New references, by the identity of the match and the index of the element. Inputs can share their matches.
         self._references: dict[tuple[int, int], Any] = {}
+        # Largest difference and precision of the values found by the inputs, by the same keys
+        self._ranges: dict[tuple[int, int], tuple[float, float]] = {}
+        # Lists that belong to a single match, by the identity of the match and the parameter
+        self._own_lists: set[tuple[int, str]] = set()
 
     def apply(self, match_def: MutableMapping[str, Any], results: list[MatchResult]) -> None:
         """Update a match.
@@ -185,9 +194,21 @@ class MatchUpdater:
             ):
                 continue
             if self.mode is UpdateMode.TOLERANCE:
-                self.modified |= not result.passed and _update_tolerance(match_def, index, results)
+                self.modified |= self._update_tolerance(match_def, index, results)
             elif not result.passed or self.mode is UpdateMode.REFERENCE_ALL:
                 self.modified |= self._update_reference(match_def, index, result)
+            else:
+                # Another input sharing the match must not change a reference that suits this one
+                self._references.setdefault((id(match_def), index), result.reference)
+
+    def _own_list(self, match_def: MutableMapping[str, Any], key: str) -> list[Any]:
+        """Return a list of the match, after copying it once, as other matches can share it through an anchor."""
+        if (id(match_def), key) not in self._own_lists:
+            self._own_lists.add((id(match_def), key))
+            match_def[key] = deepcopy(match_def[key])
+            if isinstance(match_def[key], CommentedSeq):
+                match_def[key].anchor.value = None
+        return match_def[key]
 
     def _update_reference(self, match_def: MutableMapping[str, Any], index: int, result: MatchResult) -> bool:
         """Replace a reference value with the calculated one."""
@@ -214,33 +235,50 @@ class MatchUpdater:
             )
             return False
         if isinstance(match_def[key], list):
-            match_def[key][index] = new_reference
+            self._own_list(match_def, key)[index] = new_reference
         else:
             match_def[key] = new_reference
         return True
 
+    def _update_tolerance(self, match_def: MutableMapping[str, Any], index: int, results: list[MatchResult]) -> bool:
+        """Set or increase the ``tol`` key so that a failed match at *index* in *results* would pass."""
+        result = results[index]
+        # Tolerance only makes sense for numeric comparisons
+        if result.difference is None:
+            if result.reason == QUOTED_NUMBER:
+                logging.warning(f"Not updating the tolerance of '{result.name}', whose reference is in quotes")
+            return False
+        if not math.isfinite(result.difference):
+            if not result.passed:
+                logging.warning(
+                    f"No tolerance can cover the difference between {result.calculated} and {result.reference}"
+                )
+            return False
 
-def _update_tolerance(match_def: MutableMapping[str, Any], index: int, results: list[MatchResult]) -> bool:
-    """Set or increase the ``tol`` key so the match at *index* in *results* would pass."""
-    result = results[index]
-    # Tolerance only makes sense for numeric comparisons
-    if result.difference is None:
-        return False
-    if not math.isfinite(result.difference):
-        logging.warning(f"No tolerance can cover the difference between {result.calculated} and {result.reference}")
-        return False
+        # The tolerance must also suit the previous inputs sharing the match
+        difference, precision = self._ranges.get((id(match_def), index), (0.0, 0.0))
+        difference = max(difference, result.difference)
+        precision = max(precision, _effective_precision(result))
+        self._ranges[id(match_def), index] = difference, precision
+        if result.passed:
+            return False
 
-    # Equal values only fail because the tolerance is smaller than the precision of the calculated value, and need none.
-    # Otherwise, a tolerance below that precision would make the match fail anyway.
-    new_tol = 0.0
-    if result.difference:
-        new_tol = max(compute_tolerance(result.difference), get_precision(str(result.calculated)))
+        # Equal values only fail because the tolerance is smaller than the precision of the calculated value, and need
+        # none. Otherwise, a tolerance below that precision would make the match fail anyway.
+        new_tol = max(compute_tolerance(difference), precision) if difference else 0.0
+        if len(results) > 1 or isinstance(match_def.get("tol"), list):
+            # Broadcast: ensure tol is a list, in which the other elements keep their tolerances
+            if not isinstance(match_def.get("tol"), list):
+                match_def["tol"] = [other.params.get("tol") or 0 for other in results]
+            self._own_list(match_def, "tol")[index] = new_tol
+        else:
+            match_def["tol"] = new_tol
+        return True
 
-    if len(results) > 1 or isinstance(match_def.get("tol"), list):
-        # Broadcast: ensure tol is a list, in which the other elements keep their tolerances
-        if not isinstance(match_def.get("tol"), list):
-            match_def["tol"] = [other.params.get("tol") or 0 for other in results]
-        match_def["tol"][index] = new_tol
-    else:
-        match_def["tol"] = new_tol
-    return True
+
+def _effective_precision(result: MatchResult) -> float:
+    """Return the precision of the calculated value, which is exact when an integer is compared with an integer."""
+    calculated = str(result.calculated).strip()
+    if isinstance(result.reference, int) and calculated.lstrip("+-").isdigit():
+        return 0.0
+    return get_precision(calculated)

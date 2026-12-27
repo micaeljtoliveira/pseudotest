@@ -66,7 +66,9 @@ class TestNumberCutByColumn:
             ("gap 1.0342E-010  direct", "1.0342E-010"),
             ("gap       1.0342  direct", None),
             ("gap     E=1.0342  direct", None),
-            ("abcdefghi1.0342", None),
+            ("abcdefghi1.0342", "1.0342"),
+            # The dash is not a sign
+            ("abcdefghi-12", None),
         ],
     )
     def test_number_starting_before_the_column(self, line, number):

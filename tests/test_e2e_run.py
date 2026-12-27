@@ -2,6 +2,10 @@
 
 import os
 import re
+import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -358,6 +362,36 @@ class TestExecution:
             + "".join(f"  {name}:\n" for name in inputs)
         )
         assert ws.run().rc == ExitCode.OK
+
+    def test_output_with_the_date_and_size_of_the_previous_one(self, ws):
+        """A program can set the date of its output, which must be read again for each input."""
+        ws.executable("#!/bin/sh\ncp $1 out; touch -d 2020-01-01 out\n")
+        ws.input("a", "E 1.0\n")
+        ws.input("b", "E 2.0\n")
+        ws.config(
+            "Name: Test\nExecutable: mock.py\nMatches:\n  energy: {file: out, line: 1, field: 2, value: 1.0}\n"
+            "Inputs:\n  a:\n  b:\n"
+        )
+        result = ws.run()
+        assert result.rc == ExitCode.TEST_FAILURE
+        assert "Calculated value : 2.0" in result.out
+
+    @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP])
+    def test_request_to_end_stops_the_executable(self, ws, number):
+        """The executable is not in the process group of the command, which must stop it."""
+        ws.executable("#!/bin/sh\necho $$ > ../pid\nexec sleep 30\n")
+        ws.matches("")
+        command = [sys.executable, "-m", "pseudotest", str(ws.test_file), "-D", str(ws.bin)]
+        process = subprocess.Popen(command, env=os.environ | {"TMPDIR": str(ws.work_root)}, stdout=subprocess.DEVNULL)
+        pid_file = ws.work_root / "pid"
+        while not (pid_file.exists() and pid_file.read_text()):
+            time.sleep(0.02)
+        process.send_signal(number)
+        assert process.wait(10) == 128 + number
+        # The working directory is removed too
+        assert list(ws.work_root.iterdir()) == [pid_file]
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(pid_file.read_text()), 0)
 
     def test_stderr_of_successful_execution_not_shown(self, ws):
         ws.mock(stderr="some warning on stderr\n")

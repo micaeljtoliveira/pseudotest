@@ -4,7 +4,7 @@ import logging
 import sys
 from pathlib import Path
 
-from pseudotest.comparator import parse_number
+from pseudotest.comparator import QUOTED_NUMBER, parse_number
 from pseudotest.results import MatchResult
 
 INDENT_STEP = 2
@@ -91,7 +91,8 @@ def _failure_details(result: MatchResult) -> list[str]:
         ]
 
     if result.difference is None:
-        return [f"Calculated value : '{result.calculated}'", f"Expected value   : '{result.reference}'"]
+        details = [f"Calculated value : '{result.calculated}'", f"Expected value   : '{result.reference}'"]
+        return [*details, QUOTED_NUMBER] if result.reason == QUOTED_NUMBER else details
 
     details = [
         f"Calculated value : {result.calculated}",

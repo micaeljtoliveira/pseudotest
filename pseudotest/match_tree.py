@@ -9,6 +9,8 @@ from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass
 from typing import Any
 
+from ruamel.yaml.comments import CommentedMap
+
 from pseudotest.config import broadcast_params
 from pseudotest.exceptions import UsageError
 from pseudotest.matchers import RESERVED_KEYS, check_parameters
@@ -22,16 +24,18 @@ class MatchLeaf:
         name: Name of the match
         definition: Its mapping in the test file, without the inherited parameters
         elements: Name and parameters, including the inherited ones, of each evaluation
+        nested: Whether the report has the elements under the name of the match, as another match uses their names
     """
 
     name: str
     definition: MutableMapping[str, Any]
     elements: list[tuple[str, ChainMap[str, Any]]]
+    nested: bool = False
 
     @property
     def report_names(self) -> list[str]:
         """Names under which the match appears in the report."""
-        return [name for name, _ in self.elements]
+        return [self.name] if self.nested else [name for name, _ in self.elements]
 
 
 @dataclass
@@ -70,10 +74,20 @@ def parse_matches(scope: Mapping[str, Any], path: str) -> list[MatchGroup | Matc
     if params and not nodes:
         raise UsageError(f"'{path}' has match parameters, e.g. '{next(iter(params))}', but no named match")
 
-    names = [name for node in nodes for name in node.report_names]
-    if duplicates := [name for name in names if names.count(name) > 1]:
-        raise UsageError(f"Several matches of '{path}' are named '{duplicates[0]}'")
+    if _find_duplicate(nodes):
+        # Matches can inherit the same names for their elements
+        for node in nodes:
+            if isinstance(node, MatchLeaf):
+                node.nested = True
+    if duplicate := _find_duplicate(nodes):
+        raise UsageError(f"Several matches of '{path}' are named '{duplicate}'")
     return nodes
+
+
+def _find_duplicate(nodes: list[MatchGroup | MatchLeaf]) -> str | None:
+    """Return a name that appears several times in the report, if any."""
+    names = [name for node in nodes for name in node.report_names]
+    return next((name for name in names if names.count(name) > 1), None)
 
 
 def _parse_match(name: str, definition: Any, inherited: dict[str, Any], scope_path: str) -> MatchGroup | MatchLeaf:
@@ -94,11 +108,15 @@ def _parse_match(name: str, definition: Any, inherited: dict[str, Any], scope_pa
     if "match" in combined and not isinstance(combined["match"], list):
         raise UsageError(f"Match '{path}': 'match' must be the list of the names of the elements")
 
-    elements = []
+    # The keys merged from an anchor are inherited too
+    own_keys = [key for key, _ in definition.non_merged_items()] if isinstance(definition, CommentedMap) else definition
+    elements: list[tuple[str, ChainMap[str, Any]]] = []
     param_sets = broadcast_params(combined)
     for i, params in enumerate(param_sets):
-        check_parameters(params, path)
+        check_parameters(params, path, own_keys)
         # Elements are named by the 'match' list, or by their index if there are several
         element_name = str(params["match"]) if "match" in params else name if len(param_sets) == 1 else f"{name}[{i}]"
+        if any(element_name == other for other, _ in elements):
+            raise UsageError(f"Several elements of the match '{path}' are named '{element_name}'")
         elements.append((element_name, params))
     return MatchLeaf(name, definition, elements)

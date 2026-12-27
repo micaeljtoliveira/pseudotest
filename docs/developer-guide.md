@@ -124,7 +124,8 @@ User errors raise `UsageError` (a `CliError` with exit code 2):
   match named after a parameter, or two matches with the same name.
 - `matchers.check_parameters`: no `file` or `directory`, and, for the built-in match types, missing, conflicting or
   invalid parameters.
-- `TestExecutor`: no `Executable`, executable missing or not executable, missing input or extra file.
+- `TestExecutor`: no `Executable`, executable missing or not executable, missing input or extra file. `check_files`
+  finds them before the first input runs.
 
 The keys, the parameters and the types of their values are in the tables of `schema.py`, which is the only place to
 change to add one, besides the reference. Handlers can rely on these checks.
@@ -324,7 +325,8 @@ examples, which are run as doctests.
 4. **Run subprocess**: runs inside `temp_dir`, capturing stdout and stderr to files named `stdout` and `stderr` in the
    working directory. The `exit_code` of the result is `None` for timeouts and launch failures, whose reason is in
    `error`. The process leads a new session, so that `_stop_group` can stop all the processes it started after a timeout
-   or an interruption: they get `SIGTERM`, which MPI launchers use to stop their own processes, then `SIGKILL`.
+   or an interruption, including the signals that `cli_run` turns into a `SystemExit`: they get `SIGTERM`, which MPI
+   launchers use to stop their own processes, then `SIGKILL`.
 
 For `stdin` mode, the input file is passed as `stdin`, which is `/dev/null` in the other modes. In every mode, the
 copied input file is then deleted from the working directory, so that it is not mistaken for an output by the matches

@@ -9,8 +9,8 @@ import re
 # Fields are separated by whitespace or commas
 _SEPARATOR = re.compile(r"\s*,\s*|\s+")
 
-# A number, or the start of one, that is not the end of a word such as 'H2'
-_NUMBER_IN_TEXT = re.compile(r"(?<![\w.])[+-]?(\d+\.?\d*|\.\d+)([eEdD][+-]?\d+)?")
+# A number, or the start of one. The dash of 'run-12' is not a sign.
+_NUMBER_IN_TEXT = re.compile(r"((?<![\w.])[+-])?(?<![\d.])(\d+\.?\d*|\.\d+)([eEdD][+-]?\d+)?")
 
 
 def get_target_line(lines: list[str], line_num: int) -> str | None:
@@ -131,6 +131,8 @@ def number_cut_by_column(line: str, column_pos: int) -> str | None:
     Examples:
         >>> number_cut_by_column("gap -1.0342 eV", 6)
         '-1.0342'
+        >>> number_cut_by_column("V11.0342", 3)
+        '11.0342'
         >>> number_cut_by_column("gap=1.0342 eV", 5) is None
         True
     """

@@ -61,11 +61,12 @@ which can override them. Any other match is a *leaf* and is evaluated; it can on
 
 Any parameter can be given a list of values instead of a single value. The match is then *broadcast*: it is evaluated
 once per element, and all the lists must have the same length. The elements are named after the `match` list, or
-`name[0]`, `name[1]`, ... without one; the only element of lists of length one is then called `name`. Two matches of the
-same group cannot have the same name, including the elements of its broadcast matches.
+`name[0]`, `name[1]`, ... without one; the only element of lists of length one is then called `name`. The elements of a
+match cannot have the same name, but those of different matches can.
 
 A match has only one reference parameter, `value`, `count`, `size`, `count_files` or `file_is_present`, including the
 inherited ones, and `value` needs exactly one of `field`, `column`, or `field_re` with `field_im`.
+A parameter written in the match itself, and not inherited, must have an effect: `field` is an error with `count`.
 
 ### How a match is evaluated
 
@@ -210,6 +211,7 @@ The flag giving the number of processes depends on the launcher:
 | `1` | At least one execution or match failed, or the two builds compared differ |
 | `2` | Usage error: invalid command line, test or masks file missing or invalid, executable, input or extra file missing |
 | `3` | A report or an updated test file cannot be written |
+| `128` + *n* | The command was asked to end by the signal *n*, e.g. `143` for `SIGTERM`; the executable is stopped too |
 | `99` | Internal error, i.e. a bug in pseudotest; use `-vv` to see the traceback |
 
 The exit code of `pseudotest-update` is that of the test before the update: it is `1` if a match failed, even if the
@@ -258,7 +260,8 @@ tests/solver.yaml:
   above) holds the calculated value with all its digits, empty when none could be extracted, and `reference` the
   reference value. Then
   come the `status` of the match, `pass` or `fail`, and the `reason` of a failure. Groups are nested mappings, and
-  broadcast elements appear under their own names.
+  broadcast elements appear under their own names. If two matches of a group have elements with the same
+  names, the elements are nested under the names of the matches.
 - A disabled test has `Enabled: false` and no inputs.
 
 ### Report of a comparison

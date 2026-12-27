@@ -26,6 +26,9 @@ _DECIMAL = Context(prec=60, Emax=MAX_EMAX, Emin=MIN_EMIN, traps=[])
 # Types of the strings that are quoted, or are blocks of text, in a YAML file
 QUOTED_STRINGS = (SingleQuotedScalarString, DoubleQuotedScalarString, FoldedScalarString, LiteralScalarString)
 
+# Reason of the failure of a comparison with a number in quotes
+QUOTED_NUMBER = "The reference is compared as text, without tolerance: remove its quotes to compare numbers"
+
 # Spellings of a boolean in the output files, including those of Fortran
 BOOL_STRINGS: dict[str, bool] = {
     **dict.fromkeys(["true", "t", ".true.", "yes", "on"], True),
@@ -164,6 +167,8 @@ def compare(calculated_value: str, reference_value: Any, tolerance: float | None
     if calculated is None or reference is None:
         if str(calculated_value) == str(reference_value):
             return Comparison(True)
+        if calculated is not None and _parse_decimal(reference_value) is not None:
+            return Comparison(False, reason=QUOTED_NUMBER)
         return Comparison(False, reason="Values differ")
 
     integers = all(_INTEGER.fullmatch(str(value).strip()) for value in (calculated_value, reference_value))

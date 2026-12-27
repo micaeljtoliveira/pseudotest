@@ -147,6 +147,17 @@ class TestExecutor:
             if not self.keep_input:
                 (temp_dir / self.files.input_name).unlink(missing_ok=True)
 
+    def check_files(self, input_config: ChainMap[str, Any], input_file: Path, test_dir: Path, exec_path: Path) -> None:
+        """Check that an input can be run, see :meth:`execute` for the arguments.
+
+        Raises:
+            UsageError: If the executable, the input file or an extra file is missing
+        """
+        self._resolve_executable(input_config, exec_path)
+        for kind, name in [("Input", input_file), *(("Extra", name) for name in input_config.get("ExtraFiles", []))]:
+            if not (test_dir / name).is_file():
+                raise UsageError(f"{kind} file not found: {test_dir / name}")
+
     # --------------------------------------------------------------------- #
     # Private helpers
     # --------------------------------------------------------------------- #
@@ -184,8 +195,6 @@ class TestExecutor:
             ("Input", test_dir / input_file, input_name),
             *(("Extra", test_dir / extra_file, Path(extra_file).name) for extra_file in extra_files),
         ]:
-            if not source.is_file():
-                raise UsageError(f"{kind} file not found: {source}")
             # A copy left by a previous input can be read-only
             (temp_dir / name).unlink(missing_ok=True)
             shutil.copy2(source, temp_dir / name)

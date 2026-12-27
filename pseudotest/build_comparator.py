@@ -271,8 +271,12 @@ class BuildComparator:
             builds = {"baseline": Path(baseline_directory), "candidate": Path(candidate_directory)}
             if builds["baseline"].resolve() == builds["candidate"].resolve():
                 raise UsageError(f"The baseline and the candidate are the same directory: {baseline_directory}")
+            test_directory = Path(test_file_path).resolve().parent
+            for name in test_config.data["Inputs"]:
+                for build in builds.values():
+                    self.executor.check_files(test_config.input_scope(name), Path(name), test_directory, build)
             with working_directory(preserve_workdir) as root:
-                self._run_inputs(test_config, Path(test_file_path).resolve().parent, builds, root, timeout, summary)
+                self._run_inputs(test_config, test_directory, builds, root, timeout, summary)
             self._print_summary(summary)
         else:
             print("Test disabled: skipping test")
@@ -322,11 +326,10 @@ class BuildComparator:
         current: dict[str, tuple[str | None, ...]] = {}
         for path in sorted(_output_files(root / "baseline") | _output_files(root / "candidate")):
             contents = [_read_output(root / side / path) for side in SIDES]
-            source = files.sources.get(path)
-            if source and contents == [source.read_bytes()] * len(SIDES):
-                continue
             current[path] = tuple(None if c is None else hashlib.sha256(c).hexdigest() for c in contents)
-            if current[path] == self._previous.get(path):
+            source = files.sources.get(path)
+            is_copy = source is not None and contents == [source.read_bytes()] * len(SIDES)
+            if is_copy or current[path] == self._previous.get(path):
                 continue
             baseline, candidate = contents
             if baseline is not None:

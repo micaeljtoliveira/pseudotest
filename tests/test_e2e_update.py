@@ -266,10 +266,11 @@ class TestUpdateOptions:
 
 
 @pytest.mark.parametrize("mode", ["-r", "-R"])
-def test_matches_shared_by_inputs(ws, mode):
+@pytest.mark.parametrize("first", ["1.0", "2.0"], ids=["first-passes", "first-fails"])
+def test_matches_shared_by_inputs(ws, mode, first):
     """A reference cannot have the values of two inputs: the first one is kept, with a warning."""
     ws.executable("#!/bin/sh\ncat $1 > out\n")
-    ws.input("a", "E 2.0\n")
+    ws.input("a", f"E {first}\n")
     ws.input("b", "E 3.0\n")
     ws.config(
         "Name: Test\nExecutable: mock.py\nMatches:\n  energy: {file: out, line: 1, field: 2, value: 1.0}\n"
@@ -277,4 +278,68 @@ def test_matches_shared_by_inputs(ws, mode):
     )
     result = ws.update(mode)
     assert "The inputs sharing the match 'energy' give different values" in result.log
-    assert ws.load_config()["Matches"]["energy"]["value"] == 2.0
+    assert ws.load_config()["Matches"]["energy"]["value"] == float(first)
+
+
+def test_tolerance_shared_by_inputs(ws):
+    """The tolerance suits all the inputs, in whatever order they are."""
+    ws.executable("#!/bin/sh\ncat $1 > out\n")
+    for name, value in [("a", "1.1"), ("b", "1.0"), ("c", "1")]:
+        ws.input(name, f"E {value}\n")
+    for order in ("abc", "cba"):
+        inputs = "".join(f"  {name}:\n" for name in order)
+        ws.config(
+            "Name: Test\nExecutable: mock.py\n"
+            "Matches:\n  energy: {file: out, line: 1, field: 2, value: 1.0, tol: 0.01}\n"
+            f"Inputs:\n{inputs}"
+        )
+        ws.update("-t")
+        assert ws.load_config()["Matches"]["energy"]["tol"] == 1.0
+        assert ws.run().rc == OK
+
+
+def test_lists_shared_by_matches(ws):
+    """Updating a match does not change the others that use the same anchor."""
+    ws.mock(files={"out": "E 1.0 2.0\n"})
+    ws.config(
+        """\
+        x-tol: &tol [0.1, 0.1]
+        Name: Test
+        Executable: mock.py
+        Inputs:
+          input.txt:
+            Matches:
+              first: {file: out, line: 1, field: [2, 3], value: [1.0, 3.0], tol: *tol}
+              second: {file: out, line: 1, field: [2, 3], value: [1.5, 2.0], tol: *tol}
+              third: {file: out, line: 1, field: [2, 3], value: [1.0, 2.0], tol: *tol}
+        """
+    )
+    ws.update("-t")
+    text = ws.test_file.read_text()
+    assert "x-tol: &tol [0.1, 0.1]" in text
+    assert "value: [1.0, 3.0], tol: [0.1, 1.1]}" in text
+    assert "value: [1.5, 2.0], tol: [0.55, 0.1]}" in text
+    assert "value: [1.0, 2.0], tol: *tol}" in text
+
+
+def test_fortran_reference_stays_a_number(ws):
+    ws.mock(files={"out": "E 1.7\n"})
+    ws.matches("energy: {file: out, line: 1, field: 2, value: 1.5D+00, tol: 0.1}")
+    ws.update("-r")
+    assert "value: 1.7, tol: 0.1}" in ws.test_file.read_text()
+
+
+def test_tolerance_of_a_number_in_quotes(ws):
+    ws.mock(files={"out": "E 1.50001\n"})
+    ws.matches("energy: {file: out, line: 1, field: 2, value: '1.5', tol: 0.001}")
+    result = ws.update("-t")
+    assert "remove its quotes to compare numbers" in result.out
+    assert "Not updating the tolerance of 'energy', whose reference is in quotes" in result.log
+
+
+def test_tolerance_of_a_count(ws):
+    """Integers are exact, so only their difference matters."""
+    ws.mock(files={"out": "E\nE\n"})
+    ws.matches("lines: {file: out, grep: E, count: 1}")
+    ws.update("-t")
+    assert ws.load_matches()["lines"]["tol"] == 1.1

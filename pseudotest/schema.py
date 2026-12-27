@@ -5,7 +5,7 @@ ignored: a check that is silently skipped would make a test pass.
 """
 
 from collections import ChainMap
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -92,6 +92,15 @@ MATCH_PARAMETERS = {
 # Ways of extracting a value from a line, of which a match has exactly one
 _EXTRACTIONS = {"field": "field", "column": "column", "field_re": "field_re/field_im", "field_im": "field_re/field_im"}
 
+# Parameters selecting what is checked, and those used with each reference other than 'value', which can use them all
+_SELECTIONS = {"file", "directory", "grep", "line", *_EXTRACTIONS}
+_USED_PARAMETERS = {
+    "count": {"file", "grep"},
+    "size": {"file"},
+    "count_files": {"directory"},
+    "file_is_present": {"directory"},
+}
+
 _CONTENT_REFERENCES = {"value", "count", "size"}
 _DIRECTORY_REFERENCES = {"file_is_present", "count_files"}
 
@@ -111,14 +120,23 @@ def check_keys(mapping: Mapping[Any, Any], kinds: Mapping[str, Kind], where: str
             raise UsageError(f"'{key}' of {where} must be {kinds[key].description}")
 
 
-def check_match_parameters(params: ChainMap[str, Any], path: str) -> None:
+def check_match_parameters(params: ChainMap[str, Any], path: str, own_keys: Collection[str] = ()) -> None:
     """Check the parameters of a match of a built-in type, including the inherited ones.
+
+    Args:
+        params: Parameters of the match
+        path: Location of the match in the test file
+        own_keys: Parameters written in the match itself. The inherited ones can be without effect, but not these.
 
     Raises:
         UsageError: If a parameter is missing, has an invalid value or conflicts with another
     """
     for problem in _match_problems(params):
         raise UsageError(f"Match '{path}': {problem}")
+    for reference, used in _USED_PARAMETERS.items():
+        for key in own_keys:
+            if reference in params and key in _SELECTIONS - used:
+                raise UsageError(f"Match '{path}': '{key}' has no effect with '{reference}'")
 
 
 def _match_problems(params: ChainMap[str, Any]) -> Iterator[str]:

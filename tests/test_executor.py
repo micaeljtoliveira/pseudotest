@@ -53,18 +53,24 @@ class TestResolveExecutable:
         assert TestExecutor._resolve_executable(ChainMap({"Executable": "prog"}), Path()) == path
 
 
-class TestPrepareFiles:
-    def test_missing_input_file(self, tmp_path, work_dir):
+class TestCheckFiles:
+    def check(self, tmp_path, program, scope):
+        program("")
+        TestExecutor().check_files(ChainMap({"Executable": "prog"}, scope), Path("input.txt"), tmp_path, tmp_path)
+
+    def test_missing_input_file(self, tmp_path, program):
         with pytest.raises(UsageError, match="Input file not found"):
-            TestExecutor._prepare_files(Path("nonexistent.txt"), tmp_path, work_dir, [], "nonexistent.txt")
+            self.check(tmp_path, program, {})
 
     @pytest.mark.parametrize("name", ["does_not_exist.dat", "directory"])
-    def test_missing_extra_file(self, tmp_path, work_dir, name):
+    def test_missing_extra_file(self, tmp_path, program, name):
         (tmp_path / "input.txt").write_text("data\n")
         (tmp_path / "directory").mkdir()
         with pytest.raises(UsageError, match="Extra file not found"):
-            TestExecutor._prepare_files(Path("input.txt"), tmp_path, work_dir, [name], "input.txt")
+            self.check(tmp_path, program, {"ExtraFiles": ["input.txt", name]})
 
+
+class TestPrepareFiles:
     def test_files_are_copied_flat(self, tmp_path, work_dir):
         (tmp_path / "inputs").mkdir()
         (tmp_path / "inputs" / "case.in").write_text("data\n")

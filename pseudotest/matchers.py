@@ -8,7 +8,7 @@ New match types can be added by registering a handler function via ``register_ma
 
 import math
 from collections import ChainMap
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from functools import lru_cache
 from itertools import chain
 from pathlib import Path
@@ -256,12 +256,15 @@ def handle_content_matches(lines: list[str], params: ChainMap[str, Any]) -> tupl
 def _read_lines(path: Path) -> list[str]:
     """Return the lines of a file, which are read again only if it changed, as many matches can read the same file."""
     status = path.stat()
-    return _read_version(path, status.st_ino, status.st_mtime_ns, status.st_size)
+    return _read_version(path, status.st_ino, status.st_ctime_ns, status.st_size)
 
 
 @lru_cache(maxsize=4)
 def _read_version(path: Path, *_version: int) -> list[str]:
-    """Return the lines of a version of a file, identified by its inode, its date and its size."""
+    """Return the lines of a version of a file, identified by its inode, the date of its last change and its size.
+
+    A program can set the date of the content, but not that of the change of the inode.
+    """
     with path.open("r", errors="replace") as f:
         return f.readlines()
 
@@ -322,7 +325,7 @@ def find_handler(name: str, params: ChainMap[str, Any]) -> MatchHandler:
     raise UsageError(f"Match '{name}' requires a 'file' or 'directory' parameter")
 
 
-def check_parameters(params: ChainMap[str, Any], path: str) -> None:
+def check_parameters(params: ChainMap[str, Any], path: str, own_keys: Collection[str] = ()) -> None:
     """Check the parameters of a match, before anything is run.
 
     Only the parameters of the built-in match types are known, so a registered handler checks its own.
@@ -330,13 +333,14 @@ def check_parameters(params: ChainMap[str, Any], path: str) -> None:
     Args:
         params: Parameters of the match, including the inherited ones
         path: Location of the match in the test file, for the error messages
+        own_keys: Parameters written in the match itself, which must have an effect
 
     Raises:
         UsageError: If no handler accepts the parameters, or they are invalid
     """
     handler = find_handler(path, params)
     if any(handler is builtin for _, builtin in _BUILTIN_MATCH_HANDLERS):
-        check_match_parameters(params, path)
+        check_match_parameters(params, path, own_keys)
 
 
 def _is_left_over(params: ChainMap[str, Any], work_dir: Path, left_files: LeftFiles) -> bool:

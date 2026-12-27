@@ -39,9 +39,16 @@ class TestTestFileErrors:
                 "'Inputs > input.txt > Matches' has match parameters, e.g. 'file', but no named match",
             ),
             (
-                "energy: {file: results.txt, grep: 'Energy:', count: 1}\n"
-                "all: {match: [energy, force], file: results.txt, grep: ['Energy:', force], count: 1}",
-                "Several matches of 'Inputs > input.txt > Matches' are named 'energy'",
+                "1: {file: results.txt, grep: 'Energy:', count: 1}\n'1': {file: results.txt, grep: force, count: 1}",
+                "Several matches of 'Inputs > input.txt > Matches' are named '1'",
+            ),
+            (
+                "all: {match: [energy, energy], file: results.txt, grep: ['Energy:', force], count: 1}",
+                "Several elements of the match 'Inputs > input.txt > Matches > all' are named 'energy'",
+            ),
+            (
+                "energy: {file: results.txt, grep: 'Energy:', count: 1, field: 2}",
+                "Match 'Inputs > input.txt > Matches > energy': 'field' has no effect with 'count'",
             ),
             ("all: {match: energy, file: results.txt, line: 1, field: 2, value: 1}", "'match' must be the list"),
             ("energy:", "Match 'Inputs > input.txt > Matches > energy' has no parameters"),
@@ -63,6 +70,8 @@ class TestTestFileErrors:
     @pytest.mark.parametrize(
         ("inputs", "message"),
         [
+            # The files of all the inputs are checked before the first one runs
+            ("input.txt:\n  missing.txt: {}", "Input file not found"),
             ("input.txt:\n    ExtraFiles: [missing.dat]", "Extra file not found"),
             ("missing.txt: {}", "Input file not found"),
             ("input.txt:\n    Executable: missing.py", "Executable 'missing.py' not available"),

@@ -91,7 +91,8 @@ class TestConfig:
             raise UsageError(f"Test file not found: {file}")
         try:
             self._text = file.read_text(encoding="utf-8")
-            data = yaml.load(self._text)
+            # The version given by a %YAML line would otherwise apply to everything read or written later
+            data = _make_yaml().load(self._text)
         except Exception as e:
             raise UsageError(f"Failed to load test file {file}: {e}") from e
 
@@ -136,16 +137,23 @@ class TestConfig:
             CliError: If the file cannot be written
         """
         writer = _make_yaml()
-        first_input = next(iter(self.data["Inputs"]))
-        mapping, sequence_offset = self.data["Inputs"].lc.key(first_input)[1], _sequence_offset(self.data)
-        if not self.data["Inputs"].fa.flow_style() and mapping > 0:
+        # A disabled test can have no inputs
+        inputs = self.data.get("Inputs") or CommentedMap()
+        mapping = next((column for name in inputs if (column := _key_column(inputs, name))), None)
+        if mapping and not inputs.fa.flow_style():
             writer.indent(mapping=mapping)
+        sequence_offset = _sequence_offset(self.data) or 0
         writer.indent(sequence=sequence_offset + 2, offset=sequence_offset)
 
         # Written in memory first, so that an error does not leave an incomplete file
         out = io.StringIO()
         writer.dump(self.data, out)
-        write_file(file, _document_start(self._text) + out.getvalue())
+        start, text = _document_start(self._text), out.getvalue()
+        # A comment after the dashes is kept, but on its own line
+        comment = start.rpartition("---")[2].strip()
+        if comment and text.lstrip().startswith(comment):
+            text = text.partition("\n")[2]
+        write_file(file, start + text)
 
 
 def write_file(file: Path, text: str, mode: str = "w") -> None:
@@ -162,17 +170,27 @@ def write_file(file: Path, text: str, mode: str = "w") -> None:
 
 
 def _document_start(text: str) -> str:
-    """Return the ``---`` line at the start of a YAML file and the comments above it, which ruamel.yaml drops"""
-    found = re.match(r"(?:[ \t]*(?:#.*)?\n)*---[ \t]*\n", text)
+    """Return the ``---`` line at the start of a YAML file and what is above it, which ruamel.yaml drops"""
+    found = re.match(r"(?:[ \t]*(?:#.*)?\n|%.*\n)*---[ \t]*(?:#.*)?\n", text)
     return found.group() if found else ""
 
 
-def _sequence_offset(node: Any) -> int:
+def _key_column(mapping: CommentedMap, key: Any) -> int | None:
+    """Return the column where a key is written, or None if it comes from a merged anchor"""
+    position = (mapping.lc.data or {}).get(key)
+    return position[1] if position else None
+
+
+def _sequence_offset(node: Any) -> int | None:
     """Return the indentation of the dashes of the first list written on several lines, from the key of the list"""
     if isinstance(node, CommentedMap):
         for key, value in node.items():
+            column = _key_column(node, key)
+            if column is None:
+                continue
             if isinstance(value, CommentedSeq) and value and value.lc.data and not value.fa.flow_style():
-                return max(value.lc.item(0)[1] - 2 - node.lc.key(key)[1], 0)
-            if offset := _sequence_offset(value):
+                return max(value.lc.item(0)[1] - 2 - column, 0)
+            offset = _sequence_offset(value)
+            if offset is not None:
                 return offset
-    return 0
+    return None

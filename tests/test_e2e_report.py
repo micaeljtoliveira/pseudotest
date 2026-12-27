@@ -157,3 +157,21 @@ class TestReport:
         ws.matches("energy: {file: results.txt, grep: 'Energy:', field: 2, value: -42.5000}")
         ws.run()
         assert not ws.report.exists()
+
+
+def test_elements_of_two_matches_with_the_same_names(ws):
+    """Matches can inherit the names of their elements, which are then nested under the name of the match."""
+    ws.mock(files={"out": "E 1 2\nF 3 4\n"})
+    ws.matches(
+        """\
+        file: out
+        match: [x, y]
+        field: [2, 3]
+        energy: {grep: E, value: [1, 2]}
+        force: {grep: F, value: [3, 4]}
+        """
+    )
+    assert ws.run("-r", str(ws.report)).rc == ExitCode.OK
+    matches = ws.load_report()["Inputs"]["input.txt"]["Matches"]
+    values = {name: {element: entry["value"] for element, entry in match.items()} for name, match in matches.items()}
+    assert values == {"energy": {"x": 1, "y": 2}, "force": {"x": 3, "y": 4}}
