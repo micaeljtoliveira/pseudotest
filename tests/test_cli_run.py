@@ -120,6 +120,7 @@ def test_public_api():
         "UpdateMode",
         "register_match_handler",
         "ExtractionError",
+        "UsageError",
     ]:
         assert name in pseudotest.__all__
         assert hasattr(pseudotest, name)

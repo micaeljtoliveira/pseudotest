@@ -12,7 +12,10 @@ pseudotest/
   cli_compare.py        # Entry point: pseudotest-compare
   __main__.py           # python -m pseudotest
   runner.py             # Top-level orchestration (PseudoTestRunner)
+  schema.py             # Keys of the test files and match parameters, and the values they accept
+  match_tree.py         # Tree of groups and matches of an input, checked and with inherited parameters
   executor.py           # Subprocess execution and workdir/file preparation
+  left_files.py         # Files left in the working directory by the previous inputs
   matchers.py           # Match dispatch and built-in match handlers
   value_extractors.py   # Pure text extraction helpers
   comparator.py         # Number parsing, numeric/string comparison and tolerance behavior
@@ -21,7 +24,7 @@ pseudotest/
   report.py             # Report entries and YAML serialization
   build_comparator.py   # Comparison of the files written by two builds (BuildComparator)
   masks.py              # Text ignored by the comparison of two builds
-  config.py             # YAML loading, validation, scope helpers, and broadcast expansion
+  config.py             # YAML loading, validation and writing, scope helpers, and broadcast expansion
   formatting.py         # Terminal output (match results, failed executions), colors, and indentation
   exceptions.py         # Exception classes (including ExtractionError) and exit codes
 tests/
@@ -32,7 +35,8 @@ tests/
   test_e2e_errors.py       # End-to-end tests: test-file errors, exit codes, installed scripts
   test_e2e_compare.py      # End-to-end tests: pseudotest-compare
   test_docs.py             # Checks of the YAML examples of the documentation
-  test_runner.py           # Unit tests for the walk of the match tree
+  test_runner.py           # Unit tests for the match tree and its evaluation
+  test_left_files.py       # Unit tests for the files left by previous inputs
   test_matchers.py         # Unit tests for match handlers
   test_executor.py         # Unit tests for execution engine
   test_comparator.py       # Unit tests for comparison logic
@@ -51,23 +55,23 @@ tests/
 `PseudoTestRunner.run()` coordinates the full workflow:
 
 1. Load the test file (`TestConfig.load`) and, unless the test is disabled, validate its inputs
-   (`TestConfig.validate`).
+   (`TestConfig.validate`) and their matches (`match_tree.parse_matches`).
 2. Create a temporary working directory, shared by all the inputs.
 3. For each input listed under `Inputs`, in `_run_input`:
+   - Record the files left by the previous inputs (`LeftFiles`).
    - Run the executable with `TestExecutor` (copies files, builds the command, runs the subprocess).
    - Walk the match tree with `run_matches`, which evaluates each leaf match through `matchers.match()` (extract the
      value, compare, display) and applies the updates requested by `pseudotest-update`.
    - Collect the report entries.
 4. Remove the working directory (in a `finally` block, so also on errors), unless `--preserve` is given.
-5. Print the summary statistics, optionally write the YAML report and the updated test file, and return the
+5. Print the summary statistics, optionally write the updated test file and the YAML report, and return the
    `RunSummary` of the run, which counts the failed executions and holds the `MatchResult` of every match. The
    entry points exit with its `exit_code`.
 
 Key design choices:
 
 - **Separation of concerns**: execution, matching, comparison, reporting, and updating are in distinct modules. Some
-  dependencies remain: the comparator displays its results, and the report and the updater use the key sets of the
-  matchers.
+  dependencies remain: the report and the updater use the key sets of the matchers.
 - **Predicate-based handler dispatch**: match handlers are registered with a predicate; the first one whose predicate
   returns `True` handles the match. This makes it possible to add match types without modifying existing code.
 - **YAML round-trip via ruamel.yaml**: comments and formatting are preserved when `pseudotest-update` writes back to
@@ -81,7 +85,8 @@ Key design choices:
 1. Create a temporary directory with a working directory for each build. Each is renamed to `run` while its build runs,
    so that programs writing the path of their working directory give the same output with both.
 2. For each input, run both builds, and compare the exit codes and the files. The digests of the files left by the
-   previous input are kept, so that a file neither build touched is skipped.
+   previous input are kept, so that a file neither build touched is skipped, as are unchanged copies of the input and of
+   the extra files.
 3. Compare files with `compare_contents`: `masks.mask_text` replaces the masked text by a null byte, which a text file
    does not contain, and the lines are then compared exactly.
 
@@ -113,18 +118,21 @@ configured in `pyproject.toml`. Warnings are errors. Add `--cov-report=html` for
 
 User errors raise `UsageError` (a `CliError` with exit code 2):
 
-- `TestConfig.load`: missing or invalid test file, no `Name`.
-- `TestConfig.validate`: missing `Inputs`, or an input that is not a mapping.
-- `TestExecutor`: no `Executable`, executable missing or not executable, missing input or extra file, unknown
-  `InputMethod`, `rename` without `RenameTo`. The input method is validated before any file is copied.
-- `PseudoTestRunner.run_matches`: a match that is not a mapping, an unknown match parameter, or a match named after a
-  parameter.
-- `matchers.match()` and its handlers: no `file` or `directory`, `line: 0`, missing extraction parameters.
+- `TestConfig.load`: missing or invalid test file, no `Name`, invalid top-level key.
+- `TestConfig.validate`: missing `Inputs`, invalid key of an input, `rename` without `RenameTo`.
+- `match_tree.parse_matches`: a match that is not a mapping, an unknown match parameter, parameters without a match, a
+  match named after a parameter, or two matches with the same name.
+- `matchers.check_parameters`: no `file` or `directory`, and, for the built-in match types, missing, conflicting or
+  invalid parameters.
+- `TestExecutor`: no `Executable`, executable missing or not executable, missing input or extra file.
+
+The keys, the parameters and the types of their values are in the tables of `schema.py`, which is the only place to
+change to add one, besides the reference. Handlers can rely on these checks.
 
 The entry points add their shared arguments with `cli_run.add_common_arguments`, and run the test with
 `cli_run.run_tests`, which passes the run to `cli_run.handle_errors`. It turns a `CliError` into its exit code with a
 one-line `ERROR:` message, and any other exception into `ExitCode.INTERNAL` (99). With `-vv`, the traceback is printed
-too. `ExitCode.RUNTIME` (3) is reserved: nothing raises a plain `CliError` yet.
+too. `config.write_file` raises a plain `CliError`, with the exit code `ExitCode.RUNTIME` (3).
 
 ## Configuration scoping
 
@@ -137,15 +145,19 @@ Any key of the input shadows the same top-level key, and missing keys fall throu
 
 ### Match tree
 
-`PseudoTestRunner.run_matches(scope, work_dir, indent_level, scope_path)` walks a `Matches` mapping:
+`match_tree.parse_matches(scope, path)` turns a `Matches` mapping into a tree of `MatchGroup` and `MatchLeaf`:
 
 - Keys in `RESERVED_KEYS` are parameters of the current scope, inherited by its matches. A reserved key holding a
   mapping is an error: a match cannot be named after a parameter.
 - A match is a **group** if it contains a mapping under a key that is not a parameter. Its parameters are chained in
-  front of the inherited ones and `run_matches` recurses into it.
-- Otherwise it is a **leaf**: all its keys must be in `RESERVED_KEYS`, and `_run_leaf_match` evaluates it.
+  front of the inherited ones and `parse_matches` recurses into it.
+- Otherwise it is a **leaf**: all its keys must be in `RESERVED_KEYS`. It holds the name and the parameters of each of
+  its elements, of which there are several for a broadcast match.
 
-`scope_path` (e.g. `Inputs > input.txt > Matches > energy`) locates the match in the error messages.
+`PseudoTestRunner.run_matches` evaluates the tree. It is built twice: for all the inputs before the first one runs, to
+find the errors, and for each input before its evaluation, as an update can change the matches shared by the inputs.
+
+`path` (e.g. `Inputs > input.txt > Matches > energy`) locates the match in the error messages.
 
 ### Broadcast parameter expansion
 
@@ -154,7 +166,7 @@ Any key of the input shadows the same top-level key, and missing keys fall throu
 - All list-valued keys must have the same length; a `UsageError` is raised otherwise.
 - Scalar keys are copied unchanged into every expanded `ChainMap`.
 
-`_run_leaf_match` names each element after its `match` value, or `name[i]` when there is no `match` list.
+Each element is named after its `match` value, or `name[i]` when there is no `match` list and several elements.
 
 ```python
 params = ChainMap({"file": ["a.txt", "b.txt"], "field": 2, "value": [1.0, 2.0]})
@@ -179,7 +191,7 @@ Four sets are accumulated by `register_match_handler()`:
 | Set | Purpose |
 |---|---|
 | `RESERVED_KEYS` | All match parameters; tells parameters from match names, and rejects unknown parameters |
-| `REFERENCE_KEYS` | Keys that hold a reference value (`value`, `count`, `size`, `count_files`, `file_is_present`) |
+| `REFERENCE_KEYS` | Keys that hold a reference value (`value`, `count`, `size`, `count_files`, `file_is_present`); used to report a match whose handler is not called |
 | `INTERNAL_KEYS` | Keys excluded from reports (`match`) |
 | `NON_UPDATABLE_KEYS` | Reference keys that `pseudotest-update` must never modify (`file_is_present`) |
 
@@ -252,7 +264,20 @@ Matches:
     line_count: 42
 ```
 
-After registering, add unit tests in `tests/test_matchers.py` and an end-to-end test in `tests/test_e2e_run.py`.
+The `pseudotest` command does not load any other module, so the new match type needs a script that registers it and then
+runs the command, to be used in its place:
+
+```python
+import sys
+
+import my_matches  # calls register_match_handler
+from pseudotest import main
+
+sys.exit(main())
+```
+
+To add a built-in match type instead, register it in `matchers.py`, describe its parameters in `schema.py`, and add
+unit tests in `tests/test_matchers.py` and an end-to-end test in `tests/test_e2e_run.py`.
 
 In version 0.3 and earlier, handlers had the signature `(target_path, params) -> (calculated_value, reference_value)`, with
 the target path taken from `file` or `directory`, and returned `(None, None)` when no value could be extracted.
@@ -270,7 +295,7 @@ passes each result to:
 
 ## Value extractors
 
-`pseudotest.value_extractors` contains four pure functions with no I/O or side effects. Their docstrings have
+`pseudotest.value_extractors` contains five pure functions with no I/O or side effects. Their docstrings have
 examples, which are run as doctests.
 
 - `get_target_line(lines, line_num)`: returns `lines[line_num]`, with Python indexing (0-based, negative from the
@@ -279,38 +304,44 @@ examples, which are run as doctests.
   `pattern` as a substring (case-sensitive), or `None` if the pattern is not found or the offset is out of range.
 - `extract_field_from_line(line, field_num)`: splits `line` on whitespace sequences or commas (with optional
   surrounding whitespace) and returns the 1-based field, like `awk '{print $N}'`. Two consecutive commas give an
-  empty string. Returns `None` for `None` input or an out-of-range field.
+  empty string. Returns `None` for an out-of-range field.
 - `extract_column_from_line(line, column_pos)`: like `cut -c<column_pos>- | awk '{print $1}'`, with tokens delimited by
   whitespace or commas. Returns `None` if `column_pos` exceeds the line length, and `""` if there is no token after
   that position.
+- `number_cut_by_column(line, column_pos)`: returns the number that `column_pos` would cut, if any, which is an error.
 
 ## Execution internals
 
-`TestExecutor.execute()` performs four steps:
+`TestExecutor.execute()` performs four steps, and returns an `ExecutionResult`:
 
 1. **Resolve executable**: verifies the file exists at `exec_path/Executable` and has the execute bit.
-2. **Prepare files**: validates the input method, then copies the input file and each `ExtraFiles` entry from the test
-   directory into `temp_dir`, flat. The input keeps its file name, or is copied as `RenameTo` in `rename` mode.
+2. **Prepare files**: copies the input file and each `ExtraFiles` entry from the test directory into `temp_dir`, flat,
+   replacing the copies of the previous input. The input keeps its file name, or is copied as `RenameTo` in `rename`
+   mode. The originals are recorded in `files.sources`, for `pseudotest-compare`.
 3. **Build command**: assembles the subprocess argument list. When `MPIEXEC` is set, splits it like a shell command
    (so that it can include options of the launcher) and prepends `[*launcher, <flag>, <Processors>]`, using the flag
    from `_MPI_NP_FLAG` (keyed by the basename of the launcher).
 4. **Run subprocess**: runs inside `temp_dir`, capturing stdout and stderr to files named `stdout` and `stderr` in the
-   working directory. A non-zero exit code is a failure. Timeouts and launch failures are reported through
-   `OutputFormatter.print_execution_error`.
+   working directory. The `exit_code` of the result is `None` for timeouts and launch failures, whose reason is in
+   `error`. The process leads a new session, so that `_stop_group` can stop all the processes it started after a timeout
+   or an interruption: they get `SIGTERM`, which MPI launchers use to stop their own processes, then `SIGKILL`.
 
-For `stdin` mode, the input file is opened and passed as `stdin`; the file handle is closed in a `finally` block. In
-every mode, the copied input file is then deleted from the working directory, so that it is not mistaken for an output
-by the matches and the next inputs.
+For `stdin` mode, the input file is passed as `stdin`, which is `/dev/null` in the other modes. In every mode, the
+copied input file is then deleted from the working directory, so that it is not mistaken for an output by the matches
+and the next inputs.
 
 ## Comparison and tolerance behavior
 
-`comparator.parse_number` parses numbers, accepting Fortran `D` exponents; `is_number` is built on it.
+`comparator.parse_number` parses numbers, accepting Fortran `D` exponents. It is stricter than `float()`, which accepts
+`1_000`.
 `compare(calculated, reference, tolerance)` returns a `Comparison` (passed, difference, precision, reason), and
-dispatches on whether both values are numbers:
+dispatches on the type of the reference and on whether both values are numbers:
 
-- **Numeric**: `abs(calculated - reference) <= tol`, or `== 0.0` without `tol`. Equal infinities, and two nans, have a
-  difference of `0.0`.
-- **String**: `str(calculated) == str(reference)`.
+- **Boolean** reference: the calculated value is one of the spellings in `BOOL_STRINGS`.
+- **Numeric**: `abs(calculated - reference) <= tol`, or `== 0.0` without `tol`, computed with `decimal`, as the
+  difference between `1.1` and `1.0` is larger than `0.1` in binary. Equal infinities, two nans, and two numbers that
+  are the same in double precision, as the reference is read, have a difference of `0.0`.
+- **String**, also for a quoted reference: `str(calculated) == str(reference)`.
 
 When `tol` is set and the precision implied by the string format of the calculated value
 (`get_precision_from_string_format`) is coarser than `tol`, the match is **unconditionally failed**. For example, a
@@ -322,37 +353,43 @@ usual calculated/reference/difference lines, and suggest a minimum tolerance. Fa
 A zero written in scientific notation (e.g. `0.00000000E+000`) has precision `0.0`: every non-zero value is written
 with its own exponent, so the zero is exact and any tolerance is accepted for it. Without this, a match that is
 exactly zero with one compiler and a rounding residue such as `4.2E-22` with another could not pass on both, and the
-tolerance update jobs would undo each other. `inf` and `nan` are exact too.
+tolerance update jobs would undo each other. `inf` and `nan` are exact too, and so is an integer compared with an
+integer.
 
 ## Config updater internals
 
-`apply_match_updates(match_def, results, mode)`, where `mode` is an `UpdateMode` (`TOLERANCE`, `REFERENCE` or
-`REFERENCE_ALL`) or its value, iterates over the `MatchResult` of each broadcast element and patches
-the raw ruamel.yaml dict in-place. Protected matches, non-updatable reference keys and extraction failures are
-skipped.
+`MatchUpdater(mode)`, where `mode` is an `UpdateMode` (`TOLERANCE`, `REFERENCE` or `REFERENCE_ALL`) or its value,
+updates the matches of a run. Its method `apply(match_def, results)` iterates over the `MatchResult` of each broadcast
+element and patches the raw ruamel.yaml dict in-place. Protected matches, non-updatable reference keys and extraction
+failures are skipped.
 
 **Tolerance mode** (`_update_tolerance`):
 
-1. Computes `compute_tolerance(|calculated - reference|)`, and takes the precision of the calculated value if it is
-   larger, so that the match passes on the next run. Infinite or nan differences are skipped with a warning.
-2. If `total > 1` (broadcast), ensures `tol` in `match_def` is a list of length `total`, then sets the element at the
-   failing index.
-3. If `total == 1`, sets `tol` directly.
+1. Computes `compute_tolerance(difference)`, and takes the precision of the calculated value if it is larger, so that
+   the match passes on the next run. Infinite or nan differences are skipped with a warning.
+2. For a broadcast match, ensures `tol` in `match_def` is a list, in which each element starts with its own tolerance,
+   then sets the element at the failing index. Otherwise, sets `tol` directly.
 
 **Reference mode** (`_update_reference`):
 
-1. Takes the reference key of the result, and skips the update if the reference is inherited from a group.
-2. Skips, with a warning, a numeric reference that the calculated value would replace with text.
-3. Calls `cast_like(calculated_value, reference)` to match the original Python/YAML type.
+1. Skips, with a warning, a reference inherited from a group, a numeric reference that the calculated value would
+   replace with text or nan, and a reference already updated to another value for a previous input.
+2. Writes the calculated value with `format_like`, i.e. in the notation and with the decimals of the reference, or with
+   `cast_like`, i.e. as printed, if the match would still fail.
+
+`TestConfig.save` then writes the file. ruamel.yaml keeps the comments, but writes all the levels with the same
+indentation, which is taken from the first input and the first list, and drops what is above a `---` line, which is
+added again. Numbers are written as they were read: the constructor of `config.py` keeps their text in the attribute
+`text`.
 
 `cast_like` is also used by the report. Type mapping:
 
 | Reference type | Result |
 |---|---|
 | `bool` (including ruamel's `ScalarBoolean`) | `True`/`False` from `true`/`yes`/`on` or `false`/`no`/`off`, any case |
-| `ScalarFloat` | `ScalarFloat` with the notation and precision of the reference (`_make_scalar_float`); a plain float for `inf`/`nan` |
+| `float` | the number, with the digits of the calculated value; a plain float for `inf`/`nan` |
 | `int` | `int` when the value is integral, `float` otherwise |
-| `float` | `float` |
+| quoted string | the calculated string, in the same quotes |
 | anything else | the calculated string |
 
 A value that cannot be parsed as the reference type is returned as a string.
@@ -414,8 +451,8 @@ of the runs, not only their exit codes.
 
 Prefer adding tests close to the changed behavior. For a new match handler, add:
 
-1. Unit test in `test_matchers.py` covering successful extraction, extraction failure (`None`), and any `UsageError`
-   paths.
+1. Unit test in `test_matchers.py` covering successful extraction, extraction failure (`ExtractionError`), and invalid
+   parameters.
 2. End-to-end test in `test_e2e_run.py` using a mock executable that writes the expected output format.
 
 ## Git workflow
@@ -483,10 +520,9 @@ that release:
 2. Keep the [public API](reference.md#public-api) backward-compatible: an incompatible change needs a new major
    version. New public names are exported by `pseudotest/__init__.py`.
 3. Add or update tests for new logic and edge cases.
-4. Run `pytest`, `ruff check .` and `mypy`.
+4. Run `pytest`, `ruff check .`, `ruff format --check .` and `mypy`.
 5. Update the user guide, the reference, and the changelog for any user-facing behavior change.
-6. Keep match, update, and report semantics consistent. A new reference key must be added to `REFERENCE_KEYS` for
-   update and report to handle it correctly.
+6. Keep match, update, and report semantics consistent.
 
 ## Documentation
 
@@ -495,7 +531,7 @@ The documentation is built with [Zensical](https://zensical.org/), from the sour
 ```bash
 pip install -e .[docs]
 zensical serve      # live-reload preview at http://127.0.0.1:8000
-zensical build      # build static site to _site/
+zensical build --strict  # build static site to _site/, as in the CI
 ```
 
 Navigation is defined in `mkdocs.yml`.

@@ -13,24 +13,11 @@ import pytest
 
 from pseudotest.config import yaml
 from pseudotest.matchers import RESERVED_KEYS
+from pseudotest.schema import TOP_LEVEL_KEYS
 
 ROOT = Path(__file__).resolve().parents[1]
 # The developer guide is left out, as its example of a new match type uses a key that is not registered
 DOCUMENTS = [ROOT / "README.md", *sorted(p for p in (ROOT / "docs").glob("*.md") if p.name != "developer-guide.md")]
-
-# Keys of a test file that are not match parameters
-TEST_FILE_KEYS = {
-    "Name",
-    "Enabled",
-    "Executable",
-    "InputMethod",
-    "RenameTo",
-    "Inputs",
-    "ExtraFiles",
-    "Processors",
-    "ExpectedFailure",
-    "Matches",
-}
 
 _YAML_BLOCK = re.compile(r"^```yaml\n(.*?)^```", re.MULTILINE | re.DOTALL)
 
@@ -53,7 +40,7 @@ def _unknown_keys(node: Any) -> Iterator[str]:
         for key, value in node.items():
             if isinstance(value, Mapping):
                 yield from _unknown_keys(value)
-            elif key not in TEST_FILE_KEYS and key not in RESERVED_KEYS:
+            elif key not in TOP_LEVEL_KEYS and key not in RESERVED_KEYS:
                 yield key
 
 

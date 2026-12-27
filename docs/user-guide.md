@@ -89,11 +89,15 @@ the number of MPI processes (`Processors`), and whether the executable must fail
 - **One working directory per test file.** All the inputs of a test file run in the same temporary working
   directory, one after the other, in the order they are listed. Files written by an input are still there for the
   next ones, e.g. to restart from a previous calculation.
+- **Files of a previous input are not outputs.** A match fails if its file was written by a previous input and not by
+  the one being checked. Otherwise, a program that writes nothing would pass with the files of the previous input. Add
+  `from_previous: true` to a match, or to a group, to check such a file on purpose. `count_files` counts all the files.
 - **Files are copied flat.** The input file and the `ExtraFiles`, given relative to the directory of the test file,
   are copied into the working directory under their file names, without their directories.
 - **The input file is removed after its run**, whatever the input method, so that it is not mistaken for an output.
 - **Standard output and error** are written to the files `stdout` and `stderr` of the working directory, which each
-  input overwrites. Use `file: stdout` to check the standard output.
+  input overwrites. Use `file: stdout` to check the standard output. The standard input is empty, except with
+  `InputMethod: stdin`.
 - **Matches are checked only after a successful execution**: a zero exit code, or a non-zero one with
   `ExpectedFailure: true`.
 - **The working directory is removed** at the end of the run, unless `-p/--preserve` is given.
@@ -205,6 +209,19 @@ A match is a group when it contains other matches, i.e. mappings under names tha
 Otherwise it is a leaf, and it can only contain match parameters: a misspelled parameter such as `fiel:` is reported
 as an error. For the same reason, a match cannot be named after a parameter, such as `count` or `value`.
 
+The whole test file is checked before the first input runs. To define YAML anchors, use a top-level key starting with
+`x-`, which is ignored:
+
+```yaml
+x-energy: &energy {file: results.txt, grep: "Total energy:", field: 3, tol: 1e-4}
+Name: Solver tests
+Executable: solver.x
+Inputs:
+  case_01.in:
+    Matches:
+      energy: {<<: *energy, value: -42.5000}
+```
+
 ## Match types
 
 ### Extract a field from a line found by keyword
@@ -284,6 +301,9 @@ Band Gap:
   tol: 1e-3
 ```
 
+If the number becomes longer, e.g. `-1.0342` or `11.0342`, it starts before the column. The match then fails, instead of
+reading `1.0342`. When the width of the output is not fixed, prefer `field`.
+
 ### Complex number magnitude
 
 When a complex number is written as two fields, `field_re` and `field_im` give the fields of its real and imaginary
@@ -302,8 +322,8 @@ Wavefunction magnitude:
 
 ### Count matching lines
 
-With `count`, the lines containing the `grep` text are counted. `count` takes precedence over `field`, `column` and
-`field_re`/`field_im`.
+With `count`, the lines containing the `grep` text are counted. A match has a single reference, so `count` and `value`
+need two matches.
 
 ```yaml
 No warnings:
@@ -390,7 +410,8 @@ Other reasons are, e.g., `'results.txt' not found`, `No line 10 in 'results.txt'
 ## Comparing values
 
 When both the calculated and the reference values are numbers, they are compared numerically; otherwise they are
-compared as strings, and must be equal.
+compared as strings, and must be equal. Write the reference in quotes to compare it as a string although it looks like a
+number, e.g. a version or a hash: `1.10` and `1.1` are the same number, and so are `12e4` and `120000`.
 
 Without `tol`, numbers must be equal. `tol` is an absolute tolerance:
 
@@ -410,7 +431,7 @@ A failed numeric comparison shows the details:
         ---------------------------------------------
         Calculated value : -42.50003
         Reference value  : -42.4
-        Difference       : 0.10003000000000384
+        Difference       : 0.10003
         Deviation [%]    : 0.235920
         Tolerance        : 0.0001
         Tolerance [%]    : 0.000236
@@ -434,12 +455,15 @@ A tolerance smaller than the precision of the calculated value, as printed, cann
 ```
 
 Either relax the tolerance, or make the executable print more digits. A zero printed in scientific notation (e.g.
-`0.00000000E+000`) is exact, so any tolerance is accepted for it, as for `inf` and `nan`.
+`0.00000000E+000`) is exact, so any tolerance is accepted for it, as for `inf` and `nan`. An integer compared with an
+integer is exact too, so that a group can set `tol` for energies and also count iterations.
 
 ### Special values
 
 - Fortran exponents such as `1.5D+00` are numbers.
 - `inf` and `nan` are numbers: equal infinities match, and so do two `nan`s (`.inf` and `.nan` in YAML).
+- `value: true` matches `true`, `T`, `.TRUE.` and other spellings, and `value: false` the opposite ones. `yes` and `no`
+  are strings in a test file.
 
 ## Complete example
 
@@ -529,8 +553,9 @@ pseudotest-update test.yaml -D ./bin --tolerance
 ```
 
 For each failing numeric match, sets `tol` to `|calculated - reference| × 1.1` rounded up to two significant figures,
-e.g. `0.0038` for a difference of `0.0034`. The tolerance is never smaller than the precision of the calculated
-value, so that the match passes on the next run. Reference values are not changed.
+e.g. `0.0038` for a difference of `0.0034`. The tolerance is never smaller than the precision of the calculated value,
+so that the match passes on the next run. Reference values are not changed. If the values are equal, and the match only
+fails because `tol` is smaller than the precision, `tol` becomes `0.0`.
 
 ### Update reference values
 
@@ -542,7 +567,10 @@ pseudotest-update test.yaml -D ./bin --reference-all   # all matches
 Replaces the reference values of the failing matches (`--reference`, `-r`) or of all matches (`--reference-all`,
 `-R`) with the calculated values. Tolerances are not changed. The new values keep the format of the old ones: a
 reference written as `1.25568282E-01` stays in scientific notation with the same number of digits, and `-42.5000`
-keeps four decimals.
+keeps four decimals. If the match would still fail with these digits, the value is written as the program printed it.
+
+When several inputs share the same matches, at the top level or with YAML anchors, a reference cannot have the values of
+all of them. The value of the first one is kept, with a warning.
 
 ### Write to a different file
 
@@ -550,8 +578,12 @@ keeps four decimals.
 pseudotest-update test.yaml -D ./bin --reference --output updated.yaml
 ```
 
-The original file is left untouched; the changes are written to `updated.yaml`. Comments and formatting are
-preserved in both cases.
+The original file is left untouched; `updated.yaml` is written even if there is nothing to update. Comments, numbers,
+quotes and indentation are preserved in both cases, but a file indented in several ways gets the indentation of its
+first input and of its first list.
+
+The exit code is that of the test before the update, so it is `1` when a match failed, even if the update fixed it. Run
+`pseudotest` again to check the updated file.
 
 `pseudotest-update` also accepts the options of `pseudotest`: `-D`, `-p`, `-v`, and `--timeout` and `--report`,
 which only have long options, as `-t` and `-r` select the update mode.
@@ -572,8 +604,9 @@ which only have long options, as `-t` and `-r` select the update mode.
 
 - `file_is_present` checks.
 - Matches whose value could not be extracted.
-- Numeric references that the calculated value would replace with text, such as a Fortran overflow `***`. A warning
-  is printed instead.
+- Numeric references that the calculated value would replace with `nan` or with text, such as a Fortran overflow `***`.
+  A warning is printed instead.
+- References inherited from a group, as other matches can use them. A warning is printed too.
 
 ### Broadcast and tolerance updates
 
@@ -628,7 +661,8 @@ Inputs:
 
 - A difference is reported for the input that made it, and not again for the next ones if they leave the file as it is.
   A file that a later input changes, e.g. by appending to it, is compared again as a whole.
-- `stdout` and `stderr` are not compared, and neither is the input file, unless the program changes it.
+- `stdout` and `stderr` are not compared, and neither are the input file and the `ExtraFiles`, unless the program
+  changes them. The comparison fails if no file is compared, e.g. because the program only writes to `stdout`.
 - The exit codes must be the same, and no execution can time out. When both builds end in the same way, but not as the
   test expects, the input passes with a warning. The comparison fails if no input that should succeed does with the
   baseline.
@@ -727,6 +761,7 @@ A timeout is reported as `=== case_01.in: timed out after 600 s ===`.
 
 - Increase `--timeout`.
 - Add `-vv` to see the full output of the executable.
+- The executable and the processes it started are asked to stop, and killed after 5 seconds.
 - Check the MPI settings, and that the launcher is available.
 
 ### Unexpected updates

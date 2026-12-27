@@ -76,8 +76,8 @@ and checks that its second field is `-42.5000` within `1e-4`.
 `protected: true` are never updated. It also accepts `-p`, and `--timeout` and `--report` (long options only, as `-t`
 and `-r` select the update mode).
 
-Exit codes: `0` all passed, `1` an execution or a match failed, or two builds differ, `2` invalid test file or command line, `99` internal
-error.
+Exit codes: `0` all passed, `1` an execution or a match failed, or two builds differ, `2` invalid test file or command
+line, `3` a file cannot be written, `99` internal error.
 
 ## Documentation
 
