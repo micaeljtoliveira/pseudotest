@@ -85,6 +85,9 @@ Key design choices:
 3. Compare files with `compare_contents`: `masks.mask_text` replaces the masked text by a null byte, which a text file
    does not contain, and the lines are then compared exactly.
 
+The executor is told to keep the copy of the input, which is removed after the comparison, so that a program that writes
+its results over its input is compared too.
+
 ## Development setup
 
 ```bash

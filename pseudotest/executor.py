@@ -43,15 +43,19 @@ class TestExecutor:
 
     Args:
         output_formatter: Formatter used to display stdout/stderr on failure.
+        keep_input: Whether to leave the copy of the input in the working directory, for the caller to remove.
     """
 
     # Not a test class, although its name matches pytest's discovery pattern
     __test__ = False
 
-    def __init__(self, output_formatter: OutputFormatter | None = None):
+    def __init__(self, output_formatter: OutputFormatter | None = None, keep_input: bool = False):
         self.output_formatter = output_formatter or OutputFormatter()
         # Exit code of the last execution, None when it timed out or could not run
         self.exit_code: int | None = None
+        self.keep_input = keep_input
+        # Name of the copy of the last input in the working directory
+        self.input_copy = ""
 
     # --------------------------------------------------------------------- #
     # Public API
@@ -102,6 +106,8 @@ class TestExecutor:
             input_method,
             rename_target,
         )
+
+        self.input_copy = working_input_name
 
         command_args, stdin_file = self._build_command(
             resolved_executable,
@@ -280,7 +286,8 @@ class TestExecutor:
             if stdin_file:
                 stdin_file.close()
             # The input file is not an output, and the next inputs must not see it
-            (temp_dir / working_input_name).unlink(missing_ok=True)
+            if not self.keep_input:
+                (temp_dir / working_input_name).unlink(missing_ok=True)
 
         execution_time = time.perf_counter() - start_time
         return execution_success, execution_time

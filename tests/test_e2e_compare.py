@@ -84,6 +84,49 @@ class TestFiles:
         ws.executable(script, "../new/mock.py")
         assert ws.compare().rc == OK
 
+    @pytest.mark.parametrize("candidate", ["new", "old"])
+    def test_input_rewritten_in_place(self, ws, builds, candidate):
+        """The copy of the input is an output when the program changes it, and is not seen by the next inputs."""
+        ws.config("Name: Test\nExecutable: mock.py\nInputMethod: rename\nRenameTo: geo\nInputs:\n  input.txt:\n  b:\n")
+        ws.input("b")
+        result = compare_files(ws, builds, {"geo": "old"}, {"geo": candidate}, "-r", str(ws.report))
+        assert result.rc == (OK if candidate == "old" else FAIL)
+        # Both inputs make the same difference, and both are reported
+        assert result.out.count("geo:1: first of 1") == (0 if candidate == "old" else 2)
+        assert list(ws.load_report()["Inputs"]["b"]["Outputs"]) == ["geo"]
+
+    def test_unchanged_input_is_not_an_output(self, ws, builds):
+        compare_files(ws, builds, {"f": ""}, {"f": ""}, "-r", str(ws.report))
+        assert list(ws.load_report()["Inputs"]["input.txt"]["Outputs"]) == ["f"]
+
+    @pytest.mark.parametrize(
+        ("candidate", "rc"), [("os.getcwd() + '/a'", OK), ("os.getcwd() + '/b'", FAIL), (None, FAIL)]
+    )
+    def test_symbolic_link(self, ws, builds, candidate, rc):
+        script = "#!/usr/bin/env python3\nimport os\n"
+        ws.executable(script + "os.symlink(os.getcwd() + '/a', 'latest')\n")
+        ws.executable(script + (f"os.symlink({candidate}, 'latest')\n" if candidate else ""), "../new/mock.py")
+        assert ws.compare().rc == rc
+
+    def test_large_binary_files(self, ws, builds):
+        """Differences are counted across the chunks in which the files are compared."""
+        size = 65536
+        script = "#!/usr/bin/env python3\nopen('f', 'wb').write({})\n"
+        ws.executable(script.format(f"bytes({3 * size})"))
+        ws.executable(script.format(f"bytes({size + 4}) + b'x' + bytes({2 * size - 5}) + b'yz'"), "../new/mock.py")
+        assert f"differ from byte {size + 5} (3 bytes differ)" in ws.compare().out
+
+    def test_names_and_lines_that_are_not_utf8(self, ws, builds):
+        script = "#!/usr/bin/env python3\nopen(b'\\xff', 'wb').write({})\n"
+        ws.executable(script.format(r"b'\xe9'"))
+        ws.executable(script.format(r"b'\xe8'"), "../new/mock.py")
+        result = ws.compare("-r", str(ws.report))
+        assert result.rc == FAIL
+        assert r"\xff:1: first of 1 different lines" in result.out
+        report = ws.load_report()["Inputs"]["input.txt"]
+        assert report["Differences"][r"\xff"]["baseline"] == r"\xe9"
+        assert list(report["Outputs"]) == [r"\xff"]
+
     def test_difference_reported_once(self, ws, builds):
         """Inputs share a working directory, and only the input that makes a difference fails."""
         script = """\
@@ -164,6 +207,14 @@ class TestExecutions:
         assert (work_dir / "baseline" / "f").read_text() == "old"
         assert (work_dir / "candidate" / "f").read_text() == "new"
 
+    def test_absolute_executable(self, ws, builds):
+        """Both builds would be the same program, and pass."""
+        path = ws.mock()
+        ws.config(f"Name: Test\nExecutable: {path}\nInputs:\n  input.txt:\n")
+        result = ws.compare()
+        assert result.rc == USAGE
+        assert "has an absolute path" in result.log
+
     def test_missing_executable(self, ws, builds):
         ws.mock()
         result = ws.compare()
@@ -212,6 +263,22 @@ class TestMasks:
         """
         old, new = "time 1 ms\ntime 2\nid 12\n", "time 3 ms\ntime 456\nid 7\n"
         assert self.compare(ws, builds, {"f": old}, {"f": new}, masks).rc == OK
+
+    @pytest.mark.parametrize(
+        ("mask", "old", "new", "rc"),
+        [
+            (r"v(\d+\.\d+(\S*))", "v1.0 x", "v2.0-beta x", OK),
+            (r"v(\d+)(\S*)", "v1 x", "v2-beta x", OK),
+            (r"time=(\S+)", "time=1.2 time=3.4", "time=1.3 time=3.55", OK),
+            (r"time=(\S+)", "time=1.2 a time=3.4", "time=1.3 b time=3.4", FAIL),
+            (r"name=(\S*)", "name= x", "name=abc x", OK),
+            (r"écoulé: (\S+)", "écoulé: 1", "écoulé: 2", OK),
+            (r"on (\S+)", "on à", "on b", OK),
+        ],
+        ids=["empty-nested", "empty-adjacent", "every-match", "between-matches", "empty-group", "non-ascii", "0xa0"],
+    )
+    def test_masked_groups(self, ws, builds, mask, old, new, rc):
+        assert self.compare(ws, builds, {"f": old}, {"f": new}, f"- {{file: f, mask: '{mask}'}}").rc == rc
 
     def test_line_beyond_the_end(self, ws, builds):
         masks = "- {file: f, line: 9, mask: '(a)'}"

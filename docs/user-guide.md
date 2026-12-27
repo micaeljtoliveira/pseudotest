@@ -626,8 +626,9 @@ Inputs:
     ---------------------------------------------
 ```
 
-- A difference is reported for the input that made it, and not again for the next ones.
-- `stdout` and `stderr` are not compared.
+- A difference is reported for the input that made it, and not again for the next ones if they leave the file as it is.
+  A file that a later input changes, e.g. by appending to it, is compared again as a whole.
+- `stdout` and `stderr` are not compared, and neither is the input file, unless the program changes it.
 - The exit codes must be the same, and no execution can time out. When both builds end in the same way, but not as the
   test expects, the input passes with a warning. The comparison fails if no input that should succeed does with the
   baseline.
@@ -638,8 +639,9 @@ the same machine.
 ### Ignoring dates and versions
 
 Text that legitimately changes from one run to the next is hidden with a masks file, given with `--masks`. It is a list
-of masks, each with a pattern for the files it applies to and a regular expression. Only the text matched by the groups of
-the expression, in parentheses, is ignored, and the rest of the line is still compared:
+of masks, each with a pattern for the files it applies to and a regular expression. Only the text matched by the
+groups of the expression, in parentheses, is ignored, for every match in the line, and the rest of the line is still
+compared:
 
 ```yaml
 - file: "*.dat"

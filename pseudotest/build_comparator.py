@@ -7,16 +7,16 @@ are not evaluated.
 
 import hashlib
 import logging
+import os
 import shutil
 import tempfile
-from collections.abc import Iterator
 from dataclasses import dataclass, field
 from itertools import islice, zip_longest
 from pathlib import Path
 from typing import Any
 
 from pseudotest.config import TestConfig, yaml
-from pseudotest.exceptions import ExitCode
+from pseudotest.exceptions import ExitCode, UsageError
 from pseudotest.executor import TestExecutor
 from pseudotest.formatting import Colors, display_failure_details, display_match_status, indent
 from pseudotest.masks import Mask, load_masks, mask_text
@@ -28,6 +28,9 @@ _STREAMS = {"stdout", "stderr"}
 
 # Longest line displayed; the report has the whole line
 _DISPLAY_WIDTH = 160
+
+# Number of bytes of the binary files compared at once
+_CHUNK = 65536
 
 
 @dataclass(frozen=True)
@@ -52,12 +55,13 @@ class FileDifference:
 
     def details(self) -> list[str]:
         """Return the lines describing the difference in the output."""
+        file = _printable(self.file)
         if self.kind == "binary":
-            return [f"{self.file}: binary files differ from byte {self.position} ({self.count} bytes differ)"]
+            return [f"{file}: binary files differ from byte {self.position} ({self.count} bytes differ)"]
         if self.kind != "text":
-            return [f"{self.file}: {self.kind}"]
+            return [f"{file}: {self.kind}"]
         return [
-            f"{self.file}:{self.position}: first of {self.count} different lines",
+            f"{file}:{self.position}: first of {self.count} different lines",
             f"  baseline  : {_display_line(self.baseline)}",
             f"  candidate : {_display_line(self.candidate)}",
         ]
@@ -68,9 +72,8 @@ class FileDifference:
         if self.kind == "binary":
             entry.update({"byte": self.position, "count": self.count})
         elif self.kind == "text":
-            entry.update(
-                {"line": self.position, "count": self.count, "baseline": self.baseline, "candidate": self.candidate}
-            )
+            lines = [None if line is None else _printable(line) for line in (self.baseline, self.candidate)]
+            entry.update({"line": self.position, "count": self.count, "baseline": lines[0], "candidate": lines[1]})
         return entry
 
 
@@ -154,11 +157,9 @@ def compare_contents(path: str, baseline: bytes, candidate: bytes, masks: list[M
     if baseline == candidate:
         return None
     if b"\0" in baseline or b"\0" in candidate:
-        positions = [i for i, (a, b) in enumerate(zip_longest(baseline, candidate), 1) if a != b]
-        return FileDifference(path, "binary", positions[0], len(positions))
+        return _compare_binaries(path, baseline, candidate)
 
-    # Latin-1 maps every byte to a character, so that no difference is lost
-    texts = [content.decode("latin-1") for content in (baseline, candidate)]
+    texts = [_decode(content) for content in (baseline, candidate)]
     masked = [mask_text(path, text, masks).split("\n") for text in texts]
     numbers = [i for i, (a, b) in enumerate(zip_longest(*masked)) if a != b]
     if not numbers:
@@ -167,19 +168,52 @@ def compare_contents(path: str, baseline: bytes, candidate: bytes, masks: list[M
     return FileDifference(path, "text", numbers[0] + 1, len(numbers), first[0], first[1])
 
 
+def _compare_binaries(path: str, baseline: bytes, candidate: bytes) -> FileDifference:
+    """Return the difference between two contents that are not the same, byte by byte."""
+    first = count = 0
+    # Chunks that are the same are skipped at once, as going through the bytes one by one is slow
+    for offset in range(0, max(len(baseline), len(candidate)), _CHUNK):
+        chunks = [content[offset : offset + _CHUNK] for content in (baseline, candidate)]
+        if chunks[0] != chunks[1]:
+            for position, (a, b) in enumerate(zip_longest(*chunks), offset + 1):
+                if a != b:
+                    first = first or position
+                    count += 1
+    return FileDifference(path, "binary", first, count)
+
+
+def _decode(content: bytes) -> str:
+    """Decode a text file as UTF-8, like the masks file, keeping any invalid byte so that no difference is lost."""
+    return content.decode("utf-8", "surrogateescape")
+
+
+def _printable(text: str) -> str:
+    """Return *text*, a line or a path, with the bytes that are not valid UTF-8 escaped, as they cannot be written."""
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+
+
 def _masked_digest(path: str, content: bytes, masks: list[Mask]) -> str:
     """Return the SHA-256 of a file, computed after masking unless it is binary."""
     if b"\0" not in content:
-        content = mask_text(path, content.decode("latin-1"), masks).encode("latin-1")
+        content = mask_text(path, _decode(content), masks).encode("utf-8", "surrogateescape")
     return hashlib.sha256(content).hexdigest()
 
 
-def _output_files(work_dir: Path) -> Iterator[tuple[str, bytes]]:
-    """Yield the relative path and the content of every output file of *work_dir*."""
-    for file in work_dir.rglob("*"):
-        path = file.relative_to(work_dir).as_posix()
-        if file.is_file() and path not in _STREAMS:
-            yield path, file.read_bytes()
+def _output_files(work_dir: Path) -> set[str]:
+    """Return the relative paths of the output files of *work_dir*, including symbolic links."""
+    files = (file for file in work_dir.rglob("*") if file.is_symlink() or file.is_file())
+    return {file.relative_to(work_dir).as_posix() for file in files} - _STREAMS
+
+
+def _read_output(file: Path) -> bytes | None:
+    """Return the content of an output file, or ``None`` if it does not exist.
+
+    A symbolic link is described by its target. Links into the working directory are broken once it has been renamed,
+    and the files they point to are compared anyway.
+    """
+    if file.is_symlink():
+        return b"symbolic link to " + os.fsencode(file.readlink())
+    return file.read_bytes() if file.is_file() else None
 
 
 class BuildComparator:
@@ -187,12 +221,11 @@ class BuildComparator:
 
     Args:
         colors: Terminal colour helper (default: auto-detect TTY).
-        executor: Test execution engine (default: subprocess-based).
     """
 
-    def __init__(self, colors: Colors | None = None, executor: TestExecutor | None = None):
+    def __init__(self, colors: Colors | None = None):
         self.colors = colors or Colors()
-        self.executor = executor or TestExecutor()
+        self.executor = TestExecutor(keep_input=True)
         self.masks: list[Mask] = []
         # Digests of the files left by the previous input with each build, by path
         self._previous: dict[str, tuple[str | None, ...]] = {}
@@ -230,6 +263,7 @@ class BuildComparator:
 
         if summary.enabled:
             test_config.validate()
+            _check_executables(test_config)
             builds = {"baseline": Path(baseline_directory), "candidate": Path(candidate_directory)}
             self._run_inputs(
                 test_config, Path(test_file_path).resolve().parent, builds, timeout, preserve_workdir, summary
@@ -270,7 +304,7 @@ class BuildComparator:
                     )
                     result.exit_codes[side] = self.executor.exit_code
                     work_dir.rename(root / side)
-                self._compare_outputs(root, result)
+                self._compare_outputs(root, result, (test_directory / input_name).read_bytes())
                 self._display(result)
                 summary.inputs.append(result)
         finally:
@@ -280,16 +314,18 @@ class BuildComparator:
                 shutil.rmtree(root, ignore_errors=True)
                 logging.debug(f"Removed working directory: {root}")
 
-    def _compare_outputs(self, root: Path, result: InputComparison) -> None:
+    def _compare_outputs(self, root: Path, result: InputComparison, input_content: bytes) -> None:
         """Compare the files of the working directories, and add their differences to *result*.
 
         The inputs of a test share a working directory, so a file that both builds left as it was after the previous
-        input is skipped: a difference is only reported for the input that made it.
+        input is skipped: its differences were reported for the input that made them. The copy of the input, whose
+        original content is *input_content*, is only an output if the program changed it.
         """
-        files = {side: dict(_output_files(root / side)) for side in SIDES}
         current: dict[str, tuple[str | None, ...]] = {}
-        for path in sorted(files["baseline"].keys() | files["candidate"].keys()):
-            contents = [files[side].get(path) for side in SIDES]
+        for path in sorted(_output_files(root / "baseline") | _output_files(root / "candidate")):
+            contents = [_read_output(root / side / path) for side in SIDES]
+            if path == self.executor.input_copy and contents == [input_content, input_content]:
+                continue
             current[path] = tuple(None if c is None else hashlib.sha256(c).hexdigest() for c in contents)
             if current[path] == self._previous.get(path):
                 continue
@@ -301,6 +337,10 @@ class BuildComparator:
                 result.differences.append(FileDifference(path, kind))
             elif difference := compare_contents(path, baseline, candidate, self.masks):
                 result.differences.append(difference)
+        # The next inputs must not see the copy of this one
+        for side in SIDES:
+            (root / side / self.executor.input_copy).unlink(missing_ok=True)
+        current.pop(self.executor.input_copy, None)
         self._previous = current
 
     def _display(self, result: InputComparison) -> None:
@@ -329,6 +369,18 @@ class BuildComparator:
             print("No input ran successfully with the baseline: the comparison fails, as it shows nothing")
 
 
+def _check_executables(test_config: TestConfig) -> None:
+    """Check that the executables are looked up in the directories of the builds.
+
+    Raises:
+        UsageError: If an executable has an absolute path, which would be the same program with both builds
+    """
+    for input_name in test_config.data["Inputs"]:
+        executable = test_config.input_scope(input_name).get("Executable")
+        if executable and Path(executable).is_absolute():
+            raise UsageError(f"Executable '{executable}' has an absolute path: both builds would run the same program")
+
+
 def _execution_text(exit_code: int | None) -> str:
     """Describe how an execution ended."""
     return "did not complete" if exit_code is None else f"exit code {exit_code}"
@@ -341,8 +393,10 @@ def _write_report(report_file: str, test_file_path: str, summary: ComparisonSumm
             "ExpectedFailure": result.expected_failure,
             "Exit codes": dict(result.exit_codes),
             "status": "pass" if result.passed else "fail",
-            "Differences": {difference.file: difference.report_entry() for difference in result.differences},
-            "Outputs": result.outputs,
+            "Differences": {
+                _printable(difference.file): difference.report_entry() for difference in result.differences
+            },
+            "Outputs": {_printable(path): digest for path, digest in result.outputs.items()},
         }
         for result in summary.inputs
     }

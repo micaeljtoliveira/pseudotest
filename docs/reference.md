@@ -150,8 +150,12 @@ pseudotest-compare TEST_FILE -b DIR -c DIR [-m FILE] [-p] [-t TIMEOUT] [-r FILE]
 | `-r, --report FILE` | — | Append a YAML report of the comparison to `FILE` |
 | `-v`, `-vv`, `-V` | — | As for `pseudotest` |
 
-Every file that the inputs leave in the working directory is compared, except `stdout` and `stderr`. Empty directories
-are ignored. A file with a null byte is binary: masks do not apply to it.
+Every file that the inputs leave in the working directory is compared, except `stdout`, `stderr`, and the copy of the
+input file if the program does not change it. Empty directories are ignored, and symbolic links are compared by their
+target. A file with a null byte is binary: masks do not apply to it. The others are read as UTF-8, and bytes that are
+not valid are kept.
+
+An `Executable` with an absolute path is a usage error, as both builds would run the same program.
 
 #### Masks file
 
@@ -161,7 +165,7 @@ A YAML list, each element of which has these parameters:
 |---|---|---|---|
 | `file` | string | required | Pattern for the paths of the files, relative to the working directory, in which `*` also matches `/`, `?` any character and `[abc]` one of a set; case-sensitive |
 | `line` | int | every line | 1-based number of the only line masked |
-| `mask` | string | required | Python regular expression, searched in the line. The text matched by its groups is ignored; it must have at least one |
+| `mask` | string | required | Python regular expression, searched in the line. The text matched by its groups is ignored, for every match in the line; it must have at least one |
 
 ## Environment variables
 

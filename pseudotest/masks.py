@@ -26,7 +26,7 @@ class Mask:
 
     Attributes:
         file: Pattern of the paths of the files, relative to the working directory
-        regex: Expression searched in each line, whose groups are masked
+        regex: Expression searched in each line, whose groups are masked in every match
         line: 1-based number of the only line masked, or ``None`` for every line
     """
 
@@ -35,24 +35,25 @@ class Mask:
     line: int | None = None
 
     def apply(self, line: str) -> str:
-        """Return *line* with the text matched by each group replaced by a marker.
+        """Return *line* with the text matched by the groups replaced by markers, for every match in the line.
 
-        >>> Mask("*", re.compile(r"on (\\S+)")).apply("run on 2026-01-01 by me")
-        'run on \\x00 by me'
+        Groups that touch or overlap share a marker, so that it does not show which of them were empty.
+
+        >>> Mask("*", re.compile(r"on (\\S+)")).apply("run on 2026-01-01 by me, on 4 cores")
+        'run on \\x00 by me, on \\x00 cores'
         """
-        found = self.regex.search(line)
-        if not found:
-            return line
+        groups = range(1, self.regex.groups + 1)
+        # Groups that took no part in the match have a negative span
+        spans = [
+            found.span(group) for found in self.regex.finditer(line) for group in groups if found.start(group) >= 0
+        ]
         masked = ""
-        position = 0
-        spans = [found.span(group) for group in range(1, self.regex.groups + 1)]
-        # The outer groups come first, so that the nested ones, already masked, do not move the position. Groups that
-        # took no part in the match have a negative span.
-        for start, end in sorted(spans, key=lambda span: (span[0], -span[1])):
-            if start >= position:
-                masked += line[position:start] + _MASKED
+        position = -1
+        for start, end in sorted(spans):
+            if start > position:
+                masked += line[max(position, 0) : start] + _MASKED
             position = max(position, end)
-        return masked + line[position:]
+        return masked + line[max(position, 0) :]
 
 
 def _parse_mask(definition: Any, where: str) -> Mask:
