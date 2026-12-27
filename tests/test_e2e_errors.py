@@ -139,6 +139,13 @@ class TestInstalledScripts:
         assert result.returncode == rc
         assert result.stderr == ""
 
+    def test_compare(self, ws):
+        ws.mock()
+        ws.matches("{}")
+        command = [*installed_command("pseudotest-compare"), str(ws.test_file), "-b", str(ws.bin), "-c", str(ws.bin)]
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        assert (result.returncode, result.stderr) == (ExitCode.OK, "")
+
     @pytest.mark.parametrize("command", COMMANDS.values(), ids=COMMANDS.keys())
     def test_usage_error_in_one_line(self, ws, command):
         ws.mock()

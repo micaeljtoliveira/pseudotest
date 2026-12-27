@@ -9,6 +9,7 @@ test file format, the command-line options and the exit codes, which are not rep
 pseudotest/
   cli_run.py            # Entry point: pseudotest, logging set-up and error handling
   cli_update.py         # Entry point: pseudotest-update
+  cli_compare.py        # Entry point: pseudotest-compare
   __main__.py           # python -m pseudotest
   runner.py             # Top-level orchestration (PseudoTestRunner)
   executor.py           # Subprocess execution and workdir/file preparation
@@ -18,6 +19,8 @@ pseudotest/
   results.py            # MatchResult and RunSummary, the outcomes of a match and of a run
   config_updater.py     # In-place YAML updates for tolerance/reference modes
   report.py             # Report entries and YAML serialization
+  build_comparator.py   # Comparison of the files written by two builds (BuildComparator)
+  masks.py              # Text ignored by the comparison of two builds
   config.py             # YAML loading, validation, scope helpers, and broadcast expansion
   formatting.py         # Terminal output (match results, failed executions), colors, and indentation
   exceptions.py         # Exception classes (including ExtractionError) and exit codes
@@ -27,6 +30,7 @@ tests/
   test_e2e_report.py       # End-to-end tests: YAML report
   test_e2e_update.py       # End-to-end tests: pseudotest-update
   test_e2e_errors.py       # End-to-end tests: test-file errors, exit codes, installed scripts
+  test_e2e_compare.py      # End-to-end tests: pseudotest-compare
   test_docs.py             # Checks of the YAML examples of the documentation
   test_runner.py           # Unit tests for the walk of the match tree
   test_matchers.py         # Unit tests for match handlers
@@ -70,6 +74,17 @@ Key design choices:
   the test file.
 - **ChainMap scoping**: an input inherits the top-level keys, and a match inherits the parameters of its groups.
 
+### Comparison of two builds
+
+`BuildComparator.run()`, behind `pseudotest-compare`, uses `TestConfig` and `TestExecutor` but not the runner:
+
+1. Create a temporary directory with a working directory for each build. Each is renamed to `run` while its build runs,
+   so that programs writing the path of their working directory give the same output with both.
+2. For each input, run both builds, and compare the exit codes and the files. The digests of the files left by the
+   previous input are kept, so that a file neither build touched is skipped.
+3. Compare files with `compare_contents`: `masks.mask_text` replaces the masked text by a null byte, which a text file
+   does not contain, and the lines are then compared exactly.
+
 ## Development setup
 
 ```bash
@@ -103,7 +118,7 @@ User errors raise `UsageError` (a `CliError` with exit code 2):
   parameter.
 - `matchers.match()` and its handlers: no `file` or `directory`, `line: 0`, missing extraction parameters.
 
-Both entry points add their shared arguments with `cli_run.add_common_arguments`, and run the test with
+The entry points add their shared arguments with `cli_run.add_common_arguments`, and run the test with
 `cli_run.run_tests`, which passes the run to `cli_run.handle_errors`. It turns a `CliError` into its exit code with a
 one-line `ERROR:` message, and any other exception into `ExitCode.INTERNAL` (99). With `-vv`, the traceback is printed
 too. `ExitCode.RUNTIME` (3) is reserved: nothing raises a plain `CliError` yet.

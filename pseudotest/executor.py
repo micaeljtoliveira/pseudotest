@@ -50,6 +50,8 @@ class TestExecutor:
 
     def __init__(self, output_formatter: OutputFormatter | None = None):
         self.output_formatter = output_formatter or OutputFormatter()
+        # Exit code of the last execution, None when it timed out or could not run
+        self.exit_code: int | None = None
 
     # --------------------------------------------------------------------- #
     # Public API
@@ -238,6 +240,7 @@ class TestExecutor:
         """Launch the subprocess and return ``(success, elapsed)``."""
 
         execution_success = False
+        self.exit_code = None
         start_time = time.perf_counter()
 
         try:
@@ -251,7 +254,8 @@ class TestExecutor:
                     text=True,
                     timeout=timeout,
                 )
-            execution_success = process_result.returncode == 0
+            self.exit_code = process_result.returncode
+            execution_success = self.exit_code == 0
 
             if not execution_success:
                 logging.debug(f"Executable failed with exit code {process_result.returncode}")
