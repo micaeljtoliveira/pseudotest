@@ -13,7 +13,7 @@ from itertools import chain
 from pathlib import Path
 from typing import Any
 
-from pseudotest.comparator import compare
+from pseudotest.comparator import compare, parse_number
 from pseudotest.exceptions import ExtractionError, UsageError
 from pseudotest.results import MatchResult
 from pseudotest.value_extractors import (
@@ -21,6 +21,7 @@ from pseudotest.value_extractors import (
     extract_field_from_line,
     find_pattern_line,
     get_target_line,
+    number_cut_by_column,
 )
 
 # =============================================================================
@@ -253,17 +254,18 @@ def handle_content_matches(lines: list[str], params: ChainMap[str, Any]) -> tupl
         value = extract_column_from_line(line, params["column"])
         if value is None:
             raise ExtractionError(f"No column {params['column']} in line '{line.rstrip()}'", "value")
+        if number := number_cut_by_column(line, params["column"]):
+            raise ExtractionError(f"Column {params['column']} is inside the number '{number}'", "value")
         return value, "value"
 
     if "field_re" in params and "field_im" in params:
         real_field = _extract_field(line, params["field_re"], "value")
         imag_field = _extract_field(line, params["field_im"], "value")
-        try:
-            real_part = float(real_field)
-            imag_part = float(imag_field)
-        except ValueError as e:
-            raise ExtractionError(f"'{real_field}' and '{imag_field}' are not both numbers", "value") from e
-        return str(math.sqrt(real_part**2 + imag_part**2)), "value"
+        real_part, imag_part = parse_number(real_field), parse_number(imag_field)
+        if real_part is None or imag_part is None:
+            raise ExtractionError(f"'{real_field}' and '{imag_field}' are not both numbers", "value")
+        # Unlike the square root of the sum of the squares, hypot does not overflow
+        return str(math.hypot(real_part, imag_part)), "value"
 
     raise UsageError("Content-based match requires 'field', 'column', or both 'field_re' and 'field_im' parameters")
 

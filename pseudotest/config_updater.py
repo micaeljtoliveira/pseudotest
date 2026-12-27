@@ -24,7 +24,7 @@ from typing import Any
 from ruamel.yaml.scalarbool import ScalarBoolean
 from ruamel.yaml.scalarfloat import ScalarFloat
 
-from pseudotest.comparator import get_precision_from_string_format, parse_number
+from pseudotest.comparator import get_precision, parse_number
 from pseudotest.config import yaml
 from pseudotest.matchers import NON_UPDATABLE_KEYS
 from pseudotest.results import MatchResult
@@ -234,13 +234,13 @@ def _update_tolerance(
         existing_tol = result.params.get("tol") or 0
         if not (existing_tol and existing_tol > 0):
             return False
-        precision = get_precision_from_string_format(calculated_value)
+        precision = get_precision(calculated_value)
         if existing_tol >= precision:
             return False
         new_tol = 0.0
     else:
         # A tolerance below the precision of the calculated value would make the match fail anyway
-        new_tol = max(compute_tolerance(difference), get_precision_from_string_format(calculated_value))
+        new_tol = max(compute_tolerance(difference), get_precision(calculated_value))
 
     if total > 1:
         # Broadcast: ensure tol is a list of the right length

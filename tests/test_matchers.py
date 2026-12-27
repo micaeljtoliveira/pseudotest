@@ -47,11 +47,18 @@ class TestHandleContentMatches:
             # With grep, line is an offset from the line found
             ({"grep": "Energy:", "line": 1, "field": 3}, "1.2345e-03"),
             # field_re and field_im give the magnitude sqrt(re² + im²)
-            ({"grep": "Energy:", "field_re": 4, "field_im": 5}, str(math.sqrt(0.3**2 + 0.4**2))),
+            ({"grep": "Energy:", "field_re": 4, "field_im": 5}, str(math.hypot(0.3, 0.4))),
         ],
     )
     def test_value_extracted(self, params, calculated):
         assert handle_content_matches(SAMPLE_LINES, ChainMap({**params, "value": 0})) == (calculated, "value")
+
+    @pytest.mark.parametrize(
+        ("line", "calculated"), [("z 3.0D+00 4.0D+00", "5.0"), ("z 3e200 0.0", "3e+200")], ids=["fortran", "large"]
+    )
+    def test_complex_magnitude(self, line, calculated):
+        params = ChainMap({"line": 1, "field_re": 2, "field_im": 3, "value": 5.0})
+        assert handle_content_matches([line], params) == (calculated, "value")
 
     def test_grep_count(self):
         assert handle_content_matches(SAMPLE_LINES, ChainMap({"grep": "WARNING", "count": 2})) == ("2", "count")
@@ -68,6 +75,7 @@ class TestHandleContentMatches:
             ({"grep": "Energy:", "field": 99}, "No field 99 in line 'Energy: -42.5000 Ry  0.3  0.4'"),
             ({"line": 4, "column": 99}, "No column 99 in line 'Iterations 10'"),
             ({"grep": "Energy:", "field_re": 99, "field_im": 5}, "No field 99 in line 'Energy: -42.5000 Ry  0.3  0.4'"),
+            ({"line": 1, "column": 10}, "Column 10 is inside the number '-42.5000'"),
             ({"grep": "Status", "field_re": 1, "field_im": 2}, "'Status' and 'converged' are not both numbers"),
         ],
     )

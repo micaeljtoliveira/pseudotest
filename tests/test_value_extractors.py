@@ -1,10 +1,13 @@
 """Unit tests for pseudotest.value_extractors."""
 
+import pytest
+
 from pseudotest.value_extractors import (
     extract_column_from_line,
     extract_field_from_line,
     find_pattern_line,
     get_target_line,
+    number_cut_by_column,
 )
 
 
@@ -30,9 +33,6 @@ class TestFindPatternLine:
 
 
 class TestExtractFieldFromLine:
-    def test_none_line(self):
-        assert extract_field_from_line(None, 1) is None
-
     def test_out_of_bounds(self):
         assert extract_field_from_line("one two", 5) is None
 
@@ -50,11 +50,27 @@ class TestExtractFieldFromLine:
 
 
 class TestExtractColumnFromLine:
-    def test_none_line(self):
-        assert extract_column_from_line(None, 1) is None
-
     def test_out_of_bounds(self):
         assert extract_column_from_line("short", 100) is None
 
     def test_comma_ends_token(self):
         assert extract_column_from_line("  hello,world test", 3) == "hello"
+
+
+class TestNumberCutByColumn:
+    @pytest.mark.parametrize(
+        ("line", "number"),
+        [
+            ("gap      11.0342  direct", "11.0342"),
+            ("gap      -1.0342  direct", "-1.0342"),
+            ("gap 1.0342E-010  direct", "1.0342E-010"),
+            ("gap       1.0342  direct", None),
+            ("gap     E=1.0342  direct", None),
+            ("abcdefghi1.0342", None),
+        ],
+    )
+    def test_number_starting_before_the_column(self, line, number):
+        assert number_cut_by_column(line, 11) == number
+
+    def test_text_is_not_a_number(self):
+        assert number_cut_by_column("converged", 4) is None

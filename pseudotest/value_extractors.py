@@ -6,38 +6,23 @@ should be included here.
 
 import re
 
+# Fields are separated by whitespace or commas
+_SEPARATOR = re.compile(r"\s*,\s*|\s+")
+
+# A number, or the start of one, that is not the end of a word such as 'H2'
+_NUMBER_IN_TEXT = re.compile(r"(?<![\w.])[+-]?(\d+\.?\d*|\.\d+)([eEdD][+-]?\d+)?")
+
 
 def get_target_line(lines: list[str], line_num: int) -> str | None:
-    """Extract target line handling positive and negative indexing.
+    """Return the line at the index *line_num*, or None if it does not exist.
 
-    Supports both positive line numbers (0-indexed from start) and negative
-    line numbers (counted from end).  This provides flexible line access
-    similar to standard Python list indexing.  The 1-based ``line`` match
+    The index is that of a Python list, 0-based from the start or negative from the end. The 1-based ``line`` match
     parameter is converted to this index by the matchers.
 
-    Args:
-        lines: File content as list of lines
-        line_num: Line number where positive values are 0-indexed from start,
-                 negative values count from end (-1 = last line)
-
-    Returns:
-        Target line content or None if line number is out of bounds
-
-    Examples:
-        >>> lines = ["first", "second", "third"]
-        >>> get_target_line(lines, 0)
-        'first'
-        >>> get_target_line(lines, -1)
-        'third'
+    >>> get_target_line(["first", "second", "third"], -1)
+    'third'
     """
-    if line_num >= 0:
-        if line_num >= len(lines):
-            return None
-        return lines[line_num]
-    else:
-        if abs(line_num) > len(lines):
-            return None
-        return lines[line_num]
+    return lines[line_num] if -len(lines) <= line_num < len(lines) else None
 
 
 def find_pattern_line(lines: list[str], pattern: str, offset: int = 0) -> str | None:
@@ -68,14 +53,11 @@ def find_pattern_line(lines: list[str], pattern: str, offset: int = 0) -> str | 
     for i, line in enumerate(lines):
         if pattern in line:
             target_index = i + offset
-            if 0 <= target_index < len(lines):
-                return lines[target_index]
-            else:
-                return None
+            return lines[target_index] if 0 <= target_index < len(lines) else None
     return None
 
 
-def extract_field_from_line(line: str | None, field_num: int) -> str | None:
+def extract_field_from_line(line: str, field_num: int) -> str | None:
     """Extract a specific field from a line, splitting on whitespace or commas.
 
     Splits the line on whitespace sequences or commas (with optional surrounding
@@ -85,12 +67,12 @@ def extract_field_from_line(line: str | None, field_num: int) -> str | None:
     them.
 
     Args:
-        line: Line content to extract field from, or None if line doesn't exist
+        line: Line content to extract field from
         field_num: 1-indexed field position after splitting
 
     Returns:
         Content of the specified field as string (may be empty for consecutive
-        commas), or None if line is None or field number is out of bounds
+        commas), or None if field number is out of bounds
 
     Examples:
         >>> extract_field_from_line("first second third", 2)
@@ -101,19 +83,12 @@ def extract_field_from_line(line: str | None, field_num: int) -> str | None:
         ''
         >>> extract_field_from_line("first second third", 5) is None
         True
-        >>> extract_field_from_line(None, 2) is None
-        True
     """
-    if line is None:
-        return None
-
-    fields = re.split(r"\s*,\s*|\s+", line.strip())
-    if field_num < 1 or field_num > len(fields):
-        return None
-    return fields[field_num - 1]
+    fields = _SEPARATOR.split(line.strip())
+    return fields[field_num - 1] if field_num <= len(fields) else None
 
 
-def extract_column_from_line(line: str | None, column_pos: int) -> str | None:
+def extract_column_from_line(line: str, column_pos: int) -> str | None:
     """Extract first token starting from a specific column position in a line.
 
     Similar to the shell command: ``cut -c<column>- | awk '{print $1}'``
@@ -122,18 +97,18 @@ def extract_column_from_line(line: str | None, column_pos: int) -> str | None:
     delimited by whitespace or commas (with optional surrounding whitespace).
 
     Args:
-        line: Line content to extract token from, or None if line doesn't exist
+        line: Line content to extract token from
         column_pos: 1-indexed character position to start extraction
 
     Returns:
         First token from the specified position,
         empty string if no tokens found after column position,
-        or None if line is None or column position is out of bounds
+        or None if column position is out of bounds
 
     Examples:
         >>> extract_column_from_line("  hello world test", 3)
         'hello'
-        >>> extract_column_from_line("  hello world test", 9)
+        >>> extract_column_from_line("  hello world test", 8)
         'world'
         >>> extract_column_from_line("  hello,world test", 3)
         'hello'
@@ -141,18 +116,25 @@ def extract_column_from_line(line: str | None, column_pos: int) -> str | None:
         True
         >>> extract_column_from_line("   ", 1)
         ''
-        >>> extract_column_from_line(None, 3) is None
-        True
     """
-    if line is None:
-        return None
-
     if column_pos > len(line):
         return None
+    return _SEPARATOR.split(line[column_pos - 1 :].lstrip())[0]
 
-    # Extract substring from column position onwards
-    substring = line[column_pos - 1 :].lstrip()
 
-    # Get first token (delimited by whitespace or commas)
-    tokens = re.split(r"\s*,\s*|\s+", substring)
-    return tokens[0] if tokens else ""
+def number_cut_by_column(line: str, column_pos: int) -> str | None:
+    """Return the number that starts before *column_pos* and goes on after it, or None if there is none.
+
+    A number written with one more digit, or with a sign, than expected starts before the column: reading it from there
+    would give another number.
+
+    Examples:
+        >>> number_cut_by_column("gap -1.0342 eV", 6)
+        '-1.0342'
+        >>> number_cut_by_column("gap=1.0342 eV", 5) is None
+        True
+    """
+    for token in _NUMBER_IN_TEXT.finditer(line):
+        if token.start() < column_pos - 1 < token.end():
+            return token.group()
+    return None
