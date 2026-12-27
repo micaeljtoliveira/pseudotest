@@ -13,8 +13,11 @@ from ruamel.yaml.scalarstring import (
     SingleQuotedScalarString,
 )
 
-# Fortran writes exponents with 'D' (e.g. 1.5D+00), which Python's float() does not accept
+# Fortran writes exponents with 'D' (e.g. 1.5D+00), which Python's float() does not accept,
 _FORTRAN_EXPONENT = re.compile(r"(?<=[\d.])[dD](?=[+-]?\d)")
+
+# and leaves the letter out of an exponent of three digits (e.g. 0.15-100)
+_FORTRAN_LONG_EXPONENT = re.compile(r"([+-]?(?:\d+\.\d*|\.\d+))([+-]\d{3})")
 
 # Stricter than float(), which accepts 1_000
 _NUMBER = re.compile(r"[+-]?((\d+\.?\d*|\.\d+)(e[+-]?\d+)?|inf|infinity|nan)", re.IGNORECASE)
@@ -45,8 +48,12 @@ def number_text(value: Any) -> str | None:
 
     >>> number_text("-1.50D+00")
     '-1.50e+00'
+    >>> number_text("0.15-100")
+    '0.15e-100'
     """
     text = _FORTRAN_EXPONENT.sub("e", str(value).strip())
+    if long_exponent := _FORTRAN_LONG_EXPONENT.fullmatch(text):
+        text = "e".join(long_exponent.groups())
     return text if _NUMBER.fullmatch(text) else None
 
 
@@ -138,6 +145,18 @@ class Comparison(NamedTuple):
     precision: float | None = None
     # Why the comparison failed
     reason: str | None = None
+
+
+def absolute_tolerance(tolerance: float | None, relative: float | None, reference: Any) -> float | None:
+    """Return the larger of an absolute tolerance and one relative to the *reference* value.
+
+    >>> absolute_tolerance(1e-3, 0.1, 3)
+    0.3
+    """
+    number = _parse_decimal(reference)
+    if not relative or number is None or not number.is_finite():
+        return tolerance
+    return max(tolerance or 0.0, float(_DECIMAL.multiply(Decimal(repr(float(relative))), abs(number))))
 
 
 def compare(calculated_value: str, reference_value: Any, tolerance: float | None = None) -> Comparison:

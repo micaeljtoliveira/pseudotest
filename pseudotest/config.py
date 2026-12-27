@@ -3,7 +3,8 @@
 import io
 import re
 from collections import ChainMap
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
@@ -129,6 +130,14 @@ class TestConfig:
         input_cfg = self.data["Inputs"].get(input_name) or {}
 
         return ChainMap(input_cfg, self.data)
+
+    def select_inputs(self, patterns: Sequence[str] = ()) -> list[str]:
+        """Return the names of the inputs matching one of the *patterns*, or of all of them without patterns"""
+        return [
+            name
+            for name in self.data["Inputs"]
+            if not patterns or any(fnmatchcase(name, pattern) for pattern in patterns)
+        ]
 
     def save(self, file: Path) -> None:
         """Write the configuration to a YAML file, with the comments and the indentation of the loaded one

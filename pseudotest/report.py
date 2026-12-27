@@ -52,7 +52,7 @@ class ReportWriter:
     @staticmethod
     def build_input_entry(
         input_scope: ChainMap[str, Any],
-        expected_failure: bool,
+        expected_failure: bool | int,
         execution_success: bool,
         execution_time: float,
     ) -> dict[str, Any]:

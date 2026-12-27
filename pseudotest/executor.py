@@ -4,6 +4,7 @@ Manages the process of running a single test input: resolving the executable, pr
 and capturing output.
 """
 
+import glob
 import logging
 import os
 import shlex
@@ -13,12 +14,13 @@ import subprocess
 import tempfile
 import time
 from collections import ChainMap
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from pseudotest.comparator import is_boolean
 from pseudotest.exceptions import UsageError
 
 # Map MPI launcher basenames to the flag used for specifying processor count.
@@ -55,9 +57,26 @@ class ExecutionResult:
     elapsed: float = 0.0
     error: str | None = None
 
-    def is_expected(self, expected_failure: bool) -> bool:
-        """Whether the executable ran to its end, and succeeded or failed as expected."""
-        return self.exit_code is not None and (self.exit_code != 0) == expected_failure
+    def problem(self, expected_failure: bool | int) -> str | None:
+        """Return why the execution is not the expected one, or None if it is.
+
+        Args:
+            expected_failure: Whether the executable must fail, or the exit code that it must have
+        """
+        if self.exit_code is None:
+            return self.error
+        if is_expected_exit(self.exit_code, expected_failure):
+            return None
+        if is_boolean(expected_failure):
+            return "succeeded instead of failing" if expected_failure else f"failed with exit code {self.exit_code}"
+        return f"ended with exit code {self.exit_code} instead of {expected_failure}"
+
+
+def is_expected_exit(exit_code: int, expected_failure: bool | int) -> bool:
+    """Whether an exit code is the one given by the value of 'ExpectedFailure', a boolean or an exit code."""
+    if is_boolean(expected_failure):
+        return (exit_code != 0) == expected_failure
+    return exit_code == expected_failure
 
 
 @dataclass
@@ -66,7 +85,7 @@ class PreparedFiles:
 
     Attributes:
         input_name: Name of the copy of the input file
-        sources: Original of each copied file, by the name of the copy
+        sources: Original of each copied file, by the path of the copy in the working directory
     """
 
     input_name: str
@@ -124,7 +143,7 @@ class TestExecutor:
             test_dir: Directory containing test files
             exec_path: Directory containing executables
             temp_dir: Temporary working directory for execution
-            timeout: Execution timeout in seconds
+            timeout: Execution timeout in seconds, unless the input has its own
         """
 
         resolved_executable = self._resolve_executable(input_config, exec_path)
@@ -141,22 +160,27 @@ class TestExecutor:
         stdin_file = temp_dir / self.files.input_name if input_method == "stdin" else Path(os.devnull)
 
         try:
-            return self._run_subprocess(command, stdin_file, temp_dir, timeout)
+            return self._run_subprocess(
+                command, stdin_file, temp_dir, input_config.get("Timeout", timeout), input_config.get("Environment", {})
+            )
         finally:
             # The input file is not an output, and the next inputs must not see it
             if not self.keep_input:
                 (temp_dir / self.files.input_name).unlink(missing_ok=True)
 
     def check_files(self, input_config: ChainMap[str, Any], input_file: Path, test_dir: Path, exec_path: Path) -> None:
-        """Check that an input can be run, see :meth:`execute` for the arguments.
+        """Check that an input can be run, unless it is disabled, see :meth:`execute` for the arguments.
 
         Raises:
             UsageError: If the executable, the input file or an extra file is missing
         """
+        if not input_config.get("Enabled", True):
+            return
         self._resolve_executable(input_config, exec_path)
-        for kind, name in [("Input", input_file), *(("Extra", name) for name in input_config.get("ExtraFiles", []))]:
-            if not (test_dir / name).is_file():
-                raise UsageError(f"{kind} file not found: {test_dir / name}")
+        if not (test_dir / input_file).is_file():
+            raise UsageError(f"Input file not found: {test_dir / input_file}")
+        for extra_file in input_config.get("ExtraFiles", []):
+            _find_extra_files(test_dir, extra_file)
 
     # --------------------------------------------------------------------- #
     # Private helpers
@@ -188,18 +212,23 @@ class TestExecutor:
         """Copy input and extra files into the temporary directory.
 
         Files are copied flat, so an input in a subdirectory of the test
-        directory is used by its file name.
+        directory is used by its file name. Directories are copied with
+        their contents.
         """
         files = PreparedFiles(input_name)
-        for kind, source, name in [
-            ("Input", test_dir / input_file, input_name),
-            *(("Extra", test_dir / extra_file, Path(extra_file).name) for extra_file in extra_files),
-        ]:
+        files.sources[input_name] = test_dir / input_file
+        for extra_file in extra_files:
+            for source in _find_extra_files(test_dir, extra_file):
+                contents = [file for file in source.rglob("*") if file.is_file()] if source.is_dir() else [source]
+                files.sources |= {file.relative_to(source.parent).as_posix(): file for file in contents}
+
+        for name, source in files.sources.items():
+            copy = temp_dir / name
+            copy.parent.mkdir(parents=True, exist_ok=True)
             # A copy left by a previous input can be read-only
-            (temp_dir / name).unlink(missing_ok=True)
-            shutil.copy2(source, temp_dir / name)
-            files.sources[name] = source
-            logging.debug(f"Copied {kind.lower()} file: {source} -> {name}")
+            copy.unlink(missing_ok=True)
+            shutil.copy2(source, copy)
+            logging.debug(f"Copied file: {source} -> {name}")
         return files
 
     @staticmethod
@@ -216,7 +245,7 @@ class TestExecutor:
         ``MPIEXEC`` can include options of the launcher, e.g.
         ``mpirun --oversubscribe``, and is split like a shell command.
         """
-        command: list[str | Path] = [resolved_executable]
+        command: list[str | Path] = [resolved_executable, *map(str, input_config.get("Arguments", []))]
         if input_method == "argument":
             command.append(input_name)
 
@@ -230,8 +259,11 @@ class TestExecutor:
         return command
 
     @staticmethod
-    def _run_subprocess(command: list[str | Path], stdin_file: Path, temp_dir: Path, timeout: int) -> ExecutionResult:
+    def _run_subprocess(
+        command: list[str | Path], stdin_file: Path, temp_dir: Path, timeout: float, environment: Mapping[str, Any]
+    ) -> ExecutionResult:
         """Run the command, with its outputs in the files ``stdout`` and ``stderr`` of the working directory."""
+        variables = {name: str(value) for name, value in environment.items()}
         logging.info(f"Executing: {shlex.join(map(str, command))} < {stdin_file}")
         result = ExecutionResult(None)
         start_time = time.perf_counter()
@@ -244,7 +276,13 @@ class TestExecutor:
             ):
                 # The process leads its own group, so that the processes it starts can be stopped with it
                 process = subprocess.Popen(
-                    command, cwd=temp_dir, stdin=stdin, stdout=stdout, stderr=stderr, start_new_session=True
+                    command,
+                    cwd=temp_dir,
+                    env=os.environ | variables,
+                    stdin=stdin,
+                    stdout=stdout,
+                    stderr=stderr,
+                    start_new_session=True,
                 )
             try:
                 result.exit_code = process.wait(timeout)
@@ -260,6 +298,20 @@ class TestExecutor:
 
         result.elapsed = time.perf_counter() - start_time
         return result
+
+
+def _find_extra_files(test_dir: Path, name: str) -> list[Path]:
+    """Return the files and directories of the test directory with the given name, or matching it if it is a pattern."""
+    if (test_dir / name).exists():
+        return [test_dir / name]
+    if not glob.has_magic(name):
+        raise UsageError(f"Extra file not found: {test_dir / name}")
+    # Contrary to Path.glob, it accepts an absolute path and ignores hidden files
+    matches = sorted(glob.glob(name, root_dir=test_dir))  # noqa: PTH207
+    found = [test_dir / path for path in matches]
+    if not found:
+        raise UsageError(f"No extra file matches the pattern: {test_dir / name}")
+    return found
 
 
 def _stop_group(process: subprocess.Popen[bytes]) -> None:

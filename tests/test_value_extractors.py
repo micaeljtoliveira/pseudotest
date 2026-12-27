@@ -5,7 +5,7 @@ import pytest
 from pseudotest.value_extractors import (
     extract_column_from_line,
     extract_field_from_line,
-    find_pattern_line,
+    find_occurrence,
     get_target_line,
     number_cut_by_column,
 )
@@ -23,13 +23,10 @@ class TestGetTargetLine:
         assert get_target_line(["a", "b"], -5) is None
 
 
-class TestFindPatternLine:
-    def test_offset_out_of_bounds(self):
-        lines = ["first", "second", "third"]
-        assert find_pattern_line(lines, "third", 1) is None
-
-    def test_not_found(self):
-        assert find_pattern_line(["a", "b"], "z") is None
+@pytest.mark.parametrize(("occurrence", "index"), [(1, 0), (2, 2), (3, 3), (4, None), (-1, 3), (-3, 0), (-4, None)])
+def test_find_occurrence(occurrence, index):
+    lines = ["step 1", "done", "step 2", "step 3"]
+    assert find_occurrence(lines, lambda line: "step" in line, occurrence) == index
 
 
 class TestExtractFieldFromLine:

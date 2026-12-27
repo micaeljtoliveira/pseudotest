@@ -5,18 +5,20 @@ delegating execution to :class:`~pseudotest.executor.TestExecutor`, and delegati
 :mod:`pseudotest.matchers`.
 """
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from pseudotest.config import TestConfig
 from pseudotest.config_updater import MatchUpdater, UpdateMode
-from pseudotest.executor import ExecutionResult, TestExecutor, working_directory
+from pseudotest.executor import TestExecutor, working_directory
 from pseudotest.formatting import Colors, OutputFormatter, display_match_result, display_match_status, indent
 from pseudotest.left_files import LeftFiles
-from pseudotest.match_tree import MatchGroup, MatchLeaf, parse_matches
+from pseudotest.match_tree import MatchGroup, MatchLeaf, check_reference_files, parse_matches
 from pseudotest.matchers import match
+from pseudotest.plugins import load_plugins
 from pseudotest.report import ReportWriter
-from pseudotest.results import RunSummary
+from pseudotest.results import InputResult, RunSummary
 
 
 class PseudoTestRunner:
@@ -45,6 +47,8 @@ class PseudoTestRunner:
         work_dir: Path,
         left_files: LeftFiles | None = None,
         indent_level: int = 3,
+        test_dir: Path = Path(),
+        groups: tuple[str, ...] = (),
     ) -> dict[str, Any]:
         """Evaluate every match of a tree, and add the results to the summary.
 
@@ -53,6 +57,8 @@ class PseudoTestRunner:
             work_dir: Working directory where output files are located
             left_files: Files of the working directory left by the previous inputs
             indent_level: Nesting level for output display
+            test_dir: Directory of the test file, containing the reference files
+            groups: Names of the groups containing the matches
 
         Returns:
             Nested dict of match results suitable for YAML serialisation.
@@ -64,9 +70,18 @@ class PseudoTestRunner:
                 print(f"{indent(indent_level)}{node.name}")
                 nested_level += 1
             if isinstance(node, MatchGroup):
-                report[node.name] = self.run_matches(node.children, work_dir, left_files, nested_level)
+                report[node.name] = self.run_matches(
+                    node.children, work_dir, left_files, nested_level, test_dir, (*groups, node.name)
+                )
             else:
-                entries = self._run_leaf_match(node, work_dir, left_files, nested_level)
+                results = [match(name, params, work_dir, left_files, test_dir) for name, params in node.elements]
+                for result in results:
+                    result.groups = (*groups, node.name) if node.nested else groups
+                    display_match_result(result, nested_level, self.colors)
+                self.summary.match_results += results
+                if self.updater:
+                    self.updater.apply(node.definition, results)
+                entries = {result.name: ReportWriter.build_match_entry(result) for result in results}
                 report.update({node.name: entries} if node.nested else entries)
         return report
 
@@ -75,25 +90,6 @@ class PseudoTestRunner:
         """Return the matches of an input, after checking them."""
         definitions = test_config.input_scope(input_filename).get("Matches") or {}
         return parse_matches(definitions, f"Inputs > {input_filename} > Matches")
-
-    def _run_leaf_match(
-        self, leaf: MatchLeaf, work_dir: Path, left_files: LeftFiles | None, indent_level: int
-    ) -> dict[str, Any]:
-        """Evaluate a leaf match, one evaluation per broadcast element, and apply the requested config updates.
-
-        Returns:
-            Report entries of the evaluated matches, keyed by their display names.
-        """
-        results = []
-        for name, params in leaf.elements:
-            result = match(name, params, work_dir, left_files)
-            display_match_result(result, indent_level, self.colors)
-            results.append(result)
-        self.summary.match_results += results
-
-        if self.updater:
-            self.updater.apply(leaf.definition, results)
-        return {result.name: ReportWriter.build_match_entry(result) for result in results}
 
     def _run_input(
         self,
@@ -108,6 +104,12 @@ class PseudoTestRunner:
         print(f"{indent(1)}{input_filename}:")
 
         input_scope = test_config.input_scope(input_filename)
+        result = InputResult(input_filename, enabled=input_scope.get("Enabled", True))
+        self.summary.inputs.append(result)
+        if not result.enabled:
+            print(f"{indent(2)}Input disabled: skipping input")
+            return {"Enabled": False}
+
         expected_failure = input_scope.get("ExpectedFailure", False)
         left_files = LeftFiles(work_dir)
 
@@ -115,33 +117,33 @@ class PseudoTestRunner:
         execution = self.executor.execute(
             input_scope, Path(input_filename), test_directory, executable_directory, work_dir, timeout
         )
-        success = execution.is_expected(expected_failure)
-        self._display_execution(input_filename, execution, success, work_dir)
+        result.elapsed = execution.elapsed
+        result.execution_error = execution.problem(expected_failure)
+        result.passed_execution = result.execution_error is None
+        if result.execution_error:
+            self.output_formatter.print_execution_error(input_filename, result.execution_error)
+            # The output of an execution that succeeded instead of failing does not explain anything
+            if execution.exit_code != 0:
+                self.output_formatter.print_execution_output(work_dir, input_filename)
 
         print(f"{indent(2)}Elapsed time: {execution.elapsed:.3f}s")
         status_name = "Failed execution" if expected_failure else "Execution"
-        display_match_status(status_name, success, indent_level=2, colors=self.colors)
-        self.summary.failed_executions += not success
+        display_match_status(status_name, result.passed_execution, indent_level=2, colors=self.colors)
+        self.summary.failed_executions += not result.passed_execution
 
-        input_report = ReportWriter.build_input_entry(input_scope, expected_failure, success, execution.elapsed)
+        input_report = ReportWriter.build_input_entry(
+            input_scope, expected_failure, result.passed_execution, execution.elapsed
+        )
 
-        if success:
+        if result.passed_execution:
             print(f"{indent(2)}Matches:")
+            first = self.summary.total_matches
             # Parsed again for each input, as an update can have changed the matches shared by the inputs
-            input_report["Matches"] = self.run_matches(
-                self._parse_matches(test_config, input_filename), work_dir, left_files
-            )
+            nodes = self._parse_matches(test_config, input_filename)
+            input_report["Matches"] = self.run_matches(nodes, work_dir, left_files, test_dir=test_directory)
+            result.match_results = self.summary.match_results[first:]
 
         return input_report
-
-    def _display_execution(
-        self, input_filename: str, execution: ExecutionResult, success: bool, work_dir: Path
-    ) -> None:
-        """Print why an execution failed, and its outputs, unless it only succeeded instead of failing."""
-        if execution.error:
-            self.output_formatter.print_execution_error(input_filename, execution.error)
-        if not success and execution.exit_code != 0:
-            self.output_formatter.print_execution_output(work_dir, input_filename)
 
     def run(
         self,
@@ -152,6 +154,7 @@ class PseudoTestRunner:
         report_file: str | None = None,
         update_mode: UpdateMode | str | None = None,
         update_output: str | None = None,
+        inputs: Sequence[str] = (),
     ) -> RunSummary:
         """Main entry point for running tests.
 
@@ -163,6 +166,7 @@ class PseudoTestRunner:
             report_file: Optional path to write a YAML execution report
             update_mode: Optional update mode, or its value (``"tolerance"``, ``"reference"`` or ``"reference_all"``)
             update_output: Optional alternative path for updated config file
+            inputs: Names of the inputs to run, or patterns such as ``"water_*"`` (default: all of them)
 
         Returns:
             The summary of the run, whose ``exit_code`` is the exit code of the command running the test
@@ -180,27 +184,29 @@ class PseudoTestRunner:
         if self.summary.enabled:
             test_config.validate()
             test_directory = test_config_file.resolve().parent
-            for input_filename in test_config.data["Inputs"]:
-                self._parse_matches(test_config, input_filename)
-                self.executor.check_files(
-                    test_config.input_scope(input_filename),
-                    Path(input_filename),
-                    test_directory,
-                    Path(executable_directory),
-                )
-
-            with working_directory(preserve_workdir) as work_dir:
-                print("Inputs:")
-                # All the inputs run in the same working directory
+            with load_plugins(test_directory / name for name in test_config.data.get("Plugins", [])):
                 for input_filename in test_config.data["Inputs"]:
-                    report_inputs[input_filename] = self._run_input(
-                        test_config,
-                        input_filename,
+                    check_reference_files(self._parse_matches(test_config, input_filename), test_directory)
+                for input_filename in test_config.select_inputs(inputs):
+                    self.executor.check_files(
+                        test_config.input_scope(input_filename),
+                        Path(input_filename),
                         test_directory,
                         Path(executable_directory),
-                        work_dir,
-                        timeout,
                     )
+
+                with working_directory(preserve_workdir) as work_dir:
+                    print("Inputs:")
+                    # All the inputs run in the same working directory
+                    for input_filename in test_config.select_inputs(inputs):
+                        report_inputs[input_filename] = self._run_input(
+                            test_config,
+                            input_filename,
+                            test_directory,
+                            Path(executable_directory),
+                            work_dir,
+                            timeout,
+                        )
             self._print_summary()
         else:
             print("Test disabled: skipping test")

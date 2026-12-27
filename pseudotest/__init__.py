@@ -17,7 +17,7 @@ from .exceptions import ExtractionError, UsageError
 from .formatting import Colors
 from .matchers import register_match_handler
 from .report import ReportWriter
-from .results import MatchResult, RunSummary
+from .results import InputResult, MatchResult, RunSummary
 from .runner import PseudoTestRunner
 
 __author__ = "Micael Oliveira"
@@ -25,6 +25,7 @@ __author__ = "Micael Oliveira"
 __all__ = [
     "PseudoTestRunner",
     "RunSummary",
+    "InputResult",
     "MatchResult",
     "UpdateMode",
     "register_match_handler",

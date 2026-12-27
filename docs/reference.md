@@ -15,21 +15,27 @@ an error where a bool is expected.
 | Key | Where | Type | Default | Description |
 |---|---|---|---|---|
 | `Name` | top | string | required | Name of the test, printed as a header and written to the report |
-| `Enabled` | top | bool | `true` | `false` skips the whole test file, which then passes |
+| `Enabled` | both | bool | `true` | `false` skips the whole test file, which then passes, or only an input |
+| `Plugins` | top | list of strings | `[]` | Python files, relative to the directory of the test file, that register new match types, see [Match types of your own](user-guide.md#match-types-of-your-own) |
 | `Inputs` | top | mapping | required | Input files, relative to the directory of the test file, at least one, each with its parameters (which may be empty). They run in the order they are listed |
 | `Executable` | both | string | required | Executable looked up in the `-D/--directory` directory; an absolute path is used as is |
+| `Arguments` | both | list of strings or ints | `[]` | Arguments of the executable, before the input file |
+| `Environment` | both | mapping of strings or ints | `{}` | Environment variables of the executable, added to those of the command |
 | `InputMethod` | both | `argument`, `stdin` or `rename` | `argument` | How the executable receives the input file, see [Input methods](#input-methods) |
 | `RenameTo` | both | string | — | Name the input file is copied to, without a directory; required with `InputMethod: rename` |
-| `ExtraFiles` | both | list of strings | `[]` | Files, relative to the directory of the test file, copied into the working directory before the input runs |
+| `ExtraFiles` | both | list of strings | `[]` | Files, directories, or patterns such as `basis/*.gbs`, relative to the directory of the test file, copied into the working directory before the input runs |
 | `Processors` | both | int | `1` | Number of MPI processes; used only when `MPIEXEC` is set, although the report always gives it |
-| `ExpectedFailure` | both | bool | `false` | `true` when the executable must fail, i.e. end with a non-zero exit code. A successful run is then a failure, and so are a timeout and an executable that cannot be started |
+| `Timeout` | both | number | `--timeout` | Timeout of the execution, in seconds; it overrides the option |
+| `ExpectedFailure` | both | bool or int | `false` | `true` when the executable must fail, i.e. end with a non-zero exit code, or the exact exit code that it must have. A successful run is then a failure, and so are a timeout and an executable that cannot be started |
 | `Matches` | both | mapping | none | Checks of the outputs, see [Match parameters](#match-parameters). The `Matches` of an input replace the top-level ones as a whole |
+
+The value of an input replaces the top-level one as a whole, also for lists and mappings.
 
 ### Input methods
 
 | `InputMethod` | Command run in the working directory |
 |---|---|
-| `argument` | `solver.x case_01.in` |
+| `argument` | `solver.x case_01.in`, or `solver.x --fast -i case_01.in` with `Arguments: [--fast, -i]` |
 | `stdin` | `solver.x < case_01.in` |
 | `rename` | `solver.x`, with the input copied to the `RenameTo` name |
 
@@ -42,19 +48,23 @@ which can override them. Any other match is a *leaf* and is evaluated; it can on
 
 | Parameter | Used by | Description |
 |---|---|---|
-| `file` | file and content matches | File to check, relative to the working directory, e.g. `results.txt` or `stdout` |
+| `file` | file, table and content matches | File to check, relative to the working directory, e.g. `results.txt` or `stdout` |
 | `directory` | directory matches | Directory to check, relative to the working directory |
 | `grep` | content matches | Text to search for (case-sensitive substring); the first line containing it is selected |
-| `line` | content matches | Without `grep`: 1-based line number, or counted from the end when negative (`-1` is the last line); `0` is an error. With `grep`: offset from the line found by `grep` (`0` is that line, `1` the next one, `-1` the previous one) |
-| `field` | content matches | 1-based field of the selected line; fields are separated by whitespace or commas |
+| `regex` | content matches | Python regular expression to search for, instead of `grep`. Without `field`, `column` or `field_re`, the text matched by its first group is the value |
+| `occurrence` | content matches with `grep` or `regex` | Which of the lines containing the text is selected: 1-based, or counted from the end when negative (`-1` is the last one). The default is `1` |
+| `line` | content matches | Without `grep` or `regex`: 1-based line number, or counted from the end when negative (`-1` is the last line); `0` is an error. With them: offset from the line they select (`0` is that line, `1` the next one, `-1` the previous one) |
+| `field` | content and table matches | 1-based field of the selected line, or the only one compared in a table; fields are separated by whitespace or commas |
 | `column` | content matches | 1-based character position in the selected line; the first token from there is extracted. The match fails if a number starts before that position and goes on after it |
-| `field_re`, `field_im` | content matches | Fields holding the real and imaginary parts of a complex number, whose magnitude `sqrt(re² + im²)` is compared |
+| `field_re`, `field_im` | content matches | Fields holding the real and imaginary parts of a complex number, whose magnitude `sqrt(re² + im²)` is compared. They can be in parentheses, as in `(1.0,2.0)` |
 | `value` | content matches | Reference value: a number, a string or a bool |
-| `count` | content matches with `grep` | Reference number of lines containing `grep` |
+| `count` | content matches with `grep` or `regex` | Reference number of lines containing the text |
+| `reference_file` | table matches | Reference file, relative to the directory of the test file, whose values are compared with those of `file` |
 | `size` | file matches | Reference size of the file, in bytes |
 | `count_files` | directory matches | Reference number of files directly in the directory (subdirectories are not counted) |
 | `file_is_present` | directory matches | Name of a file that must be in the directory |
 | `tol` | numeric comparisons | Absolute tolerance: the match passes when `abs(calculated - reference) <= tol` |
+| `rtol` | numeric comparisons | Tolerance relative to the reference: with both, the larger of `tol` and `rtol * abs(reference)` is used |
 | `protected` | all matches | `true` prevents `pseudotest-update` from changing the match |
 | `from_previous` | all matches with a file | `true` accepts a file written by a previous input, and not by this one |
 | `match` | broadcast matches | List of names of the broadcast elements |
@@ -64,17 +74,21 @@ once per element, and all the lists must have the same length. The elements are 
 `name[0]`, `name[1]`, ... without one; the only element of lists of length one is then called `name`. The elements of a
 match cannot have the same name, but those of different matches can.
 
-A match has only one reference parameter, `value`, `count`, `size`, `count_files` or `file_is_present`, including the
-inherited ones, and `value` needs exactly one of `field`, `column`, or `field_re` with `field_im`.
+A match has only one reference parameter, `value`, `count`, `size`, `reference_file`, `count_files` or
+`file_is_present`, including the inherited ones, and `value` needs exactly one of `field`, `column`, or `field_re` with
+`field_im`, unless `regex` has a group.
 A parameter written in the match itself, and not inherited, must have an effect: `field` is an error with `count`.
 
 ### How a match is evaluated
 
 1. With `directory`, a directory match: `file_is_present` or `count_files`.
 2. With `file` and `size`, a file size match.
-3. With `file`, a content match: with both `grep` and `count`, the lines containing `grep` are counted. Otherwise a
-   line is selected with `grep` and/or `line`, and a value is extracted from it with `field`, `column`, or
-   `field_re`/`field_im`. It is compared with `value`.
+3. With `file` and `reference_file`, a table match: the two files must have the same number of lines, with the same
+   number of fields, and each value, or only those of `field`, is compared with the reference one. Empty lines and those
+   starting with `#` are ignored.
+4. With `file`, a content match: with `count`, the lines containing `grep` or matching `regex` are counted. Otherwise a
+   line is selected with `grep` or `regex`, `occurrence` and `line`, and a value is extracted from it with `field`,
+   `column`, `field_re`/`field_im`, or the first group of `regex`. It is compared with `value`.
 
 A match fails when its value cannot be extracted: the file or directory does not exist, `grep` is not found, or the
 line, field or column is out of range. It also fails when the `file`, or the file of `file_is_present`, was written by a
@@ -83,14 +97,15 @@ previous input and not changed by this one, unless `from_previous` is `true`. Th
 ### Comparison
 
 - When both the calculated and the reference values are numbers, they are compared numerically. Numbers include
-  `inf`, `nan` and Fortran exponents such as `1.5D+00`; equal infinities match, and so do two `nan`s.
+  `inf`, `nan` and Fortran exponents such as `1.5D+00` and `0.15-100`; equal infinities match, and so do two `nan`s.
 - A reference in quotes is a string, even if it looks like a number: `value: '1.10'` does not match `1.1`.
 - A `true` or `false` reference matches the usual spellings of a boolean, in any case: `true`, `t`, `.true.`, `yes`,
   `on`, and `false`, `f`, `.false.`, `no`, `off`.
-- Without `tol`, numbers must be equal. With `tol`, the tolerance must not be smaller than the precision of the
+- Without `tol` or `rtol`, numbers must be equal. With them, the tolerance must not be smaller than the precision of the
   calculated value as printed (`0.01` for `1.23`, `1e-6` for `1.234567E+00`), otherwise the match fails as an
   unreliable comparison. A zero printed in scientific notation, `inf`, `nan`, and an integer compared with an integer
   are exact. Differences are computed in decimal arithmetic: `1.1` and `1.0` match with `tol: 0.1`.
+- In a table match, equal numbers match even if the tolerance is smaller than their precision.
 - Otherwise, the values are compared as strings.
 
 ### Reference values and updates
@@ -101,6 +116,7 @@ previous input and not changed by this one, unless `from_previous` is `true`. Th
 | `count` | content | sets `tol` | replaces `count` |
 | `size` | file | sets `tol` | replaces `size` |
 | `count_files` | directory | sets `tol` | replaces `count_files` |
+| `reference_file` | table | never | never |
 | `file_is_present` | directory | never | never |
 
 `pseudotest-update` never changes a match that is `protected` (also when inherited from a group), a match whose value
@@ -112,26 +128,27 @@ a Fortran overflow `***`. With `-r` and `-R`, it does not change a reference inh
 ### `pseudotest`
 
 ```bash
-pseudotest TEST_FILE [-D DIRECTORY] [-p] [-t TIMEOUT] [-r FILE] [-v | -vv]
+pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [-p] [-t TIMEOUT] [-r FILE] [--junit FILE] [-v | -vv]
 ```
 
 `python -m pseudotest` runs the same command.
 
 | Option | Default | Description |
 |---|---|---|
-| `TEST_FILE` | — | YAML test file to run |
+| `TEST_FILE` | — | YAML test files to run, one after the other |
 | `-D, --directory DIRECTORY` | `.` | Directory containing the executables |
+| `-i, --input PATTERN` | all | Only run the inputs whose name matches `PATTERN`, in which `*`, `?` and `[abc]` have their usual meaning. It can be repeated. It is an error if no input of any test file matches |
 | `-p, --preserve` | off | Keep the working directory after the run |
-| `-t, --timeout TIMEOUT` | `600` | Timeout of each input, in seconds |
+| `-t, --timeout TIMEOUT` | `600` | Timeout of each input without its own `Timeout`, in seconds |
 | `-r, --report FILE` | — | Append a YAML report of the run to `FILE` |
+| `--junit FILE` | — | Write a [JUnit XML report](#junit-xml-report) of all the test files to `FILE`, replacing it |
 | `-v`, `-vv` | — | Show INFO or DEBUG messages; `-vv` also shows the full output of failed executions and the traceback of errors |
 | `-V, --version` | — | Show the version and exit |
 
 ### `pseudotest-update`
 
-```bash
-pseudotest-update TEST_FILE (-t | -r | -R) [-D DIRECTORY] [-o FILE] [-p] [--timeout TIMEOUT] [--report FILE] [-v | -vv]
-```
+```bash pseudotest-update TEST_FILE (-t | -r | -R) [-D DIRECTORY] [-i PATTERN] [-o FILE] [-p] [--timeout TIMEOUT]
+[--report FILE] [-v | -vv] ```
 
 | Option | Default | Description |
 |---|---|---|
@@ -140,6 +157,7 @@ pseudotest-update TEST_FILE (-t | -r | -R) [-D DIRECTORY] [-o FILE] [-p] [--time
 | `-r, --reference` | — | Replace the reference values of failing matches with the calculated values |
 | `-R, --reference-all` | — | Replace the reference values of all matches, passing or failing, with the calculated values |
 | `-D, --directory DIRECTORY` | `.` | Directory containing the executables |
+| `-i, --input PATTERN` | all | As for `pseudotest` |
 | `-o, --output FILE` | — | Write the updated test file to `FILE` instead of overwriting `TEST_FILE` |
 | `-p, --preserve` | off | Keep the working directory after the run |
 | `--timeout TIMEOUT` | `600` | Timeout of each input, in seconds |
@@ -152,7 +170,7 @@ long options, `--timeout` and `--report`, which are `-t` and `-r` for `pseudotes
 ### `pseudotest-compare`
 
 ```bash
-pseudotest-compare TEST_FILE -b DIR -c DIR [-m FILE] [-p] [-t TIMEOUT] [-r FILE] [-v | -vv]
+pseudotest-compare TEST_FILE -b DIR -c DIR [-m FILE] [-s] [-i PATTERN] [-p] [-t TIMEOUT] [-r FILE] [-v | -vv]
 ```
 
 | Option | Default | Description |
@@ -161,15 +179,17 @@ pseudotest-compare TEST_FILE -b DIR -c DIR [-m FILE] [-p] [-t TIMEOUT] [-r FILE]
 | `-b, --baseline DIR` | — | Directory containing the executables of the baseline |
 | `-c, --candidate DIR` | — | Directory containing the executables of the candidate |
 | `-m, --masks FILE` | — | YAML file describing the text to ignore, see [Masks file](#masks-file) |
+| `-s, --streams` | off | Compare `stdout` and `stderr` too |
+| `-i, --input PATTERN` | all | As for `pseudotest` |
 | `-p, --preserve` | off | Keep the working directories, `baseline` and `candidate`, after the run |
 | `-t, --timeout TIMEOUT` | `600` | Timeout of each execution, in seconds |
 | `-r, --report FILE` | — | Append a YAML report of the comparison to `FILE` |
 | `-v`, `-vv`, `-V` | — | As for `pseudotest` |
 
-Every file that the inputs leave in the working directory is compared, except `stdout`, `stderr`, and the copies of the
-input file and of the `ExtraFiles` that the program does not change. Empty directories are ignored, and symbolic links
-are compared by their target. A file with a null byte is binary: masks do not apply to it. The others are read as UTF-8,
-and bytes that are not valid are kept.
+Every file that the inputs leave in the working directory is compared, except `stdout` and `stderr` without `--streams`,
+and the copies of the input file and of the `ExtraFiles` that the program does not change. Empty directories are
+ignored, and symbolic links are compared by their target. A file with a null byte is binary: masks do not apply to it.
+The others are read as UTF-8, and bytes that are not valid are kept.
 
 An `Executable` with an absolute path is a usage error, as both builds would run the same program, and so is giving the
 same directory for both.
@@ -214,12 +234,14 @@ The flag giving the number of processes depends on the launcher:
 | `128` + *n* | The command was asked to end by the signal *n*, e.g. `143` for `SIGTERM`; the executable is stopped too |
 | `99` | Internal error, i.e. a bug in pseudotest; use `-vv` to see the traceback |
 
+With several test files, the exit code is the largest one, and an error in a file does not stop the others.
+
 The exit code of `pseudotest-update` is that of the test before the update: it is `1` if a match failed, even if the
 update fixed it.
 
 ## Report
 
-With `--report FILE`, each run appends one YAML document to `FILE`:
+With `--report FILE`, each run appends one YAML document per test file to `FILE`:
 
 ```yaml
 ---
@@ -262,7 +284,15 @@ tests/solver.yaml:
   come the `status` of the match, `pass` or `fail`, and the `reason` of a failure. Groups are nested mappings, and
   broadcast elements appear under their own names. If two matches of a group have elements with the same
   names, the elements are nested under the names of the matches.
-- A disabled test has `Enabled: false` and no inputs.
+- A disabled test has `Enabled: false` and no inputs. A disabled input only has `Enabled: false`, and the inputs that
+  are not selected with `--input` are absent.
+
+### JUnit XML report
+
+With `pseudotest --junit FILE`, `FILE` has a `testsuite` for each test file. Each input has a `testcase` called
+`Execution`, with its time, and one for each match, called after its groups, e.g. `results > energy`. Its `classname` is
+the test file followed by the input. A failed case has a `failure` with the reason, a disabled test or input a
+`skipped`, and a test file that could not be run an `error`.
 
 ### Report of a comparison
 
@@ -308,7 +338,7 @@ compatible needs a new major version. Its public API is:
   their options and exit codes;
 - the format of the test files, with the match parameters, and of the masks files;
 - the format of the reports;
-- the Python names exported by the `pseudotest` package: `PseudoTestRunner`, `RunSummary`, `MatchResult`,
+- the Python names exported by the `pseudotest` package: `PseudoTestRunner`, `RunSummary`, `InputResult`, `MatchResult`,
   `UpdateMode`, `Colors`, `ReportWriter`, `main`, `update_main` and `compare_main`, and, for new match types,
   `register_match_handler` and `ExtractionError`, and `UsageError`.
 
@@ -329,6 +359,7 @@ summary = runner.run(
     report_file="report.yaml",  # optional
     update_mode=None,  # None, or an UpdateMode, e.g. UpdateMode.TOLERANCE, or its value, e.g. "tolerance"
     update_output=None,  # optional path for the updated test file
+    inputs=["case_*"],  # optional names or patterns of the inputs to run
 )
 
 print(summary.failed_matches, "of", summary.total_matches, "matches failed")
@@ -343,13 +374,15 @@ for result in summary.match_results:
 |---|---|
 | `name`, `enabled` | Name of the test, and whether it is enabled; a disabled test is not run |
 | `failed_executions` | Number of inputs whose execution failed |
-| `match_results` | `MatchResult` of each evaluated match, in order: `name`, `passed`, `status`, `calculated`, `reference`, `reference_key`, `tolerance`, `difference`, `precision` and `reason` |
+| `match_results` | `MatchResult` of each evaluated match, in order: `name`, `passed`, `status`, `calculated`, `reference`, `reference_key`, `tolerance`, `difference`, `precision`, `reason` and `groups` |
+| `inputs` | `InputResult` of each selected input, in order: `name`, `enabled`, `passed_execution`, `execution_error`, `elapsed` and `match_results` |
 | `total_matches`, `failed_matches` | Numbers of evaluated and of failed matches |
 | `passed`, `exit_code` | Whether all executions and matches passed, and the corresponding exit code, `0` or `1` |
 | `updated_file` | Test file written by an update, if any |
 
-`RunSummary`, `MatchResult` and `UpdateMode` can be imported from `pseudotest`. `PseudoTestRunner(colors=...)` takes
-a `pseudotest.Colors`, used for all the output; by default, colours are used when the output is a terminal.
+`RunSummary`, `InputResult`, `MatchResult` and `UpdateMode` can be imported from `pseudotest`.
+`PseudoTestRunner(colors=...)` takes a `pseudotest.Colors`, used for all the output; by default, colours are used when
+the output is a terminal.
 
 The update modes are `UpdateMode.TOLERANCE`, `UpdateMode.REFERENCE` and `UpdateMode.REFERENCE_ALL`, or their
 values `"tolerance"`, `"reference"` and `"reference_all"`, as for `-t`, `-r` and

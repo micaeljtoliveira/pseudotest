@@ -264,8 +264,11 @@ class MatchUpdater:
             return False
 
         # Equal values only fail because the tolerance is smaller than the precision of the calculated value, and need
-        # none. Otherwise, a tolerance below that precision would make the match fail anyway.
-        new_tol = max(compute_tolerance(difference), precision) if difference else 0.0
+        # none, unless there is also a relative one. Otherwise, a tolerance below that precision would make the match
+        # fail anyway.
+        new_tol = 0.0
+        if difference or result.params.get("rtol"):
+            new_tol = max(compute_tolerance(difference), precision)
         if len(results) > 1 or isinstance(match_def.get("tol"), list):
             # Broadcast: ensure tol is a list, in which the other elements keep their tolerances
             if not isinstance(match_def.get("tol"), list):

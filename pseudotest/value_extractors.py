@@ -5,6 +5,8 @@ should be included here.
 """
 
 import re
+from collections.abc import Callable
+from itertools import islice
 
 # Fields are separated by whitespace or commas
 _SEPARATOR = re.compile(r"\s*,\s*|\s+")
@@ -25,36 +27,34 @@ def get_target_line(lines: list[str], line_num: int) -> str | None:
     return lines[line_num] if -len(lines) <= line_num < len(lines) else None
 
 
-def find_pattern_line(lines: list[str], pattern: str, offset: int = 0) -> str | None:
-    """Find the line content at specified offset from first line containing *pattern*.
-
-    Performs simple substring matching to locate the first occurrence
-    of the pattern within any line of the input text, then returns the
-    content of the line at the specified offset from that match.
+def find_occurrence(lines: list[str], contains: Callable[[str], object], occurrence: int = 1) -> int | None:
+    """Return the index of a line accepted by *contains*, or None if there is no such line.
 
     Args:
         lines: File content as list of lines
-        pattern: Text pattern to search for (case-sensitive substring match)
-        offset: Line offset from the pattern match (0=same line, 1=next line, etc.)
-
-    Returns:
-        Content of the target line (pattern line + offset),
-        or None if pattern not found or offset line doesn't exist
+        contains: Function telling whether a line is one of those searched for
+        occurrence: Which of these lines to return, 1-based, or from the last one when negative
 
     Examples:
-        >>> lines = ["hello world", "test pattern", "final line"]
-        >>> find_pattern_line(lines, "pattern", 0)
-        'test pattern'
-        >>> find_pattern_line(lines, "pattern", 1)
-        'final line'
-        >>> find_pattern_line(lines, "missing", 0) is None
+        >>> lines = ["step 1", "done", "step 2", "step 3"]
+        >>> find_occurrence(lines, lambda line: "step" in line, 2)
+        2
+        >>> find_occurrence(lines, lambda line: "step" in line, -1)
+        3
+        >>> find_occurrence(lines, lambda line: "step" in line, 4) is None
         True
     """
-    for i, line in enumerate(lines):
-        if pattern in line:
-            target_index = i + offset
-            return lines[target_index] if 0 <= target_index < len(lines) else None
-    return None
+    indices = range(len(lines)) if occurrence > 0 else reversed(range(len(lines)))
+    return next(islice((i for i in indices if contains(lines[i])), abs(occurrence) - 1, None), None)
+
+
+def split_fields(line: str) -> list[str]:
+    """Return the fields of a line, which are separated by whitespace or commas.
+
+    >>> split_fields(" 1.0 2.0, 3.0")
+    ['1.0', '2.0', '3.0']
+    """
+    return _SEPARATOR.split(line.strip())
 
 
 def extract_field_from_line(line: str, field_num: int) -> str | None:
@@ -84,7 +84,7 @@ def extract_field_from_line(line: str, field_num: int) -> str | None:
         >>> extract_field_from_line("first second third", 5) is None
         True
     """
-    fields = _SEPARATOR.split(line.strip())
+    fields = split_fields(line)
     return fields[field_num - 1] if field_num <= len(fields) else None
 
 

@@ -4,6 +4,7 @@ Everything in a test file is checked against these tables before the first input
 ignored: a check that is silently skipped would make a test pass.
 """
 
+import re
 from collections import ChainMap
 from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass
@@ -39,6 +40,23 @@ def _is_text(value: Any) -> bool:
     return isinstance(value, str)
 
 
+def _is_word(value: Any) -> bool:
+    return _is_text(value) or _is_integer(value)
+
+
+def _is_regex(value: Any) -> bool:
+    try:
+        return _is_text(value) and bool(re.compile(value))
+    except re.error:
+        return False
+
+
+def _is_environment(value: Any) -> bool:
+    return isinstance(value, Mapping) and all(
+        _is_text(name) and name and "=" not in name and _is_word(text) for name, text in value.items()
+    )
+
+
 BOOLEAN = Kind("true or false ('yes' and 'no' are text in YAML 1.2)", is_boolean)
 TEXT = Kind("a string (write a number in quotes)", _is_text)
 FILE_NAME = Kind(
@@ -46,6 +64,23 @@ FILE_NAME = Kind(
 )
 FILE_NAMES = Kind("a list of strings", lambda v: isinstance(v, list) and all(map(_is_text, v)))
 INTEGER = Kind("an integer", _is_integer)
+WORDS = Kind(
+    "a list of strings or integers (write other numbers in quotes)",
+    lambda v: isinstance(v, list) and all(map(_is_word, v)),
+)
+ENVIRONMENT = Kind(
+    "a mapping of variables to strings or integers (write other values in quotes)",
+    _is_environment,
+)
+REGEX = Kind("a valid regular expression", _is_regex)
+POSITIVE_NUMBER = Kind("a positive number", lambda v: _is_number(v) and v > 0)
+OCCURRENCE = Kind(
+    "an integer other than 0: 1 is the first occurrence and -1 the last one", lambda v: _is_integer(v) and v != 0
+)
+FAILURE = Kind(
+    "true, false or an exit code other than 0 ('yes' and 'no' are text in YAML 1.2)",
+    lambda v: is_boolean(v) or (_is_integer(v) and v != 0),
+)
 POSITIVE_INTEGER = Kind("a positive integer", lambda v: _is_integer(v) and v > 0)
 COUNT = Kind("a number, 0 or larger", lambda v: _is_number(v) and v >= 0)
 # An empty tolerance cancels an inherited one
@@ -57,22 +92,29 @@ INPUT_METHOD = Kind(f"one of {', '.join(INPUT_METHODS)}", lambda v: v in INPUT_M
 
 # Keys of an input, which can also be set at the top level as a default for every input
 INPUT_KEYS = {
+    "Enabled": BOOLEAN,
     "Executable": TEXT,
+    "Arguments": WORDS,
+    "Environment": ENVIRONMENT,
     "InputMethod": INPUT_METHOD,
     "RenameTo": FILE_NAME,
     "ExtraFiles": FILE_NAMES,
     "Processors": POSITIVE_INTEGER,
-    "ExpectedFailure": BOOLEAN,
+    "Timeout": POSITIVE_NUMBER,
+    "ExpectedFailure": FAILURE,
     "Matches": MATCHES,
 }
 
-TOP_LEVEL_KEYS = {"Name": VALUE, "Enabled": BOOLEAN, "Inputs": INPUTS, **INPUT_KEYS}
+TOP_LEVEL_KEYS = {"Name": VALUE, "Plugins": FILE_NAMES, "Inputs": INPUTS, **INPUT_KEYS}
 
 # Parameters of the built-in match types
 MATCH_PARAMETERS = {
     "file": TEXT,
     "directory": TEXT,
+    "reference_file": TEXT,
     "grep": TEXT,
+    "regex": REGEX,
+    "occurrence": OCCURRENCE,
     "line": INTEGER,
     "field": POSITIVE_INTEGER,
     "column": POSITIVE_INTEGER,
@@ -84,6 +126,7 @@ MATCH_PARAMETERS = {
     "count_files": COUNT,
     "file_is_present": TEXT,
     "tol": TOLERANCE,
+    "rtol": TOLERANCE,
     "protected": BOOLEAN,
     "from_previous": BOOLEAN,
     "match": VALUE,
@@ -93,15 +136,16 @@ MATCH_PARAMETERS = {
 _EXTRACTIONS = {"field": "field", "column": "column", "field_re": "field_re/field_im", "field_im": "field_re/field_im"}
 
 # Parameters selecting what is checked, and those used with each reference other than 'value', which can use them all
-_SELECTIONS = {"file", "directory", "grep", "line", *_EXTRACTIONS}
+_SELECTIONS = {"file", "directory", "grep", "regex", "occurrence", "line", *_EXTRACTIONS}
 _USED_PARAMETERS = {
-    "count": {"file", "grep"},
+    "count": {"file", "grep", "regex"},
     "size": {"file"},
+    "reference_file": {"file", "field"},
     "count_files": {"directory"},
     "file_is_present": {"directory"},
 }
 
-_CONTENT_REFERENCES = {"value", "count", "size"}
+_CONTENT_REFERENCES = {"value", "count", "size", "reference_file"}
 _DIRECTORY_REFERENCES = {"file_is_present", "count_files"}
 
 
@@ -152,25 +196,40 @@ def _match_problems(params: ChainMap[str, Any]) -> Iterator[str]:
     if "directory" in params:
         if not _DIRECTORY_REFERENCES.intersection(params):
             yield "'directory' requires either 'file_is_present' or 'count_files'"
-    elif "size" not in params:
-        yield from _content_problems(params)
+    elif "size" not in params and "reference_file" not in params:
+        yield from _pattern_problems(params)
+        yield from _value_problems(params) if "count" not in params else ()
 
 
-def _content_problems(params: ChainMap[str, Any]) -> Iterator[str]:
-    """Yield the problems of the parameters of a match of the content of a file."""
-    if "count" in params:
-        if "grep" not in params:
-            yield "'count' requires 'grep'"
-        return
+def _pattern_problems(params: ChainMap[str, Any]) -> Iterator[str]:
+    """Yield the problems of the parameters searching a file."""
+    has_pattern = "grep" in params or "regex" in params
+    if "grep" in params and "regex" in params:
+        yield "'grep' and 'regex' cannot be used by the same match"
+    if "count" in params and not has_pattern:
+        yield "'count' requires 'grep' or 'regex'"
+    if "occurrence" in params and not has_pattern:
+        yield "'occurrence' requires 'grep' or 'regex'"
+
+
+def _value_problems(params: ChainMap[str, Any]) -> Iterator[str]:
+    """Yield the problems of the parameters extracting a value from a file."""
+    has_pattern = "grep" in params or "regex" in params
     if "value" not in params:
-        yield "a reference is missing: 'value', 'count' or 'size'"
-    if "grep" not in params and "line" not in params:
-        yield "'value' requires either 'grep' or 'line'"
-    if "grep" not in params and params.get("line") == 0:
+        yield "a reference is missing: 'value', 'count', 'size' or 'reference_file'"
+    if not has_pattern and "line" not in params:
+        yield "'value' requires 'grep', 'regex' or 'line'"
+    if not has_pattern and params.get("line") == 0:
         yield "'line' is 1-based: use a positive number, or a negative one to count from the end"
 
     extractions = {_EXTRACTIONS[key] for key in params if key in _EXTRACTIONS}
-    if len(extractions) != 1:
+    # A group of the expression can hold the value
+    if not extractions and "regex" in params:
+        if re.compile(params["regex"]).groups == 0:
+            yield "'regex' needs a group containing the value, or a 'field' or 'column'"
+        if "line" in params:
+            yield "'line' requires a 'field' or 'column', as the value is in the line matched by 'regex'"
+    elif len(extractions) != 1:
         yield "'value' requires exactly one of 'field', 'column', and 'field_re' with 'field_im'"
     if ("field_re" in params) != ("field_im" in params):
         yield "'field_re' and 'field_im' must be given together"

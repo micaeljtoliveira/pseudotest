@@ -121,6 +121,30 @@ Inputs:
     Matches: ...
 ```
 
+### Arguments and environment of the executable
+
+`Arguments` are placed before the input file, and `Environment` adds environment variables to those of the command:
+
+```yaml
+Name: Solver options
+Executable: solver.x
+Arguments: [--steps, 100, --input]    # solver.x --steps 100 --input case_01.in
+Environment:
+  OMP_NUM_THREADS: 4
+Inputs:
+  case_01.in:
+    ExtraFiles: [pseudopotentials, basis/*.gbs]
+    Timeout: 3600
+    Matches: ...
+  negative_mass.in:
+    ExpectedFailure: 2                # must end with this exit code
+    Matches: ...
+```
+
+`ExtraFiles` can name files, directories, which are copied with their contents, and patterns. `Timeout` is the timeout
+of an input, for which `--timeout` is the default. `ExpectedFailure: true` accepts any non-zero exit code, including
+that of a crash, so prefer the exact one if the program documents it.
+
 ### Avoiding repetition with scopes
 
 Two scope mechanisms let you write shared settings once.
@@ -239,6 +263,32 @@ Energy:
 `field` splits the line on whitespace or commas (with optional surrounding whitespace), like `awk '{print $N}'` for
 whitespace-separated output but also handling CSV-style output. Two consecutive commas give an empty field.
 
+The first line containing the text is selected. Iterative programs often write the same line at each step: use
+`occurrence` to select another one, counted from the end when negative.
+
+```yaml
+Converged energy:
+  file: results.txt
+  grep: "Total energy:"
+  occurrence: -1          # last line containing this text
+  field: 3
+  value: -42.5000
+```
+
+### Extract with a regular expression
+
+`regex` searches for a Python regular expression instead of a text. The value is the text matched by its first group, in
+parentheses. Use single quotes, in which YAML does not change the backslashes:
+
+```yaml
+Fermi energy:
+  file: results.txt
+  regex: 'E_F *= *(\S+) eV'
+  value: 5.31
+```
+
+`regex` can also only select the line, with `field`, `column`, `count` or `occurrence` as for `grep`.
+
 ### Extract a field from a given line
 
 ```yaml
@@ -304,7 +354,7 @@ Band Gap:
 
 If the number becomes longer, e.g. `-1.0342` or `11.0342`, it starts before the column. The match then fails, instead of
 reading `1.0342`. When the width of the output is not fixed, prefer `field`. Two numbers without a space between them
-cannot be told apart from a longer one, so the match fails too: make the program print a space.
+cannot be told apart from a longer one, so the match fails too: use `regex`, or make the program print a space.
 
 ### Complex number magnitude
 
@@ -321,6 +371,33 @@ Wavefunction magnitude:
   value: 3.1416
   tol: 1e-4
 ```
+
+The parts can be in parentheses: `(2.2214,2.2214)` has two fields.
+
+### Compare a table with a reference file
+
+Spectra, densities and other tables are compared value by value with a file kept next to the test file:
+
+```yaml
+Spectrum:
+  file: spectrum.dat
+  reference_file: reference/spectrum.dat   # relative to the test file
+  tol: 1e-6
+Intensity:
+  file: spectrum.dat
+  reference_file: reference/spectrum.dat
+  field: 2                                 # only this column
+  rtol: 1e-3
+```
+
+The two files must have the same lines and fields. Spacing, empty lines, and lines starting with `#` are ignored. A
+failure gives the number of values that differ, the largest difference, and the first of them:
+
+``` 'spectrum.dat' differs from 'reference/spectrum.dat': 2 values differ, by up to 0.01. The first one is in line 3,
+field 2: 0.71 instead of 0.70 (Difference larger than the tolerance) ```
+
+`pseudotest-update` does not change these matches or the reference file. To update it, run the test with `-p` and copy
+the new file from the working directory.
 
 ### Count matching lines
 
@@ -394,6 +471,48 @@ Checkpoint directories:
   count_files: [4, 6]
 ```
 
+### Match types of your own
+
+`Plugins` lists Python files, relative to the test file, that are run before its matches are read. They can register
+functions extracting values from the outputs, e.g. to read binary formats:
+
+```yaml
+Name: Binary outputs
+Executable: solver.x
+Plugins: [hdf5_match.py]
+Inputs:
+  case_01.in:
+    Matches:
+      energy:
+        file: results.h5
+        dataset: /results/energy
+        value: -42.5000
+        tol: 1e-4
+```
+
+with `hdf5_match.py`, which needs the package `h5py`:
+
+```python
+import h5py
+from pseudotest import ExtractionError, register_match_handler
+
+
+def read_dataset(work_dir, params):
+    """Return the value of a dataset, and the parameter holding its reference."""
+    try:
+        with h5py.File(work_dir / params["file"]) as file:
+            return str(file[params["dataset"]][()]), "value"
+    except (OSError, KeyError) as e:
+        raise ExtractionError(str(e), "value") from e
+
+
+register_match_handler(lambda params: "dataset" in params, read_dataset, keys={"dataset"})
+```
+
+The match types are only available to the test file that lists them. See
+[Adding a new match type](developer-guide.md#adding-a-new-match-type) for the details. A plugin is a program, like the
+executable: only run test files that you trust.
+
 ### When a value cannot be extracted
 
 A match fails when its file or directory does not exist, when `grep` is not found, or when the line, field or column
@@ -416,7 +535,7 @@ compared as strings, and must be equal. Write the reference in quotes to compare
 number, e.g. a version or a hash: `1.10` and `1.1` are the same number, and so are `12e4` and `120000`. A tolerance does
 not apply to a reference in quotes.
 
-Without `tol`, numbers must be equal. `tol` is an absolute tolerance:
+Without a tolerance, numbers must be equal. `tol` is an absolute tolerance:
 
 ```yaml
 energy:
@@ -425,6 +544,20 @@ energy:
   field: 2
   value: -42.5000
   tol: 1e-4      # pass if |calculated - reference| <= 1e-4
+```
+
+`rtol` is relative to the reference value, so that values of different sizes can share it. With both, the larger one is
+used, so `tol` covers the values that should be zero:
+
+```yaml
+forces:
+  file: results.txt
+  grep: "Forces:"
+  rtol: 1e-3     # pass if |calculated - reference| <= 1e-3 * |reference|
+  tol: 1e-6      # or <= 1e-6
+  match: [x, y, z]
+  field: [2, 3, 4]
+  value: [152.31, 0.0215, 0.0]
 ```
 
 A failed numeric comparison shows the details:
@@ -463,7 +596,7 @@ integer is exact too, so that a group can set `tol` for energies and also count 
 
 ### Special values
 
-- Fortran exponents such as `1.5D+00` are numbers.
+- Fortran exponents such as `1.5D+00` are numbers, and so are those without a letter, `0.15-100`.
 - `inf` and `nan` are numbers: equal infinities match, and so do two `nan`s (`.inf` and `.nan` in YAML).
 - `value: true` matches `true`, `T`, `.TRUE.` and other spellings, and `value: false` the opposite ones. `yes` and `no`
   are strings in a test file.
@@ -534,6 +667,19 @@ pseudotest test.yaml -D ./bin
 The main options are `-D` for the directory of the executables, `-t` for the timeout of each input (600 seconds by
 default), `-r` for a report, `-p` to keep the working directory, and `-v`/`-vv` for more messages. See
 [Command line](reference.md#pseudotest) for all of them.
+
+### Running several test files, or some inputs
+
+```bash
+pseudotest tests/*.yaml -D ./bin --junit results.xml
+pseudotest test.yaml -D ./bin -i 'water_*' -i methane.in
+```
+
+Several test files run one after the other, and are listed with their outcomes at the end. `--junit` writes a report
+that GitLab, Jenkins and other continuous integration systems can display.
+
+`-i` only runs the inputs whose names match a pattern. To always skip an input, add `Enabled: false` to it. As the
+inputs share the working directory, one that reads the files of a previous input needs it to run too.
 
 ### Inspecting failures
 
@@ -665,7 +811,8 @@ Inputs:
 - A difference is reported for the input that made it, and not again for the next ones if they leave the file as it is.
   A file that a later input changes, e.g. by appending to it, is compared again as a whole.
 - `stdout` and `stderr` are not compared, and neither are the input file and the `ExtraFiles`, unless the program
-  changes them. The comparison fails if no file is compared, e.g. because the program only writes to `stdout`.
+  changes them. The comparison fails if no file is compared, e.g. because the program only writes to
+  `stdout`. Add `--streams` to compare `stdout` and `stderr` too, with masks for the times they contain.
 - The exit codes must be the same, and no execution can time out. When both builds end in the same way, but not as the
   test expects, the input passes with a warning. The comparison fails if no input that should succeed does with the
   baseline.
@@ -762,7 +909,7 @@ out of range. Add `-p` to keep the working directory, and open the file there to
 
 A timeout is reported as `=== case_01.in: timed out after 600 s ===`.
 
-- Increase `--timeout`.
+- Increase `--timeout`, or the `Timeout` of the input.
 - Add `-vv` to see the full output of the executable.
 - The executable and the processes it started are asked to stop, and killed after 5 seconds.
 - Check the MPI settings, and that the launcher is available.

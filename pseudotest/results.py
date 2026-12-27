@@ -26,10 +26,11 @@ class MatchResult:
         calculated: Value extracted from the outputs, or None when none could be extracted
         reference: Reference value the calculated value is compared to
         reference_key: Parameter holding the reference value, when known
-        tolerance: Tolerance of the comparison, if any
+        tolerance: Absolute tolerance of the comparison, if any, i.e. the larger of ``tol`` and ``rtol``
         difference: Absolute difference of a numeric comparison
         precision: Precision of the calculated value, set when the tolerance is smaller than it
         reason: Why the match failed
+        groups: Names of the groups containing the match, from the outermost one
     """
 
     name: str
@@ -42,11 +43,33 @@ class MatchResult:
     difference: float | None = None
     precision: float | None = None
     reason: str | None = None
+    groups: tuple[str, ...] = ()
 
     @property
     def status(self) -> str:
         """``"pass"`` or ``"fail"``."""
         return "pass" if self.passed else "fail"
+
+
+@dataclass
+class InputResult:
+    """Outcome of an input of a test file.
+
+    Attributes:
+        name: Name of the input
+        enabled: Whether the input is enabled; a disabled input is not run
+        passed_execution: Whether the executable succeeded, or failed as expected
+        execution_error: Why the execution did not pass
+        elapsed: Elapsed time of the execution, in seconds
+        match_results: Results of its matches, in the order of their evaluation
+    """
+
+    name: str
+    enabled: bool = True
+    passed_execution: bool = True
+    execution_error: str | None = None
+    elapsed: float = 0.0
+    match_results: list[MatchResult] = field(default_factory=list)
 
 
 @dataclass
@@ -59,6 +82,7 @@ class RunSummary:
         failed_executions: Number of inputs whose execution failed
         match_results: Results of the evaluated matches, in the order of their evaluation
         updated_file: Test file written by ``pseudotest-update``, if any
+        inputs: Outcome of each selected input, in order
     """
 
     name: str
@@ -66,6 +90,7 @@ class RunSummary:
     failed_executions: int = 0
     match_results: list[MatchResult] = field(default_factory=list)
     updated_file: Path | None = None
+    inputs: list[InputResult] = field(default_factory=list)
 
     @property
     def total_matches(self) -> int:

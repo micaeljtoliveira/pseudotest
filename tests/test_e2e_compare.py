@@ -194,7 +194,7 @@ class TestExecutions:
         builds({"files": {}, "stdout": "a"}, {"files": {}, "stdout": "b"})
         result = ws.compare("-r", str(ws.report))
         assert result.rc == FAIL
-        assert "No input wrote a file, apart from stdout and stderr" in result.out
+        assert "No input wrote anything that is compared" in result.out
         # Extra files are only outputs if the program changes them
         assert ws.load_report()["Inputs"]["input.txt"]["Outputs"] == {}
 
@@ -205,6 +205,43 @@ class TestExecutions:
         result = ws.compare("-r", str(ws.report))
         assert result.rc == FAIL
         assert ws.load_report()["Inputs"]["b.txt"]["Outputs"] == {}
+
+    @pytest.mark.parametrize(("candidate", "rc"), [("a", OK), ("b", FAIL)])
+    def test_streams(self, ws, builds, candidate, rc):
+        ws.matches("")
+        builds({"files": {}, "stdout": "a"}, {"files": {}, "stdout": candidate})
+        result = ws.compare("--streams", "-r", str(ws.report))
+        assert result.rc == rc
+        assert ("stdout:1: first of 1 different lines" in result.out) == (rc == FAIL)
+        assert list(ws.load_report()["Inputs"]["input.txt"]["Outputs"]) == ["stdout"]
+
+    def test_empty_streams(self, ws, builds):
+        ws.matches("")
+        builds({"files": {}}, {"files": {}})
+        result = ws.compare("-s")
+        assert result.rc == FAIL
+        assert "No input wrote anything that is compared" in result.out
+
+    def test_selected_inputs(self, ws, builds):
+        for name in ("a.in", "b.in", "c.in"):
+            ws.input(name)
+        ws.config("Name: Test\nExecutable: mock.py\nInputs:\n  a.in:\n  b.in: {Enabled: false}\n  c.in:\n")
+        builds({}, {})
+        result = ws.compare("-i", "[ab].in")
+        assert result.rc == OK
+        assert "b.in: input disabled" in result.out
+        assert "Total inputs       :     1" in result.out
+
+        result = ws.compare("-i", "z*", "-i", "y")
+        assert result.rc == USAGE
+        assert "No input matches 'z*' or 'y'" in result.log
+
+    def test_expected_exit_code(self, ws, builds):
+        ws.config("Name: Test\nExecutable: mock.py\nExpectedFailure: 2\nInputs:\n  input.txt:\n")
+        builds({"exit_code": 2}, {"exit_code": 2})
+        assert "Warning" not in ws.compare().out
+        builds({"exit_code": 3}, {"exit_code": 3})
+        assert "Warning: unexpectedly failed (exit code 3) with both builds" in ws.compare().out
 
     def test_same_directory(self, ws, builds):
         ws.mock()

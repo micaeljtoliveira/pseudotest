@@ -7,22 +7,25 @@ New match types can be added by registering a handler function via ``register_ma
 """
 
 import math
+import re
 from collections import ChainMap
-from collections.abc import Callable, Collection
-from functools import lru_cache
+from collections.abc import Callable, Collection, Iterator
+from contextlib import contextmanager
+from functools import lru_cache, partial
 from itertools import chain
 from pathlib import Path
 from typing import Any
 
-from pseudotest.comparator import compare, parse_number
+from pseudotest.comparator import absolute_tolerance, compare, parse_number
 from pseudotest.exceptions import ExtractionError, UsageError
 from pseudotest.left_files import LeftFiles
 from pseudotest.results import MatchResult
 from pseudotest.schema import check_match_parameters
+from pseudotest.tables import find_table_difference
 from pseudotest.value_extractors import (
     extract_column_from_line,
     extract_field_from_line,
-    find_pattern_line,
+    find_occurrence,
     get_target_line,
     number_cut_by_column,
 )
@@ -102,6 +105,21 @@ def register_match_handler(
     _register_keys(keys, reference_keys, internal_keys, non_updatable_keys)
 
 
+@contextmanager
+def preserve_registry() -> Iterator[None]:
+    """Forget, at the end, the match handlers and the keys registered inside this context."""
+    handlers = list(_MATCH_HANDLERS)
+    # Restored in place, as other modules hold references to them
+    key_sets = [RESERVED_KEYS, REFERENCE_KEYS, INTERNAL_KEYS, NON_UPDATABLE_KEYS]
+    saved = [set(key_set) for key_set in key_sets]
+    try:
+        yield
+    finally:
+        _MATCH_HANDLERS[:] = handlers
+        for key_set, keys in zip(key_sets, saved, strict=True):
+            key_set.intersection_update(keys)
+
+
 def _register_builtin_handler(predicate: MatchPredicate, handler: MatchHandler, **key_sets: set[str]) -> None:
     """Register a built-in match handler, evaluated after those registered with :func:`register_match_handler`."""
     _BUILTIN_MATCH_HANDLERS.append((predicate, handler))
@@ -174,25 +192,37 @@ def handle_file_matches(work_dir: Path, params: ChainMap[str, Any]) -> tuple[str
         raise _cannot_read(params["file"], e, "size") from e
 
 
+def _pattern(params: ChainMap[str, Any]) -> tuple[str, Callable[[str], object]]:
+    """Return the text or the regular expression to search for, and the function searching for it in a line."""
+    if "regex" in params:
+        return params["regex"], re.compile(params["regex"]).search
+    text = params["grep"]
+    return text, lambda line: text in line
+
+
 def _select_line(lines: list[str], params: ChainMap[str, Any], reference_key: str) -> str:
-    """Return the line selected by the 'grep' and 'line' parameters.
+    """Return the line selected by the 'grep', 'regex', 'occurrence' and 'line' parameters.
 
     Raises:
         ExtractionError: If the line does not exist
     """
     file = params.get("file")
-    if "grep" in params:
-        # With grep, 'line' is an offset from the first line containing the pattern
-        pattern = params["grep"]
+    if "grep" in params or "regex" in params:
+        # With a pattern, 'line' is an offset from the line containing it
+        pattern, contains = _pattern(params)
+        occurrence = params.get("occurrence", 1)
         offset = params.get("line", 0)
-        line = find_pattern_line(lines, pattern, offset)
-        if line is not None:
-            return line
-        if any(pattern in line for line in lines):
+        index = find_occurrence(lines, contains, occurrence)
+        if index is None:
+            found = sum(1 for line in lines if contains(line))
+            detail = f", which has {found}" if found else ""
+            what = f"Occurrence {occurrence} of '{pattern}'" if found else f"'{pattern}'"
+            raise ExtractionError(f"{what} not found in '{file}'{detail}", reference_key)
+        if not 0 <= index + offset < len(lines):
             raise ExtractionError(
                 f"No line {offset:+d} from the line containing '{pattern}' in '{file}'", reference_key
             )
-        raise ExtractionError(f"'{pattern}' not found in '{file}'", reference_key)
+        return lines[index + offset]
 
     # 1-based from the start, or counted from the end when negative (-1 = last line)
     line_num = params["line"]
@@ -208,6 +238,15 @@ def _extract_field(line: str, field: int, reference_key: str) -> str:
     if value is None:
         raise ExtractionError(f"No field {field} in line '{line.strip()}'", reference_key)
     return value
+
+
+def _extract_group(line: str, regex: str) -> str:
+    """Return the text of the first group of *regex*, which is found in *line*."""
+    found = re.search(regex, line)
+    text = found.group(1) if found else None
+    if text is None:
+        raise ExtractionError(f"The group of '{regex}' is not in line '{line.strip()}'", "value")
+    return text.strip()
 
 
 def handle_content_matches(lines: list[str], params: ChainMap[str, Any]) -> tuple[str, str]:
@@ -226,9 +265,9 @@ def handle_content_matches(lines: list[str], params: ChainMap[str, Any]) -> tupl
     Raises:
         ExtractionError: If the line, field or column does not exist
     """
-    # Grep count takes precedence over all other content-based matches
-    if "grep" in params and "count" in params:
-        return str(sum(1 for line in lines if params["grep"] in line)), "count"
+    if "count" in params:
+        _, contains = _pattern(params)
+        return str(sum(1 for line in lines if contains(line))), "count"
 
     line = _select_line(lines, params, "value")
 
@@ -244,9 +283,13 @@ def handle_content_matches(lines: list[str], params: ChainMap[str, Any]) -> tupl
             raise ExtractionError(f"Column {params['column']} is inside the number '{number}'", "value")
         return value, "value"
 
+    if "field_re" not in params:
+        return _extract_group(line, params["regex"]), "value"
+
     real_field = _extract_field(line, params["field_re"], "value")
     imag_field = _extract_field(line, params["field_im"], "value")
-    real_part, imag_part = parse_number(real_field), parse_number(imag_field)
+    # Fortran writes a complex number as (1.0,2.0), which is split at the comma
+    real_part, imag_part = parse_number(real_field.lstrip("(")), parse_number(imag_field.rstrip(")"))
     if real_part is None or imag_part is None:
         raise ExtractionError(f"'{real_field}' and '{imag_field}' are not both numbers", "value")
     # Unlike the square root of the sum of the squares, hypot does not overflow
@@ -271,7 +314,7 @@ def _read_version(path: Path, *_version: int) -> list[str]:
 
 def _handle_content_from_file(work_dir: Path, params: ChainMap[str, Any]) -> tuple[str, str]:
     """Read the file of the match and delegate to :func:`handle_content_matches`."""
-    reference_key = "count" if "grep" in params and "count" in params else "value"
+    reference_key = "count" if "count" in params else "value"
     try:
         lines = _read_lines(work_dir / params["file"])
     except OSError as e:
@@ -280,12 +323,41 @@ def _handle_content_from_file(work_dir: Path, params: ChainMap[str, Any]) -> tup
     return handle_content_matches(lines, params)
 
 
+def handle_table_matches(work_dir: Path, params: ChainMap[str, Any], test_dir: Path = Path()) -> tuple[str, str]:
+    """Compare a file, or one of its fields, with a reference file, value by value.
+
+    Args:
+        work_dir: Working directory, containing the file to examine
+        params: Match parameters containing 'file', 'reference_file' and, for a single field, 'field'
+        test_dir: Directory of the test file, containing the reference file
+
+    Returns:
+        Tuple of (calculated_value, reference_key), the calculated value being the name of the reference file
+
+    Raises:
+        ExtractionError: If the file cannot be read, or differs from the reference file
+    """
+    file, reference_file = params["file"], params["reference_file"]
+    reference = _read_lines(test_dir / reference_file)
+    try:
+        calculated = _read_lines(work_dir / file)
+    except OSError as e:
+        raise _cannot_read(file, e, "reference_file") from e
+
+    difference = find_table_difference(
+        calculated, reference, params.get("field"), params.get("tol"), params.get("rtol")
+    )
+    if difference:
+        raise ExtractionError(f"'{file}' differs from '{reference_file}': {difference}", "reference_file")
+    return reference_file, "reference_file"
+
+
 # ---------------------------------------------------------------------------
 # Register built-in handlers
 # ---------------------------------------------------------------------------
 
 # Shared keys used across all handlers
-_register_keys(keys={"tol", "protected", "from_previous"}, internal_keys={"match"})
+_register_keys(keys={"tol", "rtol", "protected", "from_previous"}, internal_keys={"match"})
 
 _register_builtin_handler(
     predicate=lambda params: "directory" in params,
@@ -301,9 +373,16 @@ _register_builtin_handler(
     reference_keys={"size"},
 )
 _register_builtin_handler(
-    predicate=lambda params: "file" in params and "size" not in params,
+    predicate=lambda params: "file" in params and "reference_file" in params,
+    handler=handle_table_matches,
+    keys={"reference_file"},
+    reference_keys={"reference_file"},
+    non_updatable_keys={"reference_file"},
+)
+_register_builtin_handler(
+    predicate=lambda params: "file" in params,
     handler=_handle_content_from_file,
-    keys={"file", "grep", "field", "column", "line", "field_re", "field_im", "value", "count"},
+    keys={"file", "grep", "regex", "occurrence", "field", "column", "line", "field_re", "field_im", "value", "count"},
     reference_keys={"value", "count"},
 )
 
@@ -354,7 +433,13 @@ def _is_left_over(params: ChainMap[str, Any], work_dir: Path, left_files: LeftFi
     return path in left_files
 
 
-def match(name: str, params: ChainMap[str, Any], work_dir: Path, left_files: LeftFiles | None = None) -> MatchResult:
+def match(
+    name: str,
+    params: ChainMap[str, Any],
+    work_dir: Path,
+    left_files: LeftFiles | None = None,
+    test_dir: Path = Path(),
+) -> MatchResult:
     """Evaluate a match: extract its value and compare it against its reference.
 
     Args:
@@ -362,6 +447,7 @@ def match(name: str, params: ChainMap[str, Any], work_dir: Path, left_files: Lef
         params: Configuration parameters (target, match type, expected value, …)
         work_dir: Working directory containing the target files
         left_files: Files of the working directory left by the previous inputs
+        test_dir: Directory of the test file, containing the reference files
 
     Returns:
         The result of the match, which failed when no value could be extracted.
@@ -370,6 +456,8 @@ def match(name: str, params: ChainMap[str, Any], work_dir: Path, left_files: Lef
         UsageError: If no handler accepts the parameters
     """
     handler = find_handler(name, params)
+    if handler is handle_table_matches:
+        handler = partial(handle_table_matches, test_dir=test_dir)
     try:
         if left_files and _is_left_over(params, work_dir, left_files):
             raise ExtractionError(
@@ -383,7 +471,7 @@ def match(name: str, params: ChainMap[str, Any], work_dir: Path, left_files: Lef
         return MatchResult(name, params, False, reference=reference, reference_key=e.reference_key, reason=str(e))
 
     reference_value = params[reference_key]
-    tolerance = params.get("tol")
+    tolerance = absolute_tolerance(params.get("tol"), params.get("rtol"), reference_value)
     comparison = compare(calculated_value, reference_value, tolerance)
     return MatchResult(
         name,

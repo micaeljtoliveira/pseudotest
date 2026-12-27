@@ -7,6 +7,7 @@ inherited by its children. Any other match is a leaf, which must only contain ma
 from collections import ChainMap
 from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from ruamel.yaml.comments import CommentedMap
@@ -120,3 +121,18 @@ def _parse_match(name: str, definition: Any, inherited: dict[str, Any], scope_pa
             raise UsageError(f"Several elements of the match '{path}' are named '{element_name}'")
         elements.append((element_name, params))
     return MatchLeaf(name, definition, elements)
+
+
+def check_reference_files(nodes: list[MatchGroup | MatchLeaf], test_dir: Path) -> None:
+    """Check that the reference files of a tree of matches are in the directory of the test file.
+
+    Raises:
+        UsageError: If a file is missing
+    """
+    for node in nodes:
+        if isinstance(node, MatchGroup):
+            check_reference_files(node.children, test_dir)
+            continue
+        for _, params in node.elements:
+            if "reference_file" in params and not (test_dir / params["reference_file"]).is_file():
+                raise UsageError(f"Reference file not found: {test_dir / params['reference_file']}")

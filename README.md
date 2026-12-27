@@ -8,14 +8,16 @@ against reference values, with tolerances for numbers.
 ## Highlights
 
 - Test files in YAML, with scopes to write shared settings once
-- Values extracted by keyword (`grep`), line, field or column, including complex magnitudes
+- Values extracted by keyword (`grep`), regular expression, line, field or column, including complex magnitudes
+- Tables compared with a reference file
 - File size, file count and file presence checks
-- Numeric comparisons with absolute tolerances, which must not be finer than the printed precision; Fortran `D`
-  exponents, `inf` and `nan` are handled
+- Numeric comparisons with absolute and relative tolerances, which must not be finer than the printed precision; Fortran
+  `D` exponents, `inf` and `nan` are handled
 - Broadcast matches, to check several values with one definition
 - `pseudotest-update` to update reference values or tolerances in place, keeping comments and number formats
 - `pseudotest-compare` to check that two builds write identical files, e.g. after a refactoring
-- YAML reports for CI artifacts
+- YAML and JUnit XML reports for continuous integration
+- New match types written in Python, e.g. for binary formats
 - MPI support via the `MPIEXEC` environment variable
 
 ## Installation
@@ -66,11 +68,11 @@ and checks that its second field is `-42.5000` within `1e-4`.
 
 | Command | Description |
 |---|---|
-| `pseudotest TEST_FILE -D DIR` | Run the test. Options: `-t` timeout per input (default 600 s), `-r FILE` append a YAML report, `-p` keep the working directory, `-v`/`-vv` more messages |
+| `pseudotest TEST_FILE... -D DIR` | Run the tests. Options: `-i PATTERN` select inputs, `-t` timeout per input (default 600 s), `-r FILE` append a YAML report, `--junit FILE` write a JUnit XML report, `-p` keep the working directory, `-v`/`-vv` more messages |
 | `pseudotest-update TEST_FILE -D DIR -t` | Run the test and set the tolerances of failing numeric matches |
 | `pseudotest-update TEST_FILE -D DIR -r` | Run the test and replace the reference values of failing matches |
 | `pseudotest-update TEST_FILE -D DIR -R` | Run the test and replace the reference values of all matches |
-| `pseudotest-compare TEST_FILE -b DIR -c DIR` | Run the test with two builds and check that their output files are identical. `-m FILE` gives the text to ignore |
+| `pseudotest-compare TEST_FILE -b DIR -c DIR` | Run the test with two builds and check that their output files are identical. `-m FILE` gives the text to ignore, `-s` compares `stdout` and `stderr` too |
 
 `pseudotest-update` overwrites the test file, or writes to the file given by `-o FILE`. Matches marked
 `protected: true` are never updated. It also accepts `-p`, and `--timeout` and `--report` (long options only, as `-t`

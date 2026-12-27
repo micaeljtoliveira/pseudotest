@@ -78,6 +78,84 @@ class TestMatches:
         assert status_line(result.out, "missing_pattern") == "FAIL"
         assert "'Not there' not found in 'results.txt'" in result.out
 
+    def test_occurrence_and_regex(self, ws):
+        ws.mock(files={"log": "step 1 E=1.50\nstep 2 E=1.25 (a)\nstep 3 E=1.20 (b)\n"})
+        ws.matches("""\
+            file: log
+            last: {grep: step, occurrence: -1, field: 2, value: 3}
+            second: {grep: step, occurrence: 2, column: 10, value: 1.25}
+            before last: {grep: step, occurrence: -1, line: -1, field: 2, value: 2}
+            group: {regex: 'E=(\\S+)', occurrence: -1, value: 1.20}
+            by field: {regex: '^step +2', field: 2, value: 2}
+            number: {regex: '\\([ab]\\)$', count: 2}
+            missing: {grep: step, occurrence: 4, field: 2, value: 1}
+            text: {regex: 'step 9', field: 2, value: 1}
+            optional: {regex: 'step(x)?', value: 1}
+        """)
+        result = ws.run()
+        assert "Failed matches    :     3" in result.out
+        assert "Occurrence 4 of 'step' not found in 'log', which has 3" in result.out
+        assert "'step 9' not found in 'log'" in result.out
+        assert "The group of 'step(x)?' is not in line 'step 1 E=1.50'" in result.out
+
+    def test_relative_tolerance(self, ws):
+        """The larger of the two tolerances is used."""
+        ws.mock(files={"log": "1010.0\n0.0020\n1010.0\n1.0\n"})
+        ws.matches("""\
+            file: log
+            field: 1
+            rtol: 0.01
+            large: {line: 1, value: 1000}
+            small: {line: 2, value: 0.0010, tol: 0.001}
+            zero: {line: 2, value: 0, tol: 0.002}
+            too far: {line: 3, value: 990}
+            infinite: {line: 4, value: .inf}
+        """)
+        result = ws.run()
+        assert "Failed matches    :     2" in result.out
+        assert "Tolerance        : 9.9" in result.out
+
+    def test_reference_file(self, ws):
+        ws.mock(files={"spectrum": "# E I\n1.0 0.50\n2.0 0.71\n"})
+        ws.input("reference/spectrum.dat", "1.0 0.50\n2.0 0.70\n")
+        ws.matches("""\
+            file: spectrum
+            reference_file: reference/spectrum.dat
+            close: {tol: 0.1}
+            columns: {match: [E, I], field: [1, 2]}
+            missing: {file: other}
+        """)
+        result = ws.run("-r", str(ws.report))
+        assert status_line(result.out, "close") == "OK"
+        assert status_line(result.out, "E") == "OK"
+        assert "1 value differs, by up to 0.01. The first one is in line 3, field 2: 0.71 instead of 0.70" in result.out
+        assert "'other' not found" in result.out
+        entry = ws.load_report()["Inputs"]["input.txt"]["Matches"]["close"]
+        assert entry["reference_file"] == entry["reference"] == "reference/spectrum.dat"
+
+        # A reference file is never updated
+        before = ws.test_file.read_text()
+        ws.update("-t")
+        assert ws.test_file.read_text() == before
+
+    def test_missing_reference_file(self, ws):
+        ws.mock()
+        ws.matches("tables: {table: {file: results.txt, reference_file: missing.dat}}")
+        result = ws.run()
+        assert result.rc == ExitCode.USAGE
+        assert "Reference file not found: " in result.log
+
+    def test_fortran_numbers(self, ws):
+        """Three-digit exponents have no letter, and complex numbers are in parentheses."""
+        ws.mock(files={"log": "0.1500-100 (3.0E+00,4.0E+00)\n"})
+        ws.matches("""\
+            file: log
+            line: 1
+            small: {field: 1, value: 1.5e-101, tol: 1.0e-104}
+            magnitude: {field_re: 2, field_im: 3, value: 5.0}
+        """)
+        assert ws.run().rc == ExitCode.OK
+
     def test_group_parameters_are_inherited(self, ws):
         ws.mock()
         ws.matches(
@@ -280,6 +358,21 @@ class TestExecution:
         result = ws.run()
         assert result.rc == ExitCode.TEST_FAILURE
         assert status_line(result.out, "Failed execution") == "FAIL"
+
+    @pytest.mark.parametrize(("exit_code", "rc"), [(2, ExitCode.OK), (1, ExitCode.TEST_FAILURE)])
+    def test_expected_exit_code(self, ws, exit_code, rc):
+        ws.mock(exit_code=exit_code)
+        ws.config("Name: T\nExecutable: mock.py\nInputs:\n  input.txt:\n    ExpectedFailure: 2\n")
+        result = ws.run()
+        assert result.rc == rc
+        assert ("ended with exit code 1 instead of 2" in result.out) == (exit_code == 1)
+
+    def test_timeout_of_an_input(self, ws):
+        ws.mock(sleep=10)
+        ws.config("Name: T\nExecutable: mock.py\nInputs:\n  input.txt:\n    Timeout: 0.3\n")
+        result = ws.run("-t", "60")
+        assert result.rc == ExitCode.TEST_FAILURE
+        assert "timed out after 0.3 s" in result.out
 
     def test_expected_failure_does_not_accept_a_timeout(self, ws):
         ws.mock(sleep=30)

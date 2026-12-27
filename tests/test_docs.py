@@ -34,10 +34,13 @@ def _yaml_blocks() -> Iterator[Any]:
 def _unknown_keys(node: Any) -> Iterator[str]:
     """Yield the keys of *node*, at any depth, that are neither test-file keys nor match parameters.
 
-    Keys holding a mapping are inputs, match groups or matches, whose names are free.
+    Keys holding a mapping are inputs, match groups or matches, whose names are free, as are those of the environment
+    variables.
     """
     if isinstance(node, Mapping):
         for key, value in node.items():
+            if key == "Environment":
+                continue
             if isinstance(value, Mapping):
                 yield from _unknown_keys(value)
             elif key not in TOP_LEVEL_KEYS and key not in RESERVED_KEYS:
@@ -52,4 +55,6 @@ def test_yaml_example(block):
     if isinstance(data, Mapping) and any(str(key).endswith(".yaml") for key in data):
         return
 
-    assert list(_unknown_keys(data)) == []
+    # Plugins register their own parameters
+    if "Plugins" not in data:
+        assert list(_unknown_keys(data)) == []

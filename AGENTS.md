@@ -35,6 +35,7 @@ CLI (cli_run.py / cli_update.py)        argument parsing, logging, error handlin
   └─> PseudoTestRunner.run()            runner.py: one working directory shared by the inputs, run in order
         ├─> TestConfig                  config.py: YAML loading, validation and writing, scopes, broadcast
         │     └─> schema.py             keys, match parameters and the values they accept
+        ├─> load_plugins()              plugins.py: match types registered by the Python files of the test file
         ├─> parse_matches()             match_tree.py: groups and leaf matches, with inherited parameters
         ├─> TestExecutor.execute()      executor.py: file staging, subprocess, MPI launcher, timeout
         └─> run_matches()               evaluation of the match tree
