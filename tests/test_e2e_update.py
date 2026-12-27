@@ -247,3 +247,34 @@ class TestUpdateOptions:
         energy = ws.load_report()["Inputs"]["input.txt"]["Matches"]["energy"]
         assert (energy["value"], energy["reference"], energy["status"]) == (-42.505, -42.5, "fail")
         assert [path.name for path in ws.work_root.iterdir()][0].startswith("pseudotest_")
+
+    def test_report_that_cannot_be_written(self, ws):
+        """The test file is updated first, so that the result of the run is not lost."""
+        ws.mock(OUTPUT)
+        ws.matches(ENERGY)
+        result = ws.update("-r", "--report", str(ws.root / "missing" / "report.yaml"))
+        assert result.rc == ExitCode.RUNTIME
+        assert "Cannot write" in result.log
+        assert ws.load_matches()["energy"]["value"] == -42.505
+
+    def test_output_written_without_changes(self, ws):
+        ws.mock(OUTPUT)
+        ws.matches(ENERGY_PASSING)
+        updated = ws.root / "updated.yaml"
+        assert ws.update("-r", "-o", str(updated)).rc == OK
+        assert updated.read_text().rstrip() == ws.test_file.read_text().rstrip()
+
+
+@pytest.mark.parametrize("mode", ["-r", "-R"])
+def test_matches_shared_by_inputs(ws, mode):
+    """A reference cannot have the values of two inputs: the first one is kept, with a warning."""
+    ws.executable("#!/bin/sh\ncat $1 > out\n")
+    ws.input("a", "E 2.0\n")
+    ws.input("b", "E 3.0\n")
+    ws.config(
+        "Name: Test\nExecutable: mock.py\nMatches:\n  energy: {file: out, line: 1, field: 2, value: 1.0}\n"
+        "Inputs:\n  a:\n  b:\n"
+    )
+    result = ws.update(mode)
+    assert "The inputs sharing the match 'energy' give different values" in result.log
+    assert ws.load_config()["Matches"]["energy"]["value"] == 2.0

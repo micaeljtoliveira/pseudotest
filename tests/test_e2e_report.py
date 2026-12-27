@@ -79,6 +79,14 @@ class TestReport:
         assert matches["m_iterations"]["value"] == 10
         assert "match" not in matches["m_energy"]
 
+    def test_calculated_value_has_all_its_digits(self, ws):
+        """Rounded to the digits of the reference, it would be equal to it."""
+        ws.mock({"out": "E -42.50034\n"})
+        ws.matches("energy: {file: out, line: 1, field: 2, value: -42.5, tol: 1e-5}")
+        ws.run("--report", str(ws.report))
+        energy = ws.load_report()["Inputs"]["input.txt"]["Matches"]["energy"]
+        assert (energy["value"], energy["reference"], energy["status"]) == (-42.50034, -42.5, "fail")
+
     def test_failed_extraction(self, ws):
         """A match whose value cannot be extracted has no calculated value, and the reason of the failure."""
         ws.mock()

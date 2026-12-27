@@ -1,5 +1,6 @@
 """End-to-end tests of ``pseudotest``: matches, input methods and the execution of the inputs."""
 
+import os
 import re
 from pathlib import Path
 
@@ -275,6 +276,88 @@ class TestExecution:
         result = ws.run()
         assert result.rc == ExitCode.TEST_FAILURE
         assert status_line(result.out, "Failed execution") == "FAIL"
+
+    def test_expected_failure_does_not_accept_a_timeout(self, ws):
+        ws.mock(sleep=30)
+        ws.config("Name: Expected failure\nExecutable: mock.py\nInputs:\n  input.txt:\n    ExpectedFailure: true\n")
+        result = ws.run("-t", "1")
+        assert result.rc == ExitCode.TEST_FAILURE
+        assert "timed out after 1 s" in result.out
+        assert status_line(result.out, "Failed execution") == "FAIL"
+
+    def test_expected_failure_does_not_accept_a_missing_launcher(self, ws, monkeypatch):
+        monkeypatch.setenv("MPIEXEC", "missing_launcher")
+        ws.mock(exit_code=1)
+        ws.config("Name: Expected failure\nExecutable: mock.py\nInputs:\n  input.txt:\n    ExpectedFailure: true\n")
+        result = ws.run()
+        assert result.rc == ExitCode.TEST_FAILURE
+        assert "failed to run" in result.out
+
+    def test_warning_without_matches(self, ws):
+        ws.mock()
+        ws.matches("{}")
+        result = ws.run()
+        assert result.rc == ExitCode.OK
+        assert "Warning: no match was evaluated" in result.out
+        ws.matches(ENERGY)
+        assert "Warning" not in ws.run().out
+
+    def test_standard_input_is_empty(self, ws, monkeypatch):
+        """A program that reads its standard input must not wait for the terminal, nor read the input of a script."""
+        ws.executable(STDIN_READER)
+        ws.matches("bytes: {file: results.txt, line: 1, field: 2, value: 0}")
+        read_end, write_end = os.pipe()
+        os.write(write_end, b"text")
+        os.close(write_end)
+        saved = os.dup(0)
+        os.dup2(read_end, 0)
+        try:
+            assert ws.run("-t", "5").rc == ExitCode.OK
+        finally:
+            os.dup2(saved, 0)
+            os.close(saved)
+            os.close(read_end)
+
+    @pytest.mark.parametrize(
+        "check",
+        [
+            "file: results.txt, grep: 'Energy:', field: 2, value: -42.5",
+            "file: results.txt, size: 135",
+            "directory: output_dir, file_is_present: data_a.txt",
+        ],
+    )
+    def test_file_of_a_previous_input(self, ws, check):
+        """A file that an input did not write is that of a previous one, and would hide that nothing was written."""
+        ws.mock(name="write.py")
+        ws.mock({"new.txt": ""}, name="nothing.py")
+        ws.input("second.txt")
+
+        def config(extra=""):
+            ws.config(
+                f"Name: Test\nInputs:\n  input.txt:\n    Executable: write.py\n    Matches:\n      a: {{{check}}}\n"
+                f"  second.txt:\n    Executable: nothing.py\n    Matches:\n      b: {{{check}{extra}}}\n"
+            )
+
+        config()
+        result = ws.run()
+        assert result.rc == ExitCode.TEST_FAILURE
+        assert status_line(result.out, "a") == "OK"
+        assert status_line(result.out, "b") == "FAIL"
+        assert "The file was written by a previous input" in result.out
+
+        config(", from_previous: true")
+        assert ws.run().rc == ExitCode.OK
+
+    def test_file_written_again_is_not_that_of_a_previous_input(self, ws):
+        ws.executable("#!/bin/sh\necho 'E 1' > out\n")
+        inputs = [f"case_{i}" for i in range(20)]
+        for name in inputs:
+            ws.input(name)
+        ws.config(
+            "Name: Test\nExecutable: mock.py\nMatches:\n  e: {file: out, line: 1, field: 2, value: 1}\nInputs:\n"
+            + "".join(f"  {name}:\n" for name in inputs)
+        )
+        assert ws.run().rc == ExitCode.OK
 
     def test_stderr_of_successful_execution_not_shown(self, ws):
         ws.mock(stderr="some warning on stderr\n")

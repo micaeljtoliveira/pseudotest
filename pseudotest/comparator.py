@@ -190,8 +190,8 @@ def compare(calculated_value: str, reference_value: Any, tolerance: float | None
 def _same_number(calculated: Decimal, reference: Decimal, integers: bool) -> bool:
     """Whether two numbers are equal. Two nans are, and so are two numbers read as the same double precision number.
 
-    The reference was read from the YAML file in double precision, so it can have fewer digits than the calculated value.
-    Integers are read with all their digits.
+    The reference was read from the YAML file in double precision, so it can have fewer digits than the calculated
+    value. Integers are read with all their digits.
     """
     if calculated.is_nan() or reference.is_nan():
         return calculated.is_nan() and reference.is_nan()
