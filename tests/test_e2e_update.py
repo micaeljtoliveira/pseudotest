@@ -343,3 +343,25 @@ def test_tolerance_of_a_count(ws):
     ws.matches("lines: {file: out, grep: E, count: 1}")
     ws.update("-t")
     assert ws.load_matches()["lines"]["tol"] == 1.1
+
+
+@pytest.mark.parametrize(("value", "tol"), [("1.23", 0.01), ("1.2", 0.033)])
+def test_tolerance_of_a_match_with_a_relative_one(ws, value, tol):
+    """The absolute tolerance replaces a relative one that is too small, even when the values are equal."""
+    ws.mock(files=OUTPUT)
+    ws.matches(leaf("short", "Short:", value, rtol="1.0e-4"))
+    assert ws.update("-t").rc == FAIL
+    assert ws.load_matches()["short"]["tol"] == tol
+    assert ws.run().rc == OK
+
+
+@pytest.mark.parametrize(
+    ("printed", "value", "rtol", "updated"), [("0.0123", "1000.0", 0.05, 0.0123), ("1.234", "100.0", 0.01, 1.234)]
+)
+def test_reference_with_a_relative_tolerance(ws, printed, value, rtol, updated):
+    """The tolerance is relative to the new reference, and not to the one it replaces."""
+    ws.mock(files={"out": f"E {printed}\n"})
+    ws.matches(f"energy: {{file: out, line: 1, field: 2, value: {value}, rtol: {rtol}}}")
+    ws.update("-r")
+    assert ws.load_matches()["energy"]["value"] == updated
+    assert ws.run().rc == OK

@@ -15,10 +15,13 @@ import threading
 import traceback
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from pathlib import Path
 
 from pseudotest._version import __version__
 from pseudotest.config_updater import UpdateMode
-from pseudotest.exceptions import CliError, ExitCode
+from pseudotest.exceptions import CliError, ExitCode, Interrupted, NoInputError
+from pseudotest.formatting import Colors, display_match_status, indent
+from pseudotest.junit import TestFileResult, write_junit
 from pseudotest.runner import PseudoTestRunner
 
 
@@ -58,7 +61,7 @@ def _stopped_by_signals() -> Iterator[None]:
 
     def stop(number: int, _frame: object) -> None:
         # The exit code that a shell gives to a command ended by a signal
-        sys.exit(128 + number)
+        raise Interrupted(128 + number)
 
     in_main_thread = threading.current_thread() is threading.main_thread()
     # A signal can be ignored on purpose, e.g. by nohup
@@ -72,7 +75,12 @@ def _stopped_by_signals() -> Iterator[None]:
             signal.signal(number, signal.SIG_DFL)
 
 
-def handle_errors(run: Callable[[], int], verbosity_level: int) -> int:
+def handle_errors(
+    run: Callable[[], int],
+    verbosity_level: int,
+    on_error: Callable[[str], None] = lambda message: None,
+    prefix: str = "",
+) -> int:
     """Call *run* and turn the exceptions it raises into exit codes.
 
     User errors (:class:`CliError`) are reported in one line with their own exit code; any other exception is an
@@ -81,6 +89,8 @@ def handle_errors(run: Callable[[], int], verbosity_level: int) -> int:
     Args:
         run: Callable running the tests and returning the exit code
         verbosity_level: 0=WARNING, 1=INFO, 2+=DEBUG
+        on_error: Called with the message of the error, if any
+        prefix: Start of the logged messages, e.g. the test file
 
     Returns:
         Exit code for the process
@@ -89,11 +99,17 @@ def handle_errors(run: Callable[[], int], verbosity_level: int) -> int:
         with _stopped_by_signals():
             return run()
     except CliError as e:
-        _report_error(str(e), verbosity_level)
+        on_error(str(e))
+        _report_error(f"{prefix}{e}", verbosity_level)
         return e.exit_code
-    except Exception as e:
+    except Interrupted:
+        raise
+    except (Exception, SystemExit) as e:
+        # Nothing should exit by itself, e.g. a match handler, as the command could then succeed
+        message = f"internal error: {'unexpected exit with code ' if isinstance(e, SystemExit) else ''}{e}"
+        on_error(message)
         hint = "" if verbosity_level >= 2 else " (use -vv for the traceback)"
-        _report_error(f"internal error: {e}{hint}", verbosity_level)
+        _report_error(f"{prefix}{message}{hint}", verbosity_level)
         return ExitCode.INTERNAL
 
 
@@ -103,6 +119,7 @@ def add_common_arguments(
     timeout_flags: tuple[str, ...],
     report_flags: tuple[str, ...],
     directory: bool = True,
+    several_files: bool = False,
 ) -> None:
     """Add the arguments shared by the commands to *parser*.
 
@@ -114,9 +131,22 @@ def add_common_arguments(
         timeout_flags: Flags of the timeout option
         report_flags: Flags of the report option
         directory: Whether to add the option giving the directory of the executables
+        several_files: Whether the command accepts several test files, as a list
     """
     parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
-    parser.add_argument("test_file", help="YAML file describing the test to run")
+    if several_files:
+        parser.add_argument("test_files", nargs="+", metavar="test_file", help="YAML files describing the tests to run")
+    else:
+        parser.add_argument("test_file", help="YAML file describing the test to run")
+    parser.add_argument(
+        "-i",
+        "--input",
+        action="append",
+        default=[],
+        dest="inputs",
+        metavar="PATTERN",
+        help="Only run the inputs whose name matches PATTERN, e.g. 'water_*' (can be repeated)",
+    )
     if directory:
         parser.add_argument("-D", "--directory", default=".", help="Directory containing the executables")
     parser.add_argument("-p", "--preserve", action="store_true", help="Preserve working directory after test")
@@ -125,7 +155,7 @@ def add_common_arguments(
         dest="timeout",
         type=int,
         default=600,
-        help="Execution timeout of each input in seconds (default: 600, i.e., 10 minutes)",
+        help="Execution timeout of each input without its own 'Timeout', in seconds (default: 600, i.e., 10 minutes)",
     )
     parser.add_argument(
         *report_flags, dest="report", default=None, metavar="FILE", help="Append a YAML execution report to FILE"
@@ -139,31 +169,82 @@ def add_common_arguments(
     )
 
 
-def run_tests(args: argparse.Namespace, update_mode: UpdateMode | None = None, update_output: str | None = None) -> int:
-    """Run the test of the parsed command-line *args*, and return the exit code.
+def run_test(
+    test_file: str,
+    args: argparse.Namespace,
+    update_mode: UpdateMode | None = None,
+    update_output: str | None = None,
+    prefix: str = "",
+) -> TestFileResult:
+    """Run a test file with the options of the parsed command-line *args*.
 
     Args:
+        test_file: Test file to run
         args: Command-line arguments, as added by :func:`add_common_arguments`
         update_mode: Update mode of ``pseudotest-update``
         update_output: Path where ``pseudotest-update`` writes the updated test file
+        prefix: Start of the messages of the errors
 
     Returns:
-        Exit code for the process
+        The outcome of the run, with the error that stopped it, if any. It has neither a summary nor an error if the
+        ``--input`` option selects no input.
     """
+    result = TestFileResult(test_file, ExitCode.OK)
+
+    def run() -> int:
+        try:
+            result.summary = PseudoTestRunner().run(
+                test_file,
+                args.directory,
+                preserve_workdir=args.preserve,
+                timeout=args.timeout,
+                report_file=args.report,
+                update_mode=update_mode,
+                update_output=update_output,
+                inputs=args.inputs,
+            )
+        except NoInputError:
+            # Only an error if the other test files have no such input either, see run_tests()
+            print("No input selected: skipping test")
+            return ExitCode.OK
+        return result.summary.exit_code
+
+    def set_error(message: str) -> None:
+        result.error = message
+
+    result.exit_code = handle_errors(run, args.verbose, set_error, prefix)
+    return result
+
+
+def run_tests(
+    test_files: list[str],
+    args: argparse.Namespace,
+    update_mode: UpdateMode | None = None,
+    update_output: str | None = None,
+) -> list[TestFileResult]:
+    """Run test files, see :func:`run_test`, and check that the patterns of the ``--input`` option select an input."""
     setup_logging(args.verbose)
-    test_runner = PseudoTestRunner()
-    return handle_errors(
-        lambda: test_runner.run(
-            args.test_file,
-            args.directory,
-            preserve_workdir=args.preserve,
-            timeout=args.timeout,
-            report_file=args.report,
-            update_mode=update_mode,
-            update_output=update_output,
-        ).exit_code,
-        args.verbose,
-    )
+    results = [
+        run_test(test_file, args, update_mode, update_output, f"{test_file}: " if len(test_files) > 1 else "")
+        for test_file in test_files
+    ]
+    unselected = [result for result in results if result.summary is None and result.error is None]
+    if unselected and not any(result.summary and result.summary.inputs for result in results):
+        message = f"No input matches {' or '.join(map(repr, args.inputs))}"
+        logging.error(message)
+        for result in unselected:
+            result.error = message
+            result.exit_code = ExitCode.USAGE
+    return results
+
+
+def _print_suite_summary(results: list[TestFileResult], colors: Colors) -> None:
+    """Print the outcome of each test file."""
+    print("\nTest files:")
+    for result in results:
+        display_match_status(result.path, result.exit_code == ExitCode.OK, indent_level=1, colors=colors)
+    print(f"{indent(1)}Total test files  : {len(results):-5}")
+    print(f"{indent(1)}Failed test files : {sum(result.exit_code != ExitCode.OK for result in results):-5}")
 
 
 def main(command_line_args: list[str] | None = None) -> int:
@@ -179,5 +260,19 @@ def main(command_line_args: list[str] | None = None) -> int:
         prog="pseudotest",
         description="Regression testing utility for scientific software",
     )
-    add_common_arguments(argument_parser, timeout_flags=("-t", "--timeout"), report_flags=("-r", "--report"))
-    return run_tests(argument_parser.parse_args(command_line_args))
+    add_common_arguments(
+        argument_parser, timeout_flags=("-t", "--timeout"), report_flags=("-r", "--report"), several_files=True
+    )
+    argument_parser.add_argument(
+        "--junit", default=None, metavar="FILE", help="Write a JUnit XML report of all the test files to FILE"
+    )
+    args = argument_parser.parse_args(command_line_args)
+
+    results = run_tests(args.test_files, args)
+    if len(results) > 1:
+        _print_suite_summary(results, Colors())
+    # The most serious outcome has the largest exit code
+    exit_code = max(result.exit_code for result in results)
+    if args.junit:
+        exit_code = max(exit_code, handle_errors(lambda: write_junit(Path(args.junit), results), args.verbose))
+    return exit_code

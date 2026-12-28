@@ -69,4 +69,5 @@ def main(command_line_args: list[str] | None = None) -> int:
         help="Write updated config to FILE instead of overwriting the original",
     )
     parsed_args = argument_parser.parse_args(command_line_args)
-    return run_tests(parsed_args, parsed_args.update_mode, parsed_args.output)
+    [result] = run_tests([parsed_args.test_file], parsed_args, parsed_args.update_mode, parsed_args.output)
+    return result.exit_code

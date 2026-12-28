@@ -30,6 +30,7 @@ class TestMain:
             report_file="report.yaml",
             update_mode=None,
             update_output=None,
+            inputs=[],
         )
 
     def test_short_options(self):
@@ -51,6 +52,7 @@ class TestMain:
             report_file=None,
             update_mode=None,
             update_output=None,
+            inputs=[],
         )
 
 
@@ -130,6 +132,7 @@ def test_public_api():
     for name in [
         "PseudoTestRunner",
         "RunSummary",
+        "InputResult",
         "MatchResult",
         "UpdateMode",
         "register_match_handler",

@@ -62,7 +62,7 @@ class TestCheckFiles:
         with pytest.raises(UsageError, match="Input file not found"):
             self.check(tmp_path, program, {})
 
-    @pytest.mark.parametrize("name", ["does_not_exist.dat", "directory"])
+    @pytest.mark.parametrize("name", ["does_not_exist.dat", "directory/missing"])
     def test_missing_extra_file(self, tmp_path, program, name):
         (tmp_path / "input.txt").write_text("data\n")
         (tmp_path / "directory").mkdir()
@@ -84,6 +84,86 @@ class TestPrepareFiles:
         }
         assert (work_dir / "inp").read_text() == "data\n"
         assert (work_dir / "extra.dat").read_text() == "extra\n"
+
+    def test_directories_and_patterns(self, tmp_path, work_dir):
+        for name in ["input.txt", "data/a.dat", "data/deep/b.dat", "basis/H.gbs", "basis/O.gbs", "basis/notes.md"]:
+            (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / name).write_text(name)
+        # The name of a file can contain the characters of a pattern
+        (tmp_path / "x[1].dat").write_text("x")
+
+        # The directory can also exist already, with the files of the previous input
+        for _ in range(2):
+            extra_files = ["data", "basis/*.gbs", "x[1].dat"]
+            files = TestExecutor._prepare_files(Path("input.txt"), tmp_path, work_dir, extra_files, "input.txt")
+        copies = {"input.txt", "data/a.dat", "data/deep/b.dat", "H.gbs", "O.gbs", "x[1].dat"}
+        assert set(files.sources) == copies
+        assert {str(p.relative_to(work_dir)) for p in work_dir.rglob("*") if p.is_file()} == copies
+        assert (work_dir / "data" / "deep" / "b.dat").read_text() == "data/deep/b.dat"
+
+    def test_pattern_without_files(self, tmp_path, work_dir):
+        (tmp_path / "input.txt").write_text("data\n")
+        with pytest.raises(UsageError, match="No extra file matches the pattern"):
+            TestExecutor._prepare_files(Path("input.txt"), tmp_path, work_dir, ["*.dat"], "input.txt")
+
+    def prepare(self, tmp_path, work_dir, *extra_files, name="input.txt"):
+        (tmp_path / "input.txt").write_text("data\n")
+        return TestExecutor._prepare_files(Path("input.txt"), tmp_path, work_dir, list(extra_files), name)
+
+    def test_links_and_empty_directories(self, tmp_path, work_dir):
+        (tmp_path / "data" / "empty").mkdir(parents=True)
+        (tmp_path / "shared").mkdir()
+        (tmp_path / "shared" / "a.dat").write_text("a")
+        (tmp_path / "data" / "link").symlink_to(tmp_path / "shared")
+        self.prepare(tmp_path, work_dir, "data")
+        assert (work_dir / "data" / "empty").is_dir()
+        assert (work_dir / "data" / "link" / "a.dat").read_text() == "a"
+
+    @pytest.mark.parametrize(
+        ("target", "message"), [("missing", "is a broken link"), ("..", "contains a link to itself")]
+    )
+    def test_directory_that_cannot_be_copied(self, tmp_path, work_dir, target, message):
+        (tmp_path / "top" / "data").mkdir(parents=True)
+        (tmp_path / "top" / "data" / "link").symlink_to(target)
+        with pytest.raises(UsageError, match=message):
+            self.prepare(tmp_path, work_dir, "top")
+
+    @pytest.mark.parametrize(
+        ("extra_files", "message"),
+        [
+            (["d*/s.dat"], "would both be copied to 's.dat'"),
+            (["d1/inp"], "would both be copied to 'inp'"),
+            (["d1/s.dat", "d2/deep/s.dat"], "would both be copied to 's.dat'"),
+            (["d2/deep/s.dat", "d1/s.dat"], "would both be copied to 's.dat'"),
+            (["d1/.."], "must end with the name"),
+        ],
+    )
+    def test_files_that_would_be_lost(self, tmp_path, work_dir, extra_files, message):
+        for name in ["d1/s.dat", "d1/inp", "d2/s.dat", "d2/deep/s.dat/file"]:
+            (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / name).write_text(name)
+        with pytest.raises(UsageError, match=message):
+            self.prepare(tmp_path, work_dir, *extra_files, name="inp")
+        assert not list(work_dir.iterdir())
+
+    def test_same_file_twice(self, tmp_path, work_dir):
+        (tmp_path / "a.dat").write_text("a")
+        assert set(self.prepare(tmp_path, work_dir, "*.dat", "./a.dat").sources) == {"input.txt", "a.dat"}
+
+    def test_copies_changed_by_a_previous_input(self, tmp_path, work_dir):
+        """A file replaced by a directory is copied again, and so is a directory replaced by a file or a link."""
+        (tmp_path / "a").write_text("a")
+        for name in ("b", "c", "elsewhere"):
+            (tmp_path / name).mkdir()
+        (tmp_path / "c" / "file").write_text("c")
+        (work_dir / "a").mkdir()
+        (work_dir / "b").write_text("")
+        (work_dir / "c").symlink_to(tmp_path / "elsewhere")
+        self.prepare(tmp_path, work_dir, "a", "b", "c")
+        assert (work_dir / "a").read_text() == "a"
+        assert (work_dir / "b").is_dir()
+        assert (work_dir / "c" / "file").read_text() == "c"
+        assert not list((tmp_path / "elsewhere").iterdir())
 
     def test_copy_is_replaced(self, tmp_path, work_dir):
         """The copy left by a previous input can be read-only, so it is removed instead of being written again."""
@@ -125,6 +205,14 @@ class TestBuildCommand:
         command = TestExecutor._build_command(self.EXE, "input.txt", "argument", ChainMap({"Processors": 4}))
         assert command == [*launcher, self.EXE, "input.txt"]
 
+    def test_arguments(self, monkeypatch):
+        """The arguments come before the input file, so that the last one can be the option that takes it."""
+        monkeypatch.delenv("MPIEXEC", raising=False)
+        scope = ChainMap({"Arguments": ["--steps", 10, "--input"]})
+        assert TestExecutor._build_command(self.EXE, "input.txt", "argument", scope) == [
+            *(self.EXE, "--steps", "10", "--input", "input.txt")
+        ]
+
     def test_default_number_of_processors(self, monkeypatch):
         monkeypatch.setenv("MPIEXEC", "mpirun")
         assert TestExecutor._build_command(self.EXE, "inp", "rename", ChainMap()) == ["mpirun", "-np", "1", self.EXE]
@@ -136,8 +224,8 @@ class TestBuildCommand:
 
 
 class TestRunSubprocess:
-    def run(self, command, work_dir, timeout=30):
-        return TestExecutor._run_subprocess([command], Path("/dev/null"), work_dir, timeout)
+    def run(self, command, work_dir, timeout=30, environment=None):
+        return TestExecutor._run_subprocess([command], Path("/dev/null"), work_dir, timeout, environment or {})
 
     def test_exit_code(self, program, work_dir):
         result = self.run(program("echo out; echo err >&2; exit 3"), work_dir)
@@ -145,6 +233,12 @@ class TestRunSubprocess:
         assert result.elapsed > 0
         assert (work_dir / "stdout").read_text() == "out\n"
         assert (work_dir / "stderr").read_text() == "err\n"
+
+    def test_environment(self, program, work_dir, monkeypatch):
+        monkeypatch.setenv("KEPT", "kept")
+        monkeypatch.setenv("CHANGED", "old")
+        self.run(program("echo $KEPT $CHANGED $NEW"), work_dir, environment={"CHANGED": "new", "NEW": 4})
+        assert (work_dir / "stdout").read_text() == "kept new 4\n"
 
     def test_failed_launch(self, work_dir):
         result = self.run("/does/not/exist", work_dir)
@@ -166,8 +260,21 @@ class TestRunSubprocess:
 
 
 @pytest.mark.parametrize(
-    ("exit_code", "expected_failure", "expected"),
-    [(0, False, True), (1, False, False), (0, True, False), (1, True, True), (None, False, False), (None, True, False)],
+    ("exit_code", "expected_failure", "problem"),
+    [
+        (0, False, None),
+        (1, False, "failed with exit code 1"),
+        (0, True, "succeeded instead of failing"),
+        (1, True, None),
+        (2, 2, None),
+        # 1 is an exit code and not a boolean
+        (2, 1, "ended with exit code 2 instead of 1"),
+        (0, 2, "ended with exit code 0 instead of 2"),
+        (None, False, "timed out"),
+        (None, True, "timed out"),
+    ],
 )
-def test_expected_result(exit_code, expected_failure, expected):
-    assert ExecutionResult(exit_code).is_expected(expected_failure) is expected
+def test_problem(exit_code, expected_failure, problem):
+    assert ExecutionResult(exit_code, error=None if exit_code is not None else "timed out").problem(
+        expected_failure
+    ) == (problem)

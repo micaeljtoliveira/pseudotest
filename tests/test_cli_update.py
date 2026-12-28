@@ -34,6 +34,7 @@ def test_update_mode(flag, mode):
         report_file=None,
         update_mode=mode,
         update_output=None,
+        inputs=[],
     )
 
 
@@ -51,6 +52,8 @@ def test_options_passed_to_runner():
             "--output",
             "updated.yaml",
             "-p",
+            "-i",
+            "a*",
             "--report",
             "r.yaml",
         ]
@@ -63,6 +66,7 @@ def test_options_passed_to_runner():
         report_file="r.yaml",
         update_mode=UpdateMode.REFERENCE,
         update_output="updated.yaml",
+        inputs=["a*"],
     )
 
 

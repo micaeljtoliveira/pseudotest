@@ -72,8 +72,14 @@ class TestLoadValidation:
         ("parameter", "message"),
         [
             ("Matchs: {}", "Unknown key 'Matchs' in input 'a.inp'"),
-            ("Enabled: false", "Unknown key 'Enabled' in input 'a.inp'"),
-            ("ExpectedFailure: no", "'ExpectedFailure' of input 'a.inp' must be true or false"),
+            ("Plugins: [a.py]", "Unknown key 'Plugins' in input 'a.inp'"),
+            ("ExpectedFailure: 0", "'ExpectedFailure' of input 'a.inp' must be true, false or an exit code"),
+            ("Timeout: 0", "'Timeout' of input 'a.inp' must be a positive number"),
+            ("Arguments: --fast", "'Arguments' of input 'a.inp' must be a list"),
+            ("Arguments: [1.5]", "'Arguments' of input 'a.inp' must be a list of strings or integers"),
+            ("Environment: {A: 1.5}", "'Environment' of input 'a.inp' must be a mapping of variables"),
+            ("Environment: {A=B: c}", "'Environment' of input 'a.inp' must be a mapping of variables"),
+            ("ExpectedFailure: no", "'ExpectedFailure' of input 'a.inp' must be true, false or"),
             ("ExtraFiles:", "'ExtraFiles' of input 'a.inp' must be a list"),
             ("ExtraFiles: a.dat", "'ExtraFiles' of input 'a.inp' must be a list"),
             ("RenameTo: sub/inp", "'RenameTo' of input 'a.inp' must be a file name"),
@@ -160,3 +166,14 @@ class TestSave:
         with pytest.raises(CliError, match="Cannot write .*: No such file or directory") as error:
             write_file(tmp_path / "missing" / "file", "text")
         assert error.value.exit_code == ExitCode.RUNTIME
+
+
+def test_text_of_the_integers(tmp_path):
+    """The arguments of the executable are passed as they are written."""
+    file = tmp_path / "test.yaml"
+    file.write_text("Name: t\nArguments: [007, 0x10, 1_000, +5, 0o17, 12]\n")
+    config = TestConfig()
+    config.load(file)
+    arguments = config.data["Arguments"]
+    assert arguments == [7, 16, 1000, 5, 15, 12]
+    assert [getattr(n, "text", str(n)) for n in arguments] == ["007", "0x10", "1_000", "+5", "0o17", "12"]

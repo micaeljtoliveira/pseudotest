@@ -50,6 +50,8 @@ class TestTestFileErrors:
                 "energy: {file: results.txt, grep: 'Energy:', count: 1, field: 2}",
                 "Match 'Inputs > input.txt > Matches > energy': 'field' has no effect with 'count'",
             ),
+            ("lines: {file: f, regex: E, count: 1, occurrence: 2}", "'occurrence' has no effect with 'count'"),
+            ("table: {file: f, reference_file: r, grep: E}", "'grep' has no effect with 'reference_file'"),
             ("all: {match: energy, file: results.txt, line: 1, field: 2, value: 1}", "'match' must be the list"),
             ("energy:", "Match 'Inputs > input.txt > Matches > energy' has no parameters"),
             # A match named after a parameter used to be passed down as a parameter

@@ -35,6 +35,9 @@ def main(command_line_args: list[str] | None = None) -> int:
     argument_parser.add_argument(
         "-m", "--masks", default=None, metavar="FILE", help="YAML file describing the text to ignore in the files"
     )
+    argument_parser.add_argument(
+        "-s", "--streams", action="store_true", help="Compare the standard output and error of the executables too"
+    )
     args = argument_parser.parse_args(command_line_args)
 
     setup_logging(args.verbose)
@@ -49,6 +52,8 @@ def main(command_line_args: list[str] | None = None) -> int:
                 preserve_workdir=args.preserve,
                 timeout=args.timeout,
                 report_file=args.report,
+                inputs=args.inputs,
+                streams=args.streams,
             ).exit_code
         ),
         args.verbose,

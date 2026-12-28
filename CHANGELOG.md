@@ -24,8 +24,12 @@ most cases, such a test was not checking what it seemed to check:
   Remove the quotes to compare numbers. ([#23])
 - Integers are compared with all their digits, and numbers too large for
   double precision are not all equal. ([#23])
-- A match fails if its file was written by a previous input and not by this one. The new parameter `from_previous: true`
-  allows it. ([#24])
+- A match fails if its file was written by a previous input and not by this one, or if it is the copy of an extra file
+  that the program did not change. The new parameter `from_previous: true` allows it. ([#24], [#41])
+- Two different files that would be copied to the same name in the working directory, e.g. `ExtraFiles: [a/x, b/x]`, are
+  an error. One of them silently replaced the other. ([#41])
+- Matches and groups cannot be named `regex`, `rtol`, `occurrence`, `reference_file` or `from_previous`, which are now
+  match parameters. ([#24], [#32], [#33], [#36])
 - `pseudotest-compare` fails when no file was compared, and giving the same directory for both builds is an error.
   ([#28])
 
@@ -40,10 +44,27 @@ Other changes:
 - `pseudotest-update` and `pseudotest` exit with code 3 when a file cannot be written. It was 99. ([#26])
 - The executable has an empty standard input, except with `InputMethod: stdin`. ([#29])
 - A run in which no match is evaluated prints a warning. ([#19])
+- A failed execution gives its exit code. ([#40])
 - `pseudotest-update -o FILE` always writes `FILE`. ([#26])
 
 ### Added
 
+- `rtol`, a tolerance relative to the reference value. ([#32])
+- `occurrence`, to select another line than the first one containing a text, e.g. the last one, and `regex`, to search
+  for a regular expression. ([#33])
+- `pseudotest` accepts several test files, and writes a JUnit XML report with `--junit`. ([#34])
+- `Arguments` and `Environment`, for the command line and the environment variables of the executable. ([#35])
+- `reference_file`, to compare a table, or one of its columns, with a reference file. ([#36])
+- `-i/--input PATTERN` runs some of the inputs only, and `Enabled: false` skips an input. ([#37])
+- `Plugins`, Python files that register new match types. ([#38])
+- Numbers with a three-digit exponent written by Fortran without a letter, e.g. `0.15-100`, and the parts of complex
+  numbers in parentheses. ([#39])
+- `Timeout`, for an input, and an exit code as the value of `ExpectedFailure`. ([#40])
+- `ExtraFiles` accepts directories and patterns. ([#41])
+- `pseudotest-compare --streams` compares the standard output and error too. ([#42])
+- `RunSummary.inputs` has an `InputResult` for each input, and `MatchResult.groups` the groups of a match. ([#34])
+- The parameters of a match replace the inherited ones that do the same thing, e.g. `column` an inherited `field`, which
+  was an error. ([#33])
 - `UsageError` can be imported from `pseudotest`. ([#30])
 - The package has type annotations that type checkers can use. ([#31])
 
@@ -72,8 +93,7 @@ Other changes:
 
 ### Documentation
 
-- The guides describe the exit code of `pseudotest-update`, booleans in YAML 1.2, and how to use a new match type from
-  the command line. ([#30])
+- The guides describe the exit code of `pseudotest-update`, and booleans in YAML 1.2. ([#30])
 
 ## [1.1.0] - 2026-12-27
 
@@ -245,6 +265,17 @@ First release:
 [#29]: https://github.com/micaeljtoliveira/pseudotest/issues/29
 [#30]: https://github.com/micaeljtoliveira/pseudotest/issues/30
 [#31]: https://github.com/micaeljtoliveira/pseudotest/issues/31
+[#32]: https://github.com/micaeljtoliveira/pseudotest/issues/32
+[#33]: https://github.com/micaeljtoliveira/pseudotest/issues/33
+[#34]: https://github.com/micaeljtoliveira/pseudotest/issues/34
+[#35]: https://github.com/micaeljtoliveira/pseudotest/issues/35
+[#36]: https://github.com/micaeljtoliveira/pseudotest/issues/36
+[#37]: https://github.com/micaeljtoliveira/pseudotest/issues/37
+[#38]: https://github.com/micaeljtoliveira/pseudotest/issues/38
+[#39]: https://github.com/micaeljtoliveira/pseudotest/issues/39
+[#40]: https://github.com/micaeljtoliveira/pseudotest/issues/40
+[#41]: https://github.com/micaeljtoliveira/pseudotest/issues/41
+[#42]: https://github.com/micaeljtoliveira/pseudotest/issues/42
 
 [Unreleased]: https://github.com/micaeljtoliveira/pseudotest/compare/v1.1.0...HEAD
 [1.1.0]: https://github.com/micaeljtoliveira/pseudotest/compare/v1.0.0...v1.1.0

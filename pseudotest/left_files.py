@@ -1,4 +1,4 @@
-"""Files left in the working directory by the previous inputs of a test."""
+"""Files that an input finds in the working directory, and which are only its outputs if it changes them."""
 
 import time
 from pathlib import Path
@@ -17,12 +17,13 @@ class LeftFiles:
 
     Args:
         work_dir: Working directory
+        ignored: File to leave out
     """
 
-    def __init__(self, work_dir: Path):
+    def __init__(self, work_dir: Path, ignored: Path | None = None):
         self._files = {}
         for path in work_dir.rglob("*"):
-            if path.is_file():
+            if path != ignored and path.is_file():
                 status = path.stat()
                 self._files[status.st_dev, status.st_ino] = status.st_ctime_ns
         dates = self._files.values()

@@ -19,9 +19,12 @@ pseudotest/
   matchers.py           # Match dispatch and built-in match handlers
   value_extractors.py   # Pure text extraction helpers
   comparator.py         # Number parsing, numeric/string comparison and tolerance behavior
-  results.py            # MatchResult and RunSummary, the outcomes of a match and of a run
+  tables.py             # Comparison of a table of values with a reference file
+  plugins.py            # Python files of a test file registering match types
+  results.py            # MatchResult, InputResult and RunSummary, the outcomes of a match, an input and a run
   config_updater.py     # In-place YAML updates for tolerance/reference modes
   report.py             # Report entries and YAML serialization
+  junit.py              # JUnit XML report of several test files
   build_comparator.py   # Comparison of the files written by two builds (BuildComparator)
   masks.py              # Text ignored by the comparison of two builds
   config.py             # YAML loading, validation and writing, scope helpers, and broadcast expansion
@@ -34,12 +37,14 @@ tests/
   test_e2e_update.py       # End-to-end tests: pseudotest-update
   test_e2e_errors.py       # End-to-end tests: test-file errors, exit codes, installed scripts
   test_e2e_compare.py      # End-to-end tests: pseudotest-compare
+  test_e2e_suite.py        # End-to-end tests: selected inputs, several test files, plugins, JUnit report
   test_docs.py             # Checks of the YAML examples of the documentation
   test_runner.py           # Unit tests for the match tree and its evaluation
   test_left_files.py       # Unit tests for the files left by previous inputs
   test_matchers.py         # Unit tests for match handlers
   test_executor.py         # Unit tests for execution engine
   test_comparator.py       # Unit tests for comparison logic
+  test_tables.py           # Unit tests for the comparison of tables
   test_config_updater.py   # Unit tests for match updates
   test_value_extractors.py # Unit tests for value extractors
   test_config.py           # Unit tests for configuration loading and parameter broadcasting
@@ -54,7 +59,7 @@ tests/
 
 `PseudoTestRunner.run()` coordinates the full workflow:
 
-1. Load the test file (`TestConfig.load`) and, unless the test is disabled, validate its inputs
+1. Load the test file (`TestConfig.load`) and, unless the test is disabled, load its plugins and validate its inputs
    (`TestConfig.validate`) and their matches (`match_tree.parse_matches`).
 2. Create a temporary working directory, shared by all the inputs.
 3. For each input listed under `Inputs`, in `_run_input`:
@@ -67,6 +72,9 @@ tests/
 5. Print the summary statistics, optionally write the updated test file and the YAML report, and return the
    `RunSummary` of the run, which counts the failed executions and holds the `MatchResult` of every match. The
    entry points exit with its `exit_code`.
+
+`cli_run.run_tests()` calls it once per test file, each with its own `PseudoTestRunner`, and collects a `TestFileResult`
+for each, from which the list of the test files and the JUnit report are written.
 
 Key design choices:
 
@@ -124,16 +132,21 @@ User errors raise `UsageError` (a `CliError` with exit code 2):
   match named after a parameter, or two matches with the same name.
 - `matchers.check_parameters`: no `file` or `directory`, and, for the built-in match types, missing, conflicting or
   invalid parameters.
-- `TestExecutor`: no `Executable`, executable missing or not executable, missing input or extra file. `check_files`
-  finds them before the first input runs.
+- `plugins.load_plugins`: missing plugin, or one that raises an exception or exits.
+- `TestConfig.select_inputs`: no input matches the patterns. This `NoInputError` is not an error for `cli_run.run_tests`
+  if another test file has such an input.
+- `TestExecutor`: no `Executable`, executable missing or not executable, missing input or extra file, two files with the
+  same name in the working directory. `check_files` finds them before the first input runs.
+- `match_tree.check_reference_files`: reference file missing or without values, for the inputs to run.
 
 The keys, the parameters and the types of their values are in the tables of `schema.py`, which is the only place to
 change to add one, besides the reference. Handlers can rely on these checks.
 
 The entry points add their shared arguments with `cli_run.add_common_arguments`, and run the test with
 `cli_run.run_tests`, which passes the run to `cli_run.handle_errors`. It turns a `CliError` into its exit code with a
-one-line `ERROR:` message, and any other exception into `ExitCode.INTERNAL` (99). With `-vv`, the traceback is printed
-too. `config.write_file` raises a plain `CliError`, with the exit code `ExitCode.RUNTIME` (3).
+one-line `ERROR:` message, and any other exception, including a `SystemExit` that does not come from a signal, into
+`ExitCode.INTERNAL` (99). With `-vv`, the traceback is printed too. `config.write_file` raises a plain `CliError`, with
+the exit code `ExitCode.RUNTIME` (3).
 
 ## Configuration scoping
 
@@ -265,23 +278,18 @@ Matches:
     line_count: 42
 ```
 
-The `pseudotest` command does not load any other module, so the new match type needs a script that registers it and then
-runs the command, to be used in its place:
+A test file that lists the Python file in its `Plugins` can use the new match type. `plugins.load_plugins` runs these
+files, and forgets what they registered at the end of the run, so that they do not change the other test files. It also
+forgets the modules next to the plugins and the packages that registered match types, as Python would not run them again
+for the next test file. Any other module is kept, as many compiled ones cannot be imported twice.
 
-```python
-import sys
-
-import my_matches  # calls register_match_handler
-from pseudotest import main
-
-sys.exit(main())
-```
+With the Python API, call `register_match_handler` before `PseudoTestRunner.run`.
 
 To add a built-in match type instead, register it in `matchers.py`, describe its parameters in `schema.py`, and add
 unit tests in `tests/test_matchers.py` and an end-to-end test in `tests/test_e2e_run.py`.
 
-In version 0.3 and earlier, handlers had the signature `(target_path, params) -> (calculated_value, reference_value)`, with
-the target path taken from `file` or `directory`, and returned `(None, None)` when no value could be extracted.
+In version 0.3 and earlier, handlers had the signature `(target_path, params) -> (calculated_value, reference_value)`,
+with the target path taken from `file` or `directory`, and returned `(None, None)` when no value could be extracted.
 
 ### Match results
 
@@ -292,17 +300,18 @@ passes each result to:
 
 - `formatting.display_match_result`, which prints the status of the match and, when it failed, the details;
 - `ReportWriter.build_match_entry`, which builds its report entry;
-- `config_updater.apply_match_updates`, which updates the test file, using the reference key of the result.
+- `MatchUpdater.apply`, which updates the test file, using the reference key of the result.
 
 ## Value extractors
 
-`pseudotest.value_extractors` contains five pure functions with no I/O or side effects. Their docstrings have
+`pseudotest.value_extractors` contains six pure functions with no I/O or side effects. Their docstrings have
 examples, which are run as doctests.
 
 - `get_target_line(lines, line_num)`: returns `lines[line_num]`, with Python indexing (0-based, negative from the
   end), or `None` when out of range. `matchers` converts the 1-based `line` parameter to this index.
-- `find_pattern_line(lines, pattern, offset=0)`: returns the line at `offset` from the first line containing
-  `pattern` as a substring (case-sensitive), or `None` if the pattern is not found or the offset is out of range.
+- `find_occurrence(lines, contains, occurrence=1)`: returns the index of the line that is the given occurrence of those
+  accepted by the function `contains`, counted from the end when negative, or `None` if there is no such line.
+- `split_fields(line)`: returns the fields of a line, separated by whitespace or commas.
 - `extract_field_from_line(line, field_num)`: splits `line` on whitespace sequences or commas (with optional
   surrounding whitespace) and returns the 1-based field, like `awk '{print $N}'`. Two consecutive commas give an
   empty string. Returns `None` for an out-of-range field.
@@ -317,16 +326,18 @@ examples, which are run as doctests.
 
 1. **Resolve executable**: verifies the file exists at `exec_path/Executable` and has the execute bit.
 2. **Prepare files**: copies the input file and each `ExtraFiles` entry from the test directory into `temp_dir`, flat,
-   replacing the copies of the previous input. The input keeps its file name, or is copied as `RenameTo` in `rename`
-   mode. The originals are recorded in `files.sources`, for `pseudotest-compare`.
-3. **Build command**: assembles the subprocess argument list. When `MPIEXEC` is set, splits it like a shell command
-   (so that it can include options of the launcher) and prepends `[*launcher, <flag>, <Processors>]`, using the flag
-   from `_MPI_NP_FLAG` (keyed by the basename of the launcher).
+   replacing the copies of the previous input. Directories are copied with their contents. The `LeftFiles` of the
+   result are taken after that, so that a copy is only an output if the program changes it. The input keeps its file
+   name, or is copied as `RenameTo` in `rename` mode. The originals are recorded in `files.sources`, for
+   `pseudotest-compare`.
+3. **Build command**: assembles the subprocess argument list, with the `Arguments` before the input. When `MPIEXEC` is
+   set, splits it like a shell command (so that it can include options of the launcher) and prepends `[*launcher,
+   <flag>, <Processors>]`, using the flag from `_MPI_NP_FLAG` (keyed by the basename of the launcher).
 4. **Run subprocess**: runs inside `temp_dir`, capturing stdout and stderr to files named `stdout` and `stderr` in the
    working directory. The `exit_code` of the result is `None` for timeouts and launch failures, whose reason is in
    `error`. The process leads a new session, so that `_stop_group` can stop all the processes it started after a timeout
-   or an interruption, including the signals that `cli_run` turns into a `SystemExit`: they get `SIGTERM`, which MPI
-   launchers use to stop their own processes, then `SIGKILL`.
+   or an interruption, including the signals that `cli_run` turns into `Interrupted`, a `SystemExit`: they get
+   `SIGTERM`, which MPI launchers use to stop their own processes, then `SIGKILL`.
 
 For `stdin` mode, the input file is passed as `stdin`, which is `/dev/null` in the other modes. In every mode, the
 copied input file is then deleted from the working directory, so that it is not mistaken for an output by the matches
@@ -334,10 +345,9 @@ and the next inputs.
 
 ## Comparison and tolerance behavior
 
-`comparator.parse_number` parses numbers, accepting Fortran `D` exponents. It is stricter than `float()`, which accepts
-`1_000`.
-`compare(calculated, reference, tolerance)` returns a `Comparison` (passed, difference, precision, reason), and
-dispatches on the type of the reference and on whether both values are numbers:
+`comparator.parse_number` parses numbers, accepting Fortran exponents, with a `D` or without a letter. It is stricter
+than `float()`, which accepts `1_000`. `compare(calculated, reference, tolerance)` returns a `Comparison` (passed,
+difference, precision, reason), and dispatches on the type of the reference and on whether both values are numbers:
 
 - **Boolean** reference: the calculated value is one of the spellings in `BOOL_STRINGS`.
 - **Numeric**: `abs(calculated - reference) <= tol`, or `== 0.0` without `tol`, computed with `decimal`, as the

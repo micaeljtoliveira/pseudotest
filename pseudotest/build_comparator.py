@@ -7,6 +7,7 @@ are not evaluated.
 
 import hashlib
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from itertools import islice, zip_longest
 from pathlib import Path
@@ -14,14 +15,14 @@ from typing import Any
 
 from pseudotest.config import TestConfig
 from pseudotest.exceptions import ExitCode, UsageError
-from pseudotest.executor import TestExecutor, working_directory
+from pseudotest.executor import TestExecutor, is_expected_exit, working_directory
 from pseudotest.formatting import Colors, display_failure_details, display_match_status, indent
 from pseudotest.masks import Mask, load_masks, mask_text
 from pseudotest.report import append_report
 
 SIDES = ("baseline", "candidate")
 
-# Written by TestExecutor in the working directory. They are not output files, and often hold times.
+# Written by TestExecutor in the working directory. They often hold times, so they are only compared when asked.
 _STREAMS = {"stdout", "stderr"}
 
 # Longest line displayed; the report has the whole line
@@ -89,14 +90,14 @@ class InputComparison:
 
     Attributes:
         name: Name of the input
-        expected_failure: Whether the executable is expected to fail
+        expected_failure: Whether the executable is expected to fail, or its expected exit code
         exit_codes: Exit code with each build, ``None`` when it timed out or could not run
         differences: Differences between the output files
         outputs: SHA-256 of each file written with the baseline by this input, computed after masking
     """
 
     name: str
-    expected_failure: bool
+    expected_failure: bool | int
     exit_codes: dict[str, int | None]
     differences: list[FileDifference] = field(default_factory=list)
     outputs: dict[str, str] = field(default_factory=dict)
@@ -115,7 +116,8 @@ class InputComparison:
     @property
     def unexpected(self) -> bool:
         """Whether both builds ended in the same way, but not as the test expects."""
-        return self.same_execution and (self.exit_codes["baseline"] != 0) != self.expected_failure
+        exit_code = self.exit_codes["baseline"]
+        return self.same_execution and exit_code is not None and not is_expected_exit(exit_code, self.expected_failure)
 
 
 @dataclass
@@ -206,7 +208,7 @@ def _masked_digest(path: str, content: bytes, masks: list[Mask]) -> str:
 def _output_files(work_dir: Path) -> set[str]:
     """Return the relative paths of the output files of *work_dir*, including symbolic links."""
     files = (file for file in work_dir.rglob("*") if file.is_symlink() or file.is_file())
-    return {file.relative_to(work_dir).as_posix() for file in files} - _STREAMS
+    return {file.relative_to(work_dir).as_posix() for file in files}
 
 
 def _read_output(file: Path) -> bytes | None:
@@ -231,6 +233,7 @@ class BuildComparator:
         self.colors = colors or Colors()
         self.executor = TestExecutor(keep_input=True)
         self.masks: list[Mask] = []
+        self.streams = False
         # Digests of the files left by the previous input with each build, by path
         self._previous: dict[str, tuple[str | None, ...]] = {}
 
@@ -243,6 +246,8 @@ class BuildComparator:
         preserve_workdir: bool = False,
         timeout: int = 600,
         report_file: str | None = None,
+        inputs: Sequence[str] = (),
+        streams: bool = False,
     ) -> ComparisonSummary:
         """Compare the two builds on every input of a test.
 
@@ -254,6 +259,8 @@ class BuildComparator:
             preserve_workdir: Whether to preserve the temporary working directories
             timeout: Timeout of each execution in seconds
             report_file: Optional path to write a YAML report
+            inputs: Names of the inputs to run, or patterns such as ``"water_*"`` (default: all of them)
+            streams: Whether to compare the standard output and error too
 
         Returns:
             The summary of the comparison, whose ``exit_code`` is the exit code of the command
@@ -261,6 +268,7 @@ class BuildComparator:
         test_config = TestConfig()
         test_config.load(Path(test_file_path))
         self.masks = load_masks(Path(masks_file)) if masks_file else []
+        self.streams = streams
         self._previous = {}
         summary = ComparisonSummary(test_config.data["Name"], enabled=test_config.data.get("Enabled", True))
         print(f"{self.colors.BLUE}***** {summary.name} *****{self.colors.RESET}")
@@ -271,12 +279,13 @@ class BuildComparator:
             builds = {"baseline": Path(baseline_directory), "candidate": Path(candidate_directory)}
             if builds["baseline"].resolve() == builds["candidate"].resolve():
                 raise UsageError(f"The baseline and the candidate are the same directory: {baseline_directory}")
+            names = test_config.select_inputs(inputs)
             test_directory = Path(test_file_path).resolve().parent
-            for name in test_config.data["Inputs"]:
+            for name in names:
                 for build in builds.values():
                     self.executor.check_files(test_config.input_scope(name), Path(name), test_directory, build)
             with working_directory(preserve_workdir) as root:
-                self._run_inputs(test_config, test_directory, builds, root, timeout, summary)
+                self._run_inputs(test_config, names, test_directory, builds, root, timeout, summary)
             self._print_summary(summary)
         else:
             print("Test disabled: skipping test")
@@ -288,18 +297,22 @@ class BuildComparator:
     def _run_inputs(
         self,
         test_config: TestConfig,
+        names: list[str],
         test_directory: Path,
         builds: dict[str, Path],
         root: Path,
         timeout: int,
         summary: ComparisonSummary,
     ) -> None:
-        """Run and compare every input in the directory *root*, adding the outcomes to *summary*."""
+        """Run and compare the inputs called *names* in the directory *root*, adding the outcomes to *summary*."""
         print("Inputs:")
         for side in SIDES:
             (root / side).mkdir()
-        for input_name in test_config.data["Inputs"]:
+        for input_name in names:
             scope = test_config.input_scope(input_name)
+            if not scope.get("Enabled", True):
+                print(f"{indent(1)}{input_name}: input disabled, skipping input")
+                continue
             result = InputComparison(input_name, scope.get("ExpectedFailure", False), {})
             for side in SIDES:
                 # Both builds run in the same place, as some programs write the path of their working directory
@@ -326,10 +339,15 @@ class BuildComparator:
         current: dict[str, tuple[str | None, ...]] = {}
         for path in sorted(_output_files(root / "baseline") | _output_files(root / "candidate")):
             contents = [_read_output(root / side / path) for side in SIDES]
+            # The streams always exist, even if the program does not write there
+            if path in _STREAMS and (not self.streams or contents == [b"", b""]):
+                continue
             current[path] = tuple(None if c is None else hashlib.sha256(c).hexdigest() for c in contents)
             source = files.sources.get(path)
             is_copy = source is not None and contents == [source.read_bytes()] * len(SIDES)
-            if is_copy or current[path] == self._previous.get(path):
+            # Every input writes its own streams, even if they are the same as those of the previous one
+            is_left = path not in _STREAMS and current[path] == self._previous.get(path)
+            if is_copy or is_left:
                 continue
             baseline, candidate = contents
             if baseline is not None:
@@ -357,7 +375,9 @@ class BuildComparator:
         if details:
             display_failure_details(details, indent_level=1)
         if result.unexpected:
-            outcome = "succeeded" if result.expected_failure else f"failed (exit code {result.exit_codes['baseline']})"
+            outcome = (
+                f"failed (exit code {result.exit_codes['baseline']})" if result.exit_codes["baseline"] else "succeeded"
+            )
             print(f"{indent(2)}Warning: unexpectedly {outcome} with both builds")
 
     @staticmethod
@@ -370,7 +390,7 @@ class BuildComparator:
         if summary.nothing_ran:
             print("No input ran successfully with the baseline: the comparison fails, as it shows nothing")
         elif summary.nothing_compared:
-            print("No input wrote a file, apart from stdout and stderr: the comparison fails, as it shows nothing")
+            print("No input wrote anything that is compared: the comparison fails, as it shows nothing")
 
 
 def _check_executables(test_config: TestConfig) -> None:
