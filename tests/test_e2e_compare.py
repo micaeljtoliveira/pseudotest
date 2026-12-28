@@ -215,6 +215,14 @@ class TestExecutions:
         assert ("stdout:1: first of 1 different lines" in result.out) == (rc == FAIL)
         assert list(ws.load_report()["Inputs"]["input.txt"]["Outputs"]) == ["stdout"]
 
+    def test_streams_of_each_input(self, ws, builds):
+        """The streams of an input are its own, even if they are the same as those of the previous input."""
+        ws.input("b.txt")
+        ws.config("Name: Test\nExecutable: mock.py\nInputs:\n  input.txt:\n  b.txt:\n")
+        builds({"files": {}, "stdout": "a"}, {"files": {}, "stdout": "b"})
+        result = ws.compare("-s")
+        assert "Different inputs   :     2" in result.out
+
     def test_empty_streams(self, ws, builds):
         ws.matches("")
         builds({"files": {}}, {"files": {}})

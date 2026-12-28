@@ -347,7 +347,9 @@ class BuildComparator:
             current[path] = tuple(None if c is None else hashlib.sha256(c).hexdigest() for c in contents)
             source = files.sources.get(path)
             is_copy = source is not None and contents == [source.read_bytes()] * len(SIDES)
-            if is_copy or current[path] == self._previous.get(path):
+            # Every input writes its own streams, even if they are the same as those of the previous one
+            is_left = path not in _STREAMS and current[path] == self._previous.get(path)
+            if is_copy or is_left:
                 continue
             baseline, candidate = contents
             if baseline is not None:
