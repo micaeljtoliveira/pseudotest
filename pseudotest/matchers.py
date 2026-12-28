@@ -8,19 +8,23 @@ New match types can be added by registering a handler function via ``register_ma
 
 import math
 from collections import ChainMap
-from collections.abc import Callable
+from collections.abc import Callable, Collection
+from functools import lru_cache
 from itertools import chain
 from pathlib import Path
 from typing import Any
 
-from pseudotest.comparator import compare
+from pseudotest.comparator import compare, parse_number
 from pseudotest.exceptions import ExtractionError, UsageError
+from pseudotest.left_files import LeftFiles
 from pseudotest.results import MatchResult
+from pseudotest.schema import check_match_parameters
 from pseudotest.value_extractors import (
     extract_column_from_line,
     extract_field_from_line,
     find_pattern_line,
     get_target_line,
+    number_cut_by_column,
 )
 
 # =============================================================================
@@ -133,29 +137,22 @@ def handle_directory_matches(work_dir: Path, params: ChainMap[str, Any]) -> tupl
 
     Raises:
         ExtractionError: If the file or the directory does not exist
-        UsageError: If neither 'file_is_present' nor 'count_files' is provided,
-                   or if 'file_is_present' parameter is not a string
     """
     directory = params["directory"]
     dirpath = work_dir / directory
 
     if "file_is_present" in params:
         filename = params["file_is_present"]
-        if not isinstance(filename, str):
-            raise UsageError("file_is_present parameter must be a string")
         # A file inside a missing directory is not present either
         if not (dirpath / filename).is_file():
             raise ExtractionError(f"'{filename}' not found in '{directory}'", "file_is_present")
         return filename, "file_is_present"
 
-    if "count_files" in params:
-        try:
-            file_count = sum(1 for item in dirpath.iterdir() if item.is_file())
-        except OSError as e:
-            raise _cannot_read(directory, e, "count_files") from e
-        return str(file_count), "count_files"
-
-    raise UsageError("Directory parameter requires either 'file_is_present' or 'count_files'")
+    try:
+        file_count = sum(1 for item in dirpath.iterdir() if item.is_file())
+    except OSError as e:
+        raise _cannot_read(directory, e, "count_files") from e
+    return str(file_count), "count_files"
 
 
 def handle_file_matches(work_dir: Path, params: ChainMap[str, Any]) -> tuple[str, str]:
@@ -182,7 +179,6 @@ def _select_line(lines: list[str], params: ChainMap[str, Any], reference_key: st
 
     Raises:
         ExtractionError: If the line does not exist
-        UsageError: If neither 'grep' nor 'line' is given, or if 'line' is 0
     """
     file = params.get("file")
     if "grep" in params:
@@ -198,17 +194,12 @@ def _select_line(lines: list[str], params: ChainMap[str, Any], reference_key: st
             )
         raise ExtractionError(f"'{pattern}' not found in '{file}'", reference_key)
 
-    if "line" in params:
-        # 1-based from the start, or counted from the end when negative (-1 = last line)
-        line_num = params["line"]
-        if line_num == 0:
-            raise UsageError("'line' is 1-based: use a positive number, or a negative one to count from the end")
-        line = get_target_line(lines, line_num - 1 if line_num > 0 else line_num)
-        if line is None:
-            raise ExtractionError(f"No line {line_num} in '{file}', which has {len(lines)} lines", reference_key)
-        return line
-
-    raise UsageError("Content-based match requires either 'grep' or 'line' parameter")
+    # 1-based from the start, or counted from the end when negative (-1 = last line)
+    line_num = params["line"]
+    line = get_target_line(lines, line_num - 1 if line_num > 0 else line_num)
+    if line is None:
+        raise ExtractionError(f"No line {line_num} in '{file}', which has {len(lines)} lines", reference_key)
+    return line
 
 
 def _extract_field(line: str, field: int, reference_key: str) -> str:
@@ -234,14 +225,10 @@ def handle_content_matches(lines: list[str], params: ChainMap[str, Any]) -> tupl
 
     Raises:
         ExtractionError: If the line, field or column does not exist
-        UsageError: If required parameters are missing or invalid
     """
     # Grep count takes precedence over all other content-based matches
     if "grep" in params and "count" in params:
         return str(sum(1 for line in lines if params["grep"] in line)), "count"
-
-    if "value" not in params:
-        raise UsageError("Content-based match requires 'value' parameter for reference value")
 
     line = _select_line(lines, params, "value")
 
@@ -253,27 +240,40 @@ def handle_content_matches(lines: list[str], params: ChainMap[str, Any]) -> tupl
         value = extract_column_from_line(line, params["column"])
         if value is None:
             raise ExtractionError(f"No column {params['column']} in line '{line.rstrip()}'", "value")
+        if number := number_cut_by_column(line, params["column"]):
+            raise ExtractionError(f"Column {params['column']} is inside the number '{number}'", "value")
         return value, "value"
 
-    if "field_re" in params and "field_im" in params:
-        real_field = _extract_field(line, params["field_re"], "value")
-        imag_field = _extract_field(line, params["field_im"], "value")
-        try:
-            real_part = float(real_field)
-            imag_part = float(imag_field)
-        except ValueError as e:
-            raise ExtractionError(f"'{real_field}' and '{imag_field}' are not both numbers", "value") from e
-        return str(math.sqrt(real_part**2 + imag_part**2)), "value"
+    real_field = _extract_field(line, params["field_re"], "value")
+    imag_field = _extract_field(line, params["field_im"], "value")
+    real_part, imag_part = parse_number(real_field), parse_number(imag_field)
+    if real_part is None or imag_part is None:
+        raise ExtractionError(f"'{real_field}' and '{imag_field}' are not both numbers", "value")
+    # Unlike the square root of the sum of the squares, hypot does not overflow
+    return str(math.hypot(real_part, imag_part)), "value"
 
-    raise UsageError("Content-based match requires 'field', 'column', or both 'field_re' and 'field_im' parameters")
+
+def _read_lines(path: Path) -> list[str]:
+    """Return the lines of a file, which are read again only if it changed, as many matches can read the same file."""
+    status = path.stat()
+    return _read_version(path, status.st_ino, status.st_ctime_ns, status.st_size)
+
+
+@lru_cache(maxsize=4)
+def _read_version(path: Path, *_version: int) -> list[str]:
+    """Return the lines of a version of a file, identified by its inode, the date of its last change and its size.
+
+    A program can set the date of the content, but not that of the change of the inode.
+    """
+    with path.open("r", errors="replace") as f:
+        return f.readlines()
 
 
 def _handle_content_from_file(work_dir: Path, params: ChainMap[str, Any]) -> tuple[str, str]:
     """Read the file of the match and delegate to :func:`handle_content_matches`."""
     reference_key = "count" if "grep" in params and "count" in params else "value"
     try:
-        with (work_dir / params["file"]).open("r", errors="replace") as f:
-            lines = f.readlines()
+        lines = _read_lines(work_dir / params["file"])
     except OSError as e:
         raise _cannot_read(params["file"], e, reference_key) from e
 
@@ -285,7 +285,7 @@ def _handle_content_from_file(work_dir: Path, params: ChainMap[str, Any]) -> tup
 # ---------------------------------------------------------------------------
 
 # Shared keys used across all handlers
-_register_keys(keys={"tol", "protected"}, internal_keys={"match"})
+_register_keys(keys={"tol", "protected", "from_previous"}, internal_keys={"match"})
 
 _register_builtin_handler(
     predicate=lambda params: "directory" in params,
@@ -313,28 +313,70 @@ _register_builtin_handler(
 # =============================================================================
 
 
-def match(name: str, params: ChainMap[str, Any], work_dir: Path) -> MatchResult:
-    """Evaluate a match: extract its value and compare it against its reference.
+def find_handler(name: str, params: ChainMap[str, Any]) -> MatchHandler:
+    """Return the first registered handler whose predicate accepts the parameters.
 
-    Routes to the first registered handler whose predicate accepts the parameters.
+    Raises:
+        UsageError: If no handler accepts the parameters
+    """
+    for predicate, handler in chain(_MATCH_HANDLERS, _BUILTIN_MATCH_HANDLERS):
+        if predicate(params):
+            return handler
+    raise UsageError(f"Match '{name}' requires a 'file' or 'directory' parameter")
+
+
+def check_parameters(params: ChainMap[str, Any], path: str, own_keys: Collection[str] = ()) -> None:
+    """Check the parameters of a match, before anything is run.
+
+    Only the parameters of the built-in match types are known, so a registered handler checks its own.
+
+    Args:
+        params: Parameters of the match, including the inherited ones
+        path: Location of the match in the test file, for the error messages
+        own_keys: Parameters written in the match itself, which must have an effect
+
+    Raises:
+        UsageError: If no handler accepts the parameters, or they are invalid
+    """
+    handler = find_handler(path, params)
+    if any(handler is builtin for _, builtin in _BUILTIN_MATCH_HANDLERS):
+        check_match_parameters(params, path, own_keys)
+
+
+def _is_left_over(params: ChainMap[str, Any], work_dir: Path, left_files: LeftFiles) -> bool:
+    """Whether the match checks a file written by a previous input, without saying so with 'from_previous'."""
+    if params.get("from_previous"):
+        return False
+    if "directory" in params:
+        path = work_dir / params["directory"] / params.get("file_is_present", "")
+    else:
+        path = work_dir / params.get("file", "")
+    return path in left_files
+
+
+def match(name: str, params: ChainMap[str, Any], work_dir: Path, left_files: LeftFiles | None = None) -> MatchResult:
+    """Evaluate a match: extract its value and compare it against its reference.
 
     Args:
         name: Name of the match
         params: Configuration parameters (target, match type, expected value, …)
         work_dir: Working directory containing the target files
+        left_files: Files of the working directory left by the previous inputs
 
     Returns:
         The result of the match, which failed when no value could be extracted.
 
     Raises:
-        UsageError: If no handler accepts the parameters, or they are invalid
+        UsageError: If no handler accepts the parameters
     """
-    handlers = chain(_MATCH_HANDLERS, _BUILTIN_MATCH_HANDLERS)
-    handler = next((handler for predicate, handler in handlers if predicate(params)), None)
-    if handler is None:
-        raise UsageError(f"Match '{name}' requires a 'file' or 'directory' parameter")
-
+    handler = find_handler(name, params)
     try:
+        if left_files and _is_left_over(params, work_dir, left_files):
+            raise ExtractionError(
+                "The file was written by a previous input, and not by this one: "
+                "use 'from_previous: true' if this is intended",
+                next((key for key in params if key in REFERENCE_KEYS), None),
+            )
         calculated_value, reference_key = handler(work_dir, params)
     except ExtractionError as e:
         reference = params.get(e.reference_key) if e.reference_key else None

@@ -8,6 +8,7 @@ import pytest
 from pseudotest.exceptions import ExtractionError, UsageError
 from pseudotest.matchers import (
     _handle_content_from_file,
+    check_parameters,
     handle_content_matches,
     handle_directory_matches,
     handle_file_matches,
@@ -47,11 +48,18 @@ class TestHandleContentMatches:
             # With grep, line is an offset from the line found
             ({"grep": "Energy:", "line": 1, "field": 3}, "1.2345e-03"),
             # field_re and field_im give the magnitude sqrt(re² + im²)
-            ({"grep": "Energy:", "field_re": 4, "field_im": 5}, str(math.sqrt(0.3**2 + 0.4**2))),
+            ({"grep": "Energy:", "field_re": 4, "field_im": 5}, str(math.hypot(0.3, 0.4))),
         ],
     )
     def test_value_extracted(self, params, calculated):
         assert handle_content_matches(SAMPLE_LINES, ChainMap({**params, "value": 0})) == (calculated, "value")
+
+    @pytest.mark.parametrize(
+        ("line", "calculated"), [("z 3.0D+00 4.0D+00", "5.0"), ("z 3e200 0.0", "3e+200")], ids=["fortran", "large"]
+    )
+    def test_complex_magnitude(self, line, calculated):
+        params = ChainMap({"line": 1, "field_re": 2, "field_im": 3, "value": 5.0})
+        assert handle_content_matches([line], params) == (calculated, "value")
 
     def test_grep_count(self):
         assert handle_content_matches(SAMPLE_LINES, ChainMap({"grep": "WARNING", "count": 2})) == ("2", "count")
@@ -68,6 +76,7 @@ class TestHandleContentMatches:
             ({"grep": "Energy:", "field": 99}, "No field 99 in line 'Energy: -42.5000 Ry  0.3  0.4'"),
             ({"line": 4, "column": 99}, "No column 99 in line 'Iterations 10'"),
             ({"grep": "Energy:", "field_re": 99, "field_im": 5}, "No field 99 in line 'Energy: -42.5000 Ry  0.3  0.4'"),
+            ({"line": 1, "column": 10}, "Column 10 is inside the number '-42.5000'"),
             ({"grep": "Status", "field_re": 1, "field_im": 2}, "'Status' and 'converged' are not both numbers"),
         ],
     )
@@ -76,19 +85,6 @@ class TestHandleContentMatches:
             handle_content_matches(SAMPLE_LINES, ChainMap({**params, "file": "results.txt", "value": 1.0}))
         assert str(error.value) == reason
         assert error.value.reference_key == "value"
-
-    @pytest.mark.parametrize(
-        ("params", "message"),
-        [
-            ({"grep": "Energy:", "field": 2}, "'value' parameter"),
-            ({"field": 1, "value": "x"}, "grep.*or.*line"),
-            ({"line": 0, "field": 1, "value": "x"}, "1-based"),
-            ({"grep": "Energy:", "value": "x"}, "field.*column.*field_re"),
-        ],
-    )
-    def test_usage_error(self, params, message):
-        with pytest.raises(UsageError, match=message):
-            handle_content_matches(SAMPLE_LINES, ChainMap(params))
 
 
 # ---------------------------------------------------------------------------
@@ -127,14 +123,6 @@ class TestHandleDirectoryMatches:
         with pytest.raises(ExtractionError, match="'missing_dir' not found") as error:
             handle_directory_matches(work_dir, params)
         assert error.value.reference_key == "count_files"
-
-    @pytest.mark.parametrize(
-        ("params", "message"),
-        [({}, "file_is_present.*count_files"), ({"file_is_present": 42}, "file_is_present.*must be a string")],
-    )
-    def test_usage_error(self, work_dir, params, message):
-        with pytest.raises(UsageError, match=message):
-            handle_directory_matches(work_dir, ChainMap({"directory": "output", **params}))
 
 
 class TestHandleFileMatches:
@@ -192,6 +180,69 @@ class TestMatch:
         params = ChainMap({"grep": "Energy:", "field": 2, "value": 1})
         with pytest.raises(UsageError, match="'file' or 'directory'"):
             match("no_target", params, work_dir)
+
+
+# ---------------------------------------------------------------------------
+# Checks of the parameters
+# ---------------------------------------------------------------------------
+
+VALUE = {"file": "f", "grep": "E", "field": 1, "value": 1}
+
+
+class TestCheckParameters:
+    @pytest.mark.parametrize(
+        "params",
+        [
+            VALUE,
+            {**VALUE, "line": 0, "tol": 1e-4},
+            {**VALUE, "tol": None},
+            {"file": "f", "line": -1, "column": 3, "value": "text"},
+            {"file": "f", "line": 1, "field_re": 1, "field_im": 2, "value": 1.5},
+            {"file": "f", "grep": "E", "count": 0},
+            {"file": "f", "size": 10},
+            {"directory": "d", "count_files": 1, "file": "f"},
+            {"directory": "d", "file_is_present": "f", "from_previous": True},
+        ],
+    )
+    def test_valid(self, params):
+        check_parameters(ChainMap(params), "energy")
+
+    @pytest.mark.parametrize(
+        ("params", "message"),
+        [
+            ({"value": 1}, "requires a 'file' or 'directory' parameter"),
+            ({"file": "f", "grep": "E", "field": 1}, "a reference is missing"),
+            ({"file": "f", "field": 1, "value": 1}, "requires either 'grep' or 'line'"),
+            ({"file": "f", "line": 0, "field": 1, "value": 1}, "'line' is 1-based"),
+            ({"file": "f", "line": 1, "value": 1}, "requires exactly one of 'field', 'column'"),
+            ({**VALUE, "column": 3}, "requires exactly one of 'field', 'column'"),
+            ({"file": "f", "line": 1, "field_re": 1, "value": 1}, "must be given together"),
+            ({**VALUE, "count": 2}, "'value' and 'count' cannot be checked by the same match"),
+            ({"directory": "d", "file_is_present": "f", "count_files": 2}, "cannot be checked by the same match"),
+            ({"directory": "d"}, "requires either 'file_is_present' or 'count_files'"),
+            ({"file": "f", "line": 1, "count": 2}, "'count' requires 'grep'"),
+            # Values of the wrong type
+            ({"directory": "d", "file_is_present": 42}, "'file_is_present' must be a string"),
+            ({**VALUE, "grep": 10}, "'grep' must be a string"),
+            ({**VALUE, "field": "2"}, "'field' must be a positive integer"),
+            ({**VALUE, "field": 0}, "'field' must be a positive integer"),
+            ({"file": "f", "line": 1, "column": -2, "value": 1}, "'column' must be a positive integer"),
+            ({**VALUE, "line": "1"}, "'line' must be an integer"),
+            ({**VALUE, "value": None}, "'value' must be a number or a string"),
+            ({**VALUE, "tol": "1d-4"}, "'tol' must be a number"),
+            ({**VALUE, "tol": True}, "'tol' must be a number"),
+            ({**VALUE, "tol": -1.0}, "'tol' must be a number, 0 or larger"),
+            ({**VALUE, "protected": "no"}, "'protected' must be true or false"),
+        ],
+    )
+    def test_invalid(self, params, message):
+        with pytest.raises(UsageError, match=f"Match 'energy'.*{message}"):
+            check_parameters(ChainMap(params), "energy")
+
+    def test_registered_match_type(self, restore_match_registry):
+        """A registered match type can give another meaning to a parameter."""
+        register_match_handler(predicate=lambda params: "line_count" in params, handler=_handle_line_count)
+        check_parameters(ChainMap({"file": "f", "line_count": 1, "line": "any"}), "lines")
 
 
 # ---------------------------------------------------------------------------

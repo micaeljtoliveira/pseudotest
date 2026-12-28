@@ -74,7 +74,8 @@ class TestFiles:
         assert "sub/new: only in candidate" in result.out
 
     def test_streams_are_ignored_at_the_top_only(self, ws, builds):
-        builds({"files": {}, "stdout": "a", "stderr": "a"}, {"files": {}, "stdout": "b", "stderr": "b"})
+        files = {"f": ""}
+        builds({"files": files, "stdout": "a", "stderr": "a"}, {"files": files, "stdout": "b", "stderr": "b"})
         assert ws.compare().rc == OK
         assert compare_files(ws, builds, {"sub/stdout": "a"}, {"sub/stdout": "b"}).rc == FAIL
 
@@ -187,10 +188,37 @@ class TestExecutions:
         assert "Warning: unexpectedly failed (exit code 1) with both builds" in result.out
         assert "No input ran successfully with the baseline" in result.out
 
+    def test_nothing_compared(self, ws, builds):
+        """The outputs of a program that only writes to stdout are not compared, so they can be different."""
+        ws.config("Name: Test\nExecutable: mock.py\nExtraFiles: [test.yaml]\nInputs:\n  input.txt:\n")
+        builds({"files": {}, "stdout": "a"}, {"files": {}, "stdout": "b"})
+        result = ws.compare("-r", str(ws.report))
+        assert result.rc == FAIL
+        assert "No input wrote a file, apart from stdout and stderr" in result.out
+        # Extra files are only outputs if the program changes them
+        assert ws.load_report()["Inputs"]["input.txt"]["Outputs"] == {}
+
+    def test_extra_file_of_a_previous_input_is_not_an_output(self, ws, builds):
+        ws.input("b.txt")
+        ws.config("Name: Test\nExecutable: mock.py\nInputs:\n  input.txt: {ExtraFiles: [test.yaml]}\n  b.txt:\n")
+        builds({"files": {}, "stdout": "a"}, {"files": {}, "stdout": "b"})
+        result = ws.compare("-r", str(ws.report))
+        assert result.rc == FAIL
+        assert ws.load_report()["Inputs"]["b.txt"]["Outputs"] == {}
+
+    def test_same_directory(self, ws, builds):
+        ws.mock()
+        (ws.root / "new").rmdir()
+        (ws.root / "new").symlink_to(ws.bin)
+        result = ws.compare()
+        assert result.rc == USAGE
+        assert "are the same directory" in result.log
+
     def test_timeout_of_both_builds(self, ws, builds):
         builds({"sleep": 30}, {"sleep": 30})
         result = ws.compare("-t", "1")
         assert result.rc == FAIL
+        assert "input.txt: candidate timed out after 1 s" in result.out
         assert "Execution: baseline did not complete, candidate did not complete" in result.out
 
     def test_disabled(self, ws, builds):

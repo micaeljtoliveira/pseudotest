@@ -34,6 +34,23 @@ class TestTestFileErrors:
             ),
             ("energy: {grep: 'Energy:', field: 2, value: -42.5}", "requires a 'file' or 'directory' parameter"),
             ("energy: {file: results.txt, line: 0, field: 2, value: -42.5}", "'line' is 1-based"),
+            (
+                "file: results.txt\ngrep: 'Energy:'\nfield: 2\nvalue: 99",
+                "'Inputs > input.txt > Matches' has match parameters, e.g. 'file', but no named match",
+            ),
+            (
+                "1: {file: results.txt, grep: 'Energy:', count: 1}\n'1': {file: results.txt, grep: force, count: 1}",
+                "Several matches of 'Inputs > input.txt > Matches' are named '1'",
+            ),
+            (
+                "all: {match: [energy, energy], file: results.txt, grep: ['Energy:', force], count: 1}",
+                "Several elements of the match 'Inputs > input.txt > Matches > all' are named 'energy'",
+            ),
+            (
+                "energy: {file: results.txt, grep: 'Energy:', count: 1, field: 2}",
+                "Match 'Inputs > input.txt > Matches > energy': 'field' has no effect with 'count'",
+            ),
+            ("all: {match: energy, file: results.txt, line: 1, field: 2, value: 1}", "'match' must be the list"),
             ("energy:", "Match 'Inputs > input.txt > Matches > energy' has no parameters"),
             # A match named after a parameter used to be passed down as a parameter
             (
@@ -53,11 +70,14 @@ class TestTestFileErrors:
     @pytest.mark.parametrize(
         ("inputs", "message"),
         [
+            # The files of all the inputs are checked before the first one runs
+            ("input.txt:\n  missing.txt: {}", "Input file not found"),
             ("input.txt:\n    ExtraFiles: [missing.dat]", "Extra file not found"),
             ("missing.txt: {}", "Input file not found"),
             ("input.txt:\n    Executable: missing.py", "Executable 'missing.py' not available"),
             ("input.txt:\n    InputMethod: rename", "uses InputMethod 'rename' but has no 'RenameTo'"),
             ("input.txt:\n    Matches: [energy]", "'Matches' of input 'input.txt' must be a mapping of matches"),
+            ("input.txt:\n    Matchs: {}", "Unknown key 'Matchs' in input 'input.txt'"),
             # A default placed under Inputs would be run as an input
             ("ExpectedFailure: true\n  input.txt: {}", "Parameters of input 'ExpectedFailure' must be a mapping"),
         ],
@@ -76,7 +96,7 @@ class TestTestFileErrors:
             (None, "Test file not found"),
             ("Name: [unbalanced", "Failed to load test file"),
             ("Executable: mock.py\nInputs: {}\n", "has no 'Name'"),
-            ("Name: No inputs\nExecutable: mock.py\n", "'Inputs' must be a mapping"),
+            ("Name: No inputs\nExecutable: mock.py\n", "has no 'Inputs'"),
         ],
         ids=["missing", "invalid-yaml", "no-name", "no-inputs"],
     )
@@ -86,6 +106,17 @@ class TestTestFileErrors:
         result = ws.run()
         assert result.rc == ExitCode.USAGE
         assert message in result.log
+
+    def test_errors_are_found_before_anything_runs(self, ws):
+        ws.mock()
+        ws.config(
+            f"Name: Late error\nExecutable: mock.py\nInputs:\n  input.txt:\n    Matches:\n      {ENERGY}\n"
+            "  other.txt:\n    Matches:\n      energy: {fiel: results.txt}\n"
+        )
+        result = ws.run()
+        assert result.rc == ExitCode.USAGE
+        assert "Unknown match parameter 'fiel' in 'Inputs > other.txt > Matches > energy'" in result.log
+        assert "Execution" not in result.out
 
 
 class TestCommandLineErrors:
@@ -141,8 +172,11 @@ class TestInstalledScripts:
 
     def test_compare(self, ws):
         ws.mock()
+        (ws.bin / "new").mkdir()
         ws.matches("{}")
-        command = [*installed_command("pseudotest-compare"), str(ws.test_file), "-b", str(ws.bin), "-c", str(ws.bin)]
+        ws.mock(name="new/mock.py")
+        command = [*installed_command("pseudotest-compare"), str(ws.test_file), "-b", str(ws.bin)]
+        command += ["-c", str(ws.bin / "new")]
         result = subprocess.run(command, capture_output=True, text=True, check=False)
         assert (result.returncode, result.stderr) == (ExitCode.OK, "")
 

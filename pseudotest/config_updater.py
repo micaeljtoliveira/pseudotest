@@ -10,21 +10,31 @@ Provides three update modes:
   for *all* matches (passing and failing), leaving tolerances unchanged.
 
 Updates are applied directly to the in-memory YAML data structure
-(ruamel.yaml round-trip nodes) and then flushed back to the file,
-preserving comments and formatting.
+(ruamel.yaml round-trip nodes), which
+:meth:`pseudotest.config.TestConfig.save` writes back to the file.
 """
 
 import logging
 import math
+import re
 from collections.abc import MutableMapping
+from copy import deepcopy
+from decimal import Decimal
 from enum import StrEnum
-from pathlib import Path
 from typing import Any
 
-from ruamel.yaml.scalarbool import ScalarBoolean
-from ruamel.yaml.scalarfloat import ScalarFloat
+from ruamel.yaml.comments import CommentedSeq
 
-from pseudotest.comparator import get_precision_from_string_format, parse_number
+from pseudotest.comparator import (
+    BOOL_STRINGS,
+    QUOTED_NUMBER,
+    QUOTED_STRINGS,
+    compare,
+    get_precision,
+    is_boolean,
+    number_text,
+    parse_number,
+)
 from pseudotest.config import yaml
 from pseudotest.matchers import NON_UPDATABLE_KEYS
 from pseudotest.results import MatchResult
@@ -61,92 +71,68 @@ def compute_tolerance(difference: float) -> float:
 # Type casting
 # ---------------------------------------------------------------------------
 
-# Strings accepted for a boolean reference.  bool() cannot be used, as bool("false") is True.
-_BOOL_STRINGS: dict[str, bool] = {"true": True, "yes": True, "on": True, "false": False, "no": False, "off": False}
+# A number as written in a YAML file: sign, mantissa with its decimals, and exponent with its sign
+_NUMBER_FORMAT = re.compile(r"([+-]?)\d*(\.\d*)?(?:([eE])([+-]?)(\d+))?")
 
 
 def cast_like(value_str: str | None, reference: Any) -> Any:
-    """Cast *value_str* to the type of *reference*.
+    """Cast *value_str* to the type of *reference*, keeping all its digits.
 
-    When *reference* is a :class:`ScalarFloat`, a new ``ScalarFloat`` is
-    returned that preserves the original formatting (decimal precision,
-    sign convention) so that the YAML round-trip stays clean.  An integer
-    reference gets an integer only when the value is integral.
-
-    Falls back to returning *value_str* unchanged when the cast fails.
+    An integer reference gets an integer only when the value is integral. Falls back to returning *value_str* unchanged
+    when the cast fails.
     """
     if value_str is None:
         return None
+    if is_boolean(reference):
+        return BOOL_STRINGS.get(value_str.strip().lower(), value_str)
+    if isinstance(reference, QUOTED_STRINGS):
+        return type(reference)(value_str)
+    text = number_text(value_str)
+    if not isinstance(reference, int | float):
+        # YAML reads the numbers of Fortran, such as 1.5D+00, as text
+        return value_str if text is None or number_text(reference) is None else yaml.load(text)
 
-    # ruamel.yaml's ScalarBoolean subclasses int, so test it before numbers
-    if isinstance(reference, bool | ScalarBoolean):
-        return _BOOL_STRINGS.get(value_str.strip().lower(), value_str)
-
-    if isinstance(reference, int | float):
-        number = parse_number(value_str)
-        if number is None:
-            return value_str
-        if isinstance(reference, ScalarFloat) and math.isfinite(number):
-            return _make_scalar_float(number, reference)
-        if isinstance(reference, int) and number.is_integer():
-            return int(number)
-        return number
-
-    return value_str
+    if text is None or not math.isfinite(float(text)):
+        # Infinity and nan, or a number too large to be one
+        return float(text) if text and not any(c.isdigit() for c in text) else value_str
+    if isinstance(reference, int) and float(text).is_integer():
+        return int(Decimal(text))
+    return yaml.load(text)
 
 
-def _make_scalar_float(value: float, template: ScalarFloat) -> ScalarFloat:
-    """Create a ``ScalarFloat`` with *value* inheriting format from *template*.
+def format_like(value_str: str, reference: float) -> Any:
+    """Return the number *value_str* with the notation and the number of decimals of *reference*.
 
-    The sign follows *value*; an explicit ``+`` in *template* is kept for
-    non-negative values.  A template in scientific notation keeps its
-    exponent style and the width of its mantissa, which is written with one
-    digit before the decimal (``0.00000000E+09`` becomes ``1.40343322E-16``),
-    so no significant digit is lost.  Otherwise the number of decimal places is
-    preserved from *template*, and the ``_prec`` (characters before the
-    decimal, including sign) and ``_width`` (total string length) are
-    recomputed so the new number renders correctly regardless of how many
-    integer digits it has.
+    A number in scientific notation has one digit before the decimal point, whatever the reference has.
+
+    >>> print(format_like("-42.50503", yaml.load("1.0000")))
+    -42.505
     """
-    t_prec = getattr(template, "_prec", 0)
-    t_width = getattr(template, "_width", 0)
-    t_sign = getattr(template, "_m_sign", False)
-    m_lead0 = getattr(template, "_m_lead0", 0)
-    m_sign = "-" if value < 0 else ("+" if t_sign == "+" else False)
+    found = _NUMBER_FORMAT.match(getattr(reference, "text", repr(reference)))
+    assert found, "a finite number always has this format"
+    sign, decimals, exponent, exponent_sign, exponent_digits = found.groups()
 
-    t_exp = getattr(template, "_exp", None)
-    if t_exp:
-        # ruamel.yaml counts the sign in the mantissa's _prec but not in its
-        # _width, so only _prec changes when the sign does.  Leading zeros in
-        # the mantissa would cost digits (and break negative values).
-        new_prec = t_prec - bool(t_sign) + bool(m_sign) if t_prec > 0 else t_prec
-        return ScalarFloat(
-            value,
-            width=t_width,
-            prec=new_prec,
-            m_sign=m_sign,
-            m_lead0=0,
-            exp=t_exp,
-            e_width=getattr(template, "_e_width", None),
-            e_sign=getattr(template, "_e_sign", None),
-        )
+    # A decimal zero has an exponent of its own
+    value = Decimal(number_text(value_str) or "") or 0.0
+    places = len(decimals or ".") - 1
+    text = f"{value:{'+' if sign == '+' else ''}.{places}{exponent or 'f'}}"
+    if not exponent:
+        return yaml.load(text if places else f"{text}.")
 
-    # decimal_places = characters after '.' in the template representation
-    decimal_places = t_width - t_prec - 1  # subtract chars-before-dot and dot
+    mantissa, power = re.split("[eE]", text)
+    plus = "+" if exponent_sign else ""
+    return yaml.load(f"{mantissa}{exponent}{'-' if int(power) < 0 else plus}{abs(int(power)):0{len(exponent_digits)}d}")
 
-    # New prec = characters before the decimal point in the new value
-    int_part = str(int(abs(value))) if abs(value) >= 1 else "0"
-    new_prec = len(int_part) + (1 if m_sign else 0)
 
-    new_width = new_prec + 1 + decimal_places  # prec + dot + decimals
-
-    return ScalarFloat(
-        value,
-        width=new_width,
-        prec=new_prec,
-        m_sign=m_sign,
-        m_lead0=m_lead0,
-    )
+def _new_reference(result: MatchResult, reference: Any) -> Any:
+    """Return the calculated value in the format of *reference*, or with all its digits if the match would then fail."""
+    calculated = str(result.calculated)
+    if isinstance(reference, float) and math.isfinite(reference) and math.isfinite(parse_number(calculated) or 0.0):
+        formatted = format_like(calculated, reference)
+        difference = compare(calculated, formatted).difference
+        if difference is not None and difference <= (result.tolerance or 0.0):
+            return formatted
+    return cast_like(calculated, reference)
 
 
 # ---------------------------------------------------------------------------
@@ -174,126 +160,125 @@ class UpdateMode(StrEnum):
         }[self]
 
 
-def apply_match_updates(
-    match_def: MutableMapping[str, Any],
-    results: list[MatchResult],
-    mode: UpdateMode | str,
-) -> bool:
-    """Apply tolerance or reference updates to *match_def*.
+class MatchUpdater:
+    """Updates the matches of a test file, in memory.
 
-    Args:
-        match_def: The raw YAML dict for this match entry (modified in-place).
-        results: Result of each broadcast element, in order.
-        mode: The update mode, or its value.
-
-    Returns:
-        ``True`` if at least one update was applied.
+    Attributes:
+        mode: What is updated
+        modified: Whether something was updated
     """
-    # Skip matches explicitly marked as protected
-    if match_def.get("protected", False):
-        return False
 
-    mode = UpdateMode(mode)
-    modified = False
-    for index, result in enumerate(results):
-        # Skip extraction failures and non-updatable references; in reference_all mode also process passing matches
-        if result.calculated is None or result.reference_key in NON_UPDATABLE_KEYS:
-            continue
-        if result.passed and mode is not UpdateMode.REFERENCE_ALL:
-            continue
+    def __init__(self, mode: UpdateMode | str):
+        self.mode = UpdateMode(mode)
+        self.modified = False
+        # New references, by the identity of the match and the index of the element. Inputs can share their matches.
+        self._references: dict[tuple[int, int], Any] = {}
+        # Largest difference and precision of the values found by the inputs, by the same keys
+        self._ranges: dict[tuple[int, int], tuple[float, float]] = {}
+        # Lists that belong to a single match, by the identity of the match and the parameter
+        self._own_lists: set[tuple[int, str]] = set()
 
-        if mode is UpdateMode.TOLERANCE:
-            modified |= _update_tolerance(match_def, index, len(results), result)
+    def apply(self, match_def: MutableMapping[str, Any], results: list[MatchResult]) -> None:
+        """Update a match.
+
+        Args:
+            match_def: The raw YAML dict for this match entry (modified in-place)
+            results: Result of each broadcast element, in order
+        """
+        for index, result in enumerate(results):
+            # Skip protected matches, extraction failures and non-updatable references
+            if (
+                result.params.get("protected")
+                or result.calculated is None
+                or result.reference_key in NON_UPDATABLE_KEYS
+            ):
+                continue
+            if self.mode is UpdateMode.TOLERANCE:
+                self.modified |= self._update_tolerance(match_def, index, results)
+            elif not result.passed or self.mode is UpdateMode.REFERENCE_ALL:
+                self.modified |= self._update_reference(match_def, index, result)
+            else:
+                # Another input sharing the match must not change a reference that suits this one
+                self._references.setdefault((id(match_def), index), result.reference)
+
+    def _own_list(self, match_def: MutableMapping[str, Any], key: str) -> list[Any]:
+        """Return a list of the match, after copying it once, as other matches can share it through an anchor."""
+        if (id(match_def), key) not in self._own_lists:
+            self._own_lists.add((id(match_def), key))
+            match_def[key] = deepcopy(match_def[key])
+            if isinstance(match_def[key], CommentedSeq):
+                match_def[key].anchor.value = None
+        return match_def[key]
+
+    def _update_reference(self, match_def: MutableMapping[str, Any], index: int, result: MatchResult) -> bool:
+        """Replace a reference value with the calculated one."""
+        key = result.reference_key
+        if key is None or key not in match_def:
+            logging.warning(f"Not updating the reference of '{result.name}', which is inherited from a group")
+            return False
+
+        calculated = parse_number(result.calculated)
+        reference = None if isinstance(result.reference, QUOTED_STRINGS) else parse_number(result.reference)
+        if reference is not None and math.isnan(reference) and result.passed:
+            return False
+        # A numeric reference is never replaced by text, e.g. a Fortran overflow such as '***', or by nan
+        if reference is not None and (calculated is None or math.isnan(calculated)):
+            logging.warning(
+                f"Not replacing numeric reference {result.reference} with non-numeric value '{result.calculated}'"
+            )
+            return False
+
+        new_reference = _new_reference(result, result.reference)
+        if self._references.setdefault((id(match_def), index), new_reference) != new_reference:
+            logging.warning(
+                f"The inputs sharing the match '{result.name}' give different values: keeping that of the first one"
+            )
+            return False
+        if isinstance(match_def[key], list):
+            self._own_list(match_def, key)[index] = new_reference
         else:
-            modified |= _update_reference(match_def, index, len(results), result)
+            match_def[key] = new_reference
+        return True
 
-    return modified
-
-
-def _update_tolerance(
-    match_def: MutableMapping[str, Any],
-    index: int,
-    total: int,
-    result: MatchResult,
-) -> bool:
-    """Set or increase the ``tol`` key so the match would pass."""
-    calculated_value = str(result.calculated)
-    calculated = parse_number(calculated_value)
-    reference = parse_number(result.reference)
-
-    # Tolerance only makes sense for numeric comparisons
-    if calculated is None or reference is None:
-        return False
-
-    difference = abs(calculated - reference)
-    if not math.isfinite(difference):
-        logging.warning(f"No tolerance can cover the difference between {calculated_value} and {result.reference}")
-        return False
-    if difference == 0:
-        # Check if the existing tolerance is smaller than the effective precision
-        existing_tol = result.params.get("tol") or 0
-        if not (existing_tol and existing_tol > 0):
+    def _update_tolerance(self, match_def: MutableMapping[str, Any], index: int, results: list[MatchResult]) -> bool:
+        """Set or increase the ``tol`` key so that a failed match at *index* in *results* would pass."""
+        result = results[index]
+        # Tolerance only makes sense for numeric comparisons
+        if result.difference is None:
+            if result.reason == QUOTED_NUMBER:
+                logging.warning(f"Not updating the tolerance of '{result.name}', whose reference is in quotes")
             return False
-        precision = get_precision_from_string_format(calculated_value)
-        if existing_tol >= precision:
+        if not math.isfinite(result.difference):
+            if not result.passed:
+                logging.warning(
+                    f"No tolerance can cover the difference between {result.calculated} and {result.reference}"
+                )
             return False
-        new_tol = 0.0
-    else:
-        # A tolerance below the precision of the calculated value would make the match fail anyway
-        new_tol = max(compute_tolerance(difference), get_precision_from_string_format(calculated_value))
 
-    if total > 1:
-        # Broadcast: ensure tol is a list of the right length
-        if "tol" not in match_def:
-            existing = result.params.get("tol", 0)
-            match_def["tol"] = [existing] * total
-        elif not isinstance(match_def["tol"], list):
-            match_def["tol"] = [match_def["tol"]] * total
-        match_def["tol"][index] = new_tol
-    else:
-        match_def["tol"] = new_tol
+        # The tolerance must also suit the previous inputs sharing the match
+        difference, precision = self._ranges.get((id(match_def), index), (0.0, 0.0))
+        difference = max(difference, result.difference)
+        precision = max(precision, _effective_precision(result))
+        self._ranges[id(match_def), index] = difference, precision
+        if result.passed:
+            return False
 
-    return True
-
-
-def _update_reference(
-    match_def: MutableMapping[str, Any],
-    index: int,
-    total: int,
-    result: MatchResult,
-) -> bool:
-    """Replace a reference value with the calculated one."""
-    calculated_value = str(result.calculated)
-    ref_key = result.reference_key
-    # A reference inherited from a group is not updated
-    if ref_key is None or ref_key not in match_def:
-        return False
-
-    original_ref = match_def[ref_key]
-    broadcast = total > 1 and isinstance(original_ref, list)
-    reference = original_ref[index] if broadcast else original_ref
-
-    # A numeric reference is never replaced by text, e.g. a Fortran overflow such as '***'
-    if parse_number(reference) is not None and parse_number(calculated_value) is None:
-        logging.warning(f"Not replacing numeric reference {reference} with non-numeric value '{calculated_value}'")
-        return False
-
-    typed = cast_like(calculated_value, reference)
-    if broadcast:
-        match_def[ref_key][index] = typed
-    else:
-        match_def[ref_key] = typed
-
-    return True
+        # Equal values only fail because the tolerance is smaller than the precision of the calculated value, and need
+        # none. Otherwise, a tolerance below that precision would make the match fail anyway.
+        new_tol = max(compute_tolerance(difference), precision) if difference else 0.0
+        if len(results) > 1 or isinstance(match_def.get("tol"), list):
+            # Broadcast: ensure tol is a list, in which the other elements keep their tolerances
+            if not isinstance(match_def.get("tol"), list):
+                match_def["tol"] = [other.params.get("tol") or 0 for other in results]
+            self._own_list(match_def, "tol")[index] = new_tol
+        else:
+            match_def["tol"] = new_tol
+        return True
 
 
-# ---------------------------------------------------------------------------
-# Persistence
-# ---------------------------------------------------------------------------
-
-
-def save_config(data: dict[str, Any], file_path: Path) -> None:
-    """Write the (modified) YAML data back to *file_path*."""
-    with file_path.open("w") as fh:
-        yaml.dump(data, fh)
-    logging.info(f"Updated config written to {file_path}")
+def _effective_precision(result: MatchResult) -> float:
+    """Return the precision of the calculated value, which is exact when an integer is compared with an integer."""
+    calculated = str(result.calculated).strip()
+    if isinstance(result.reference, int) and calculated.lstrip("+-").isdigit():
+        return 0.0
+    return get_precision(calculated)

@@ -2,22 +2,24 @@
 
 Manages the process of running a single test input: resolving the executable, preparing files, launching the subprocess,
 and capturing output.
-
-Accepts an ``OutputFormatter`` via constructor so that presentation can be swapped or mocked independently.
 """
 
 import logging
 import os
 import shlex
 import shutil
+import signal
 import subprocess
+import tempfile
 import time
 from collections import ChainMap
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any
 
 from pseudotest.exceptions import UsageError
-from pseudotest.formatting import OutputFormatter
 
 # Map MPI launcher basenames to the flag used for specifying processor count.
 # Launchers not listed here fall back to ``-np``.
@@ -35,27 +37,71 @@ _MPI_NP_FLAG: dict[str, str] = {
 
 _DEFAULT_NP_FLAG = "-np"
 
-_INPUT_METHODS = ("argument", "stdin", "rename")
+# Time given to a process to stop by itself after a timeout, in seconds. MPI launchers use it to stop their processes.
+_GRACE_PERIOD = 5
+
+
+@dataclass
+class ExecutionResult:
+    """How the execution of an input ended.
+
+    Attributes:
+        exit_code: Exit code of the executable, or ``None`` when it timed out or could not be started
+        elapsed: Elapsed time in seconds
+        error: Why there is no exit code
+    """
+
+    exit_code: int | None
+    elapsed: float = 0.0
+    error: str | None = None
+
+    def is_expected(self, expected_failure: bool) -> bool:
+        """Whether the executable ran to its end, and succeeded or failed as expected."""
+        return self.exit_code is not None and (self.exit_code != 0) == expected_failure
+
+
+@dataclass
+class PreparedFiles:
+    """Files copied into the working directory for an input.
+
+    Attributes:
+        input_name: Name of the copy of the input file
+        sources: Original of each copied file, by the name of the copy
+    """
+
+    input_name: str
+    sources: dict[str, Path] = field(default_factory=dict)
+
+
+@contextmanager
+def working_directory(preserve: bool) -> Iterator[Path]:
+    """Create a temporary working directory, and remove it at the end unless it must be preserved."""
+    path = Path(tempfile.mkdtemp(prefix="pseudotest_"))
+    print(f"Using workdir: {path}")
+    try:
+        yield path
+    finally:
+        if preserve:
+            logging.debug(f"Preserved working directory: {path}")
+        else:
+            shutil.rmtree(path, ignore_errors=True)
+            logging.debug(f"Removed working directory: {path}")
 
 
 class TestExecutor:
     """Execute a single test input in a temporary directory.
 
     Args:
-        output_formatter: Formatter used to display stdout/stderr on failure.
         keep_input: Whether to leave the copy of the input in the working directory, for the caller to remove.
     """
 
     # Not a test class, although its name matches pytest's discovery pattern
     __test__ = False
 
-    def __init__(self, output_formatter: OutputFormatter | None = None, keep_input: bool = False):
-        self.output_formatter = output_formatter or OutputFormatter()
-        # Exit code of the last execution, None when it timed out or could not run
-        self.exit_code: int | None = None
+    def __init__(self, keep_input: bool = False):
         self.keep_input = keep_input
-        # Name of the copy of the last input in the working directory
-        self.input_copy = ""
+        # Files copied for the last input
+        self.files = PreparedFiles("")
 
     # --------------------------------------------------------------------- #
     # Public API
@@ -68,10 +114,9 @@ class TestExecutor:
         test_dir: Path,
         exec_path: Path,
         temp_dir: Path,
-        expected_failure: bool,
         timeout: int,
-    ) -> tuple[bool, float]:
-        """Run a single test input and return ``(success, elapsed_seconds)``.
+    ) -> ExecutionResult:
+        """Run a single test input.
 
         Args:
             input_config: Configuration scope for this specific input
@@ -79,53 +124,39 @@ class TestExecutor:
             test_dir: Directory containing test files
             exec_path: Directory containing executables
             temp_dir: Temporary working directory for execution
-            expected_failure: Whether this test is expected to fail
             timeout: Execution timeout in seconds
-
-        Returns:
-            Tuple of (success_status, execution_time_seconds)
         """
 
         resolved_executable = self._resolve_executable(input_config, exec_path)
-
-        extra_files = input_config.get("ExtraFiles", [])
         input_method = input_config.get("InputMethod", "argument")
-        rename_target = input_config.get("RenameTo")
 
-        # Validate before any file is copied
-        if input_method not in _INPUT_METHODS:
-            raise UsageError(f"Unknown input method: {input_method}")
-        if input_method == "rename" and not rename_target:
-            raise UsageError(f"Input '{input_file}' uses InputMethod 'rename' but has no 'RenameTo'")
-
-        working_input_name = self._prepare_files(
+        self.files = self._prepare_files(
             input_file,
             test_dir,
             temp_dir,
-            extra_files,
-            input_method,
-            rename_target,
+            input_config.get("ExtraFiles", []),
+            input_config["RenameTo"] if input_method == "rename" else input_file.name,
         )
+        command = self._build_command(resolved_executable, self.files.input_name, input_method, input_config)
+        stdin_file = temp_dir / self.files.input_name if input_method == "stdin" else Path(os.devnull)
 
-        self.input_copy = working_input_name
+        try:
+            return self._run_subprocess(command, stdin_file, temp_dir, timeout)
+        finally:
+            # The input file is not an output, and the next inputs must not see it
+            if not self.keep_input:
+                (temp_dir / self.files.input_name).unlink(missing_ok=True)
 
-        command_args, stdin_file = self._build_command(
-            resolved_executable,
-            working_input_name,
-            input_method,
-            temp_dir,
-            input_config,
-        )
+    def check_files(self, input_config: ChainMap[str, Any], input_file: Path, test_dir: Path, exec_path: Path) -> None:
+        """Check that an input can be run, see :meth:`execute` for the arguments.
 
-        return self._run_subprocess(
-            command_args,
-            stdin_file,
-            temp_dir,
-            working_input_name,
-            input_file,
-            expected_failure,
-            timeout,
-        )
+        Raises:
+            UsageError: If the executable, the input file or an extra file is missing
+        """
+        self._resolve_executable(input_config, exec_path)
+        for kind, name in [("Input", input_file), *(("Extra", name) for name in input_config.get("ExtraFiles", []))]:
+            if not (test_dir / name).is_file():
+                raise UsageError(f"{kind} file not found: {test_dir / name}")
 
     # --------------------------------------------------------------------- #
     # Private helpers
@@ -148,53 +179,34 @@ class TestExecutor:
         if not (executable_path.stat().st_mode & 0o111):
             raise UsageError(f"Executable '{executable_name}' is not executable")
 
-        resolved = executable_path if executable_path.is_absolute() else Path.cwd() / executable_path
-        return resolved
+        return Path.cwd() / executable_path
 
     @staticmethod
     def _prepare_files(
-        input_file: Path,
-        test_dir: Path,
-        temp_dir: Path,
-        extra_files: list[str],
-        input_method: str,
-        rename_target: str | None,
-    ) -> str:
+        input_file: Path, test_dir: Path, temp_dir: Path, extra_files: list[str], input_name: str
+    ) -> PreparedFiles:
         """Copy input and extra files into the temporary directory.
 
         Files are copied flat, so an input in a subdirectory of the test
         directory is used by its file name.
-
-        Returns the working name of the input file inside *temp_dir*.
         """
-
-        source_input_path = test_dir / input_file
-        if not source_input_path.exists():
-            raise UsageError(f"Input file not found: {source_input_path}")
-
-        working_input_name = rename_target if input_method == "rename" and rename_target else input_file.name
-        shutil.copy2(source_input_path, temp_dir / working_input_name)
-        logging.debug(f"Copied input file: {input_file} -> {working_input_name}")
-
-        for extra_file in extra_files:
-            source_extra_path = test_dir / extra_file
-            if source_extra_path.exists():
-                shutil.copy2(source_extra_path, temp_dir)
-                logging.debug(f"Copied extra file: {extra_file}")
-            else:
-                raise UsageError(f"Extra file not found: {source_extra_path}")
-
-        return working_input_name
+        files = PreparedFiles(input_name)
+        for kind, source, name in [
+            ("Input", test_dir / input_file, input_name),
+            *(("Extra", test_dir / extra_file, Path(extra_file).name) for extra_file in extra_files),
+        ]:
+            # A copy left by a previous input can be read-only
+            (temp_dir / name).unlink(missing_ok=True)
+            shutil.copy2(source, temp_dir / name)
+            files.sources[name] = source
+            logging.debug(f"Copied {kind.lower()} file: {source} -> {name}")
+        return files
 
     @staticmethod
     def _build_command(
-        resolved_executable: Path,
-        working_input_name: str,
-        input_method: str,
-        temp_dir: Path,
-        input_config: ChainMap[str, Any] | None = None,
-    ) -> tuple[list[str | Path], TextIO | None]:
-        """Build the subprocess command and optional stdin file handle.
+        resolved_executable: Path, input_name: str, input_method: str, input_config: ChainMap[str, Any]
+    ) -> list[str | Path]:
+        """Build the command of the subprocess.
 
         When the ``MPIEXEC`` environment variable is set, the command is
         prefixed with the MPI launcher and the appropriate processor-count
@@ -204,90 +216,56 @@ class TestExecutor:
         ``MPIEXEC`` can include options of the launcher, e.g.
         ``mpirun --oversubscribe``, and is split like a shell command.
         """
-
+        command: list[str | Path] = [resolved_executable]
         if input_method == "argument":
-            command_args: list[str | Path] = [resolved_executable, working_input_name]
-            stdin_file = None
-            logging.info(f"Executing: {resolved_executable} {working_input_name}")
-        elif input_method == "stdin":
-            command_args = [resolved_executable]
-            stdin_file = (temp_dir / working_input_name).open("r")
-            logging.info(f"Executing: {resolved_executable} < {working_input_name}")
-        elif input_method == "rename":
-            command_args = [resolved_executable]
-            stdin_file = None
-            logging.info(f"Executing: {resolved_executable} (with {working_input_name} in working directory)")
-        else:
-            raise UsageError(f"Unknown input method: {input_method}")
+            command.append(input_name)
 
-        # Prepend MPI launcher when MPIEXEC is defined
-        mpiexec = os.environ.get("MPIEXEC")
-        if mpiexec:
-            processors = 1
-            if input_config is not None:
-                processors = input_config.get("Processors", 1)
-            launcher = shlex.split(mpiexec)
+        try:
+            launcher = shlex.split(os.environ.get("MPIEXEC", ""))
+        except ValueError as e:
+            raise UsageError(f"Invalid MPIEXEC environment variable: {e}") from e
+        if launcher:
             np_flag = _MPI_NP_FLAG.get(Path(launcher[0]).name, _DEFAULT_NP_FLAG)
-            command_args = [*launcher, np_flag, str(processors), *command_args]
-            logging.info(f"MPI execution: {mpiexec} {np_flag} {processors}")
+            command = [*launcher, np_flag, str(input_config.get("Processors", 1)), *command]
+        return command
 
-        return command_args, stdin_file
-
-    def _run_subprocess(
-        self,
-        command_args: list[str | Path],
-        stdin_file: TextIO | None,
-        temp_dir: Path,
-        working_input_name: str,
-        input_file: Path,
-        expected_failure: bool,
-        timeout: int,
-    ) -> tuple[bool, float]:
-        """Launch the subprocess and return ``(success, elapsed)``."""
-
-        execution_success = False
-        self.exit_code = None
+    @staticmethod
+    def _run_subprocess(command: list[str | Path], stdin_file: Path, temp_dir: Path, timeout: int) -> ExecutionResult:
+        """Run the command, with its outputs in the files ``stdout`` and ``stderr`` of the working directory."""
+        logging.info(f"Executing: {shlex.join(map(str, command))} < {stdin_file}")
+        result = ExecutionResult(None)
         start_time = time.perf_counter()
 
         try:
-            with (temp_dir / "stdout").open("w") as stdout_fh, (temp_dir / "stderr").open("w") as stderr_fh:
-                process_result = subprocess.run(
-                    command_args,
-                    cwd=temp_dir,
-                    stdout=stdout_fh,
-                    stderr=stderr_fh,
-                    stdin=stdin_file,
-                    text=True,
-                    timeout=timeout,
+            with (
+                stdin_file.open("rb") as stdin,
+                (temp_dir / "stdout").open("wb") as stdout,
+                (temp_dir / "stderr").open("wb") as stderr,
+            ):
+                # The process leads its own group, so that the processes it starts can be stopped with it
+                process = subprocess.Popen(
+                    command, cwd=temp_dir, stdin=stdin, stdout=stdout, stderr=stderr, start_new_session=True
                 )
-            self.exit_code = process_result.returncode
-            execution_success = self.exit_code == 0
+            try:
+                result.exit_code = process.wait(timeout)
+                logging.debug(f"Exit code: {result.exit_code}")
+            except subprocess.TimeoutExpired:
+                result.error = f"timed out after {timeout} s"
+            finally:
+                # Also when the run is interrupted from the keyboard
+                if process.returncode is None:
+                    _stop_group(process)
+        except OSError as e:
+            result.error = f"failed to run: {e}"
 
-            if not execution_success:
-                logging.debug(f"Executable failed with exit code {process_result.returncode}")
-                if not expected_failure:
-                    self.output_formatter.print_execution_output(temp_dir, str(input_file))
+        result.elapsed = time.perf_counter() - start_time
+        return result
 
-            stderr_content = (temp_dir / "stderr").read_text(errors="replace")
-            if stderr_content and execution_success:
-                logging.debug(f"STDERR: {stderr_content}")
 
-        except subprocess.TimeoutExpired:
-            execution_success = False
-            self.output_formatter.print_execution_error(str(input_file), f"timed out after {timeout} s")
-            if not expected_failure:
-                self.output_formatter.print_execution_output(temp_dir, str(input_file))
-        except Exception as e:
-            execution_success = False
-            self.output_formatter.print_execution_error(str(input_file), f"failed to run: {e}")
-            if not expected_failure:
-                self.output_formatter.print_execution_output(temp_dir, str(input_file))
-        finally:
-            if stdin_file:
-                stdin_file.close()
-            # The input file is not an output, and the next inputs must not see it
-            if not self.keep_input:
-                (temp_dir / working_input_name).unlink(missing_ok=True)
-
-        execution_time = time.perf_counter() - start_time
-        return execution_success, execution_time
+def _stop_group(process: subprocess.Popen[bytes]) -> None:
+    """Stop *process* and the processes it started, which are in its group."""
+    for signal_number in (signal.SIGTERM, signal.SIGKILL):
+        with suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal_number)
+        with suppress(subprocess.TimeoutExpired):
+            process.wait(_GRACE_PERIOD)

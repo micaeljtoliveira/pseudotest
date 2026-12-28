@@ -7,12 +7,13 @@ Responsibility Principle — the runner orchestrates tests while the
 report writer owns serialisation.
 """
 
+import io
 import logging
 from collections import ChainMap
 from pathlib import Path
 from typing import Any
 
-from pseudotest.config import yaml
+from pseudotest.config import write_file, yaml
 from pseudotest.config_updater import cast_like
 from pseudotest.matchers import INTERNAL_KEYS, RESERVED_KEYS
 from pseudotest.results import MatchResult
@@ -88,8 +89,16 @@ class ReportWriter:
                 "Inputs": report_inputs,
             }
         }
-        # Each run appends its own document to the report
-        with Path(report_file).open("a") as f:
-            f.write("---\n")
-            yaml.dump(report, f)
-        logging.info(f"Report written to {report_file}")
+        append_report(report_file, report)
+
+
+def append_report(report_file: str, report: dict[str, Any]) -> None:
+    """Append the *report* of a run to a file, as its own YAML document.
+
+    Raises:
+        CliError: If the file cannot be written
+    """
+    out = io.StringIO()
+    yaml.dump(report, out)
+    write_file(Path(report_file), f"---\n{out.getvalue()}", "a")
+    logging.info(f"Report written to {report_file}")

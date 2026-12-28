@@ -32,7 +32,7 @@ build-backend = "setuptools.build_meta"
 
 [project.optional-dependencies]
 devel = [
-    "ruff",
+    "ruff==0.13.2", # same as in .pre-commit-config.yaml and in the CI
     "pre-commit",
     "mypy",
 ]
@@ -53,6 +53,12 @@ pseudotest-compare = "pseudotest.cli_compare:main"
 Homepage = "https://github.com/micaeljtoliveira/pseudotest"
 Repository = "https://github.com/micaeljtoliveira/pseudotest"
 Issues = "https://github.com/micaeljtoliveira/pseudotest/issues"
+
+[tool.setuptools]
+packages = ["pseudotest"]
+
+[tool.setuptools.package-data]
+pseudotest = ["py.typed"]
 
 [tool.pytest.ini_options]
 addopts = ["--cov=pseudotest", "--cov-report=term", "--doctest-modules"]

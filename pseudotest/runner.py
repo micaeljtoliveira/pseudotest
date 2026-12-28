@@ -5,22 +5,18 @@ delegating execution to :class:`~pseudotest.executor.TestExecutor`, and delegati
 :mod:`pseudotest.matchers`.
 """
 
-import logging
-import shutil
-import tempfile
-from collections import ChainMap
-from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 from typing import Any
 
-from pseudotest.config import TestConfig, broadcast_params
-from pseudotest.config_updater import UpdateMode, apply_match_updates, save_config
-from pseudotest.exceptions import UsageError
-from pseudotest.executor import TestExecutor
+from pseudotest.config import TestConfig
+from pseudotest.config_updater import MatchUpdater, UpdateMode
+from pseudotest.executor import ExecutionResult, TestExecutor, working_directory
 from pseudotest.formatting import Colors, OutputFormatter, display_match_result, display_match_status, indent
-from pseudotest.matchers import RESERVED_KEYS, match
+from pseudotest.left_files import LeftFiles
+from pseudotest.match_tree import MatchGroup, MatchLeaf, parse_matches
+from pseudotest.matchers import match
 from pseudotest.report import ReportWriter
-from pseudotest.results import MatchResult, RunSummary
+from pseudotest.results import RunSummary
 
 
 class PseudoTestRunner:
@@ -37,113 +33,67 @@ class PseudoTestRunner:
         executor: TestExecutor | None = None,
     ):
         self.colors = colors or Colors()
-        self.executor = executor or TestExecutor(OutputFormatter(self.colors))
+        self.executor = executor or TestExecutor()
+        self.output_formatter = OutputFormatter(self.colors)
         # Outcome of the current run, also filled by run_matches() when called on its own
         self.summary = RunSummary("")
-        self.update_mode: UpdateMode | None = None
-        self.config_modified = False
+        self.updater: MatchUpdater | None = None
 
     def run_matches(
         self,
-        current_match_scope: Mapping[str, Any],
+        nodes: list[MatchGroup | MatchLeaf],
         work_dir: Path,
+        left_files: LeftFiles | None = None,
         indent_level: int = 3,
-        scope_path: str = "Matches",
     ) -> dict[str, Any]:
-        """Recursively walk the match tree and evaluate every leaf match.
-
-        A match containing other matches (mappings under names that are not match parameters) is a group, whose
-        parameters are inherited by its children. Any other match is a leaf, which must only contain match parameters.
-
-        Updates internal counters for total and failed matches.
+        """Evaluate every match of a tree, and add the results to the summary.
 
         Args:
-            current_match_scope: Match configuration scope containing
-                parameters and nested matches
+            nodes: Matches and groups of matches, as returned by :func:`~pseudotest.match_tree.parse_matches`
             work_dir: Working directory where output files are located
+            left_files: Files of the working directory left by the previous inputs
             indent_level: Nesting level for output display
-            scope_path: Location of *current_match_scope* in the test file, used in error messages
 
         Returns:
             Nested dict of match results suitable for YAML serialisation.
-
-        Raises:
-            UsageError: If a match is not a mapping or contains an unknown parameter
         """
-        local_match_params = {key: current_match_scope[key] for key in RESERVED_KEYS if key in current_match_scope}
-        results: dict[str, Any] = {}
+        report: dict[str, Any] = {}
+        for node in nodes:
+            nested_level = indent_level
+            if isinstance(node, MatchGroup) or len(node.elements) > 1:
+                print(f"{indent(indent_level)}{node.name}")
+                nested_level += 1
+            if isinstance(node, MatchGroup):
+                report[node.name] = self.run_matches(node.children, work_dir, left_files, nested_level)
+            else:
+                entries = self._run_leaf_match(node, work_dir, left_files, nested_level)
+                report.update({node.name: entries} if node.nested else entries)
+        return report
 
-        for match_name, match_definition in current_match_scope.items():
-            match_path = f"{scope_path} > {match_name}"
-            if match_name in RESERVED_KEYS:
-                if isinstance(match_definition, Mapping):
-                    raise UsageError(f"Match '{match_path}' is named after a match parameter; choose another name")
-                continue
-
-            if match_definition is None:
-                raise UsageError(f"Match '{match_path}' has no parameters")
-            if not isinstance(match_definition, MutableMapping):
-                raise UsageError(f"Unknown match parameter '{match_name}' in '{scope_path}'")
-
-            combined_match_def = ChainMap(match_definition, local_match_params)
-
-            if any(key not in RESERVED_KEYS and isinstance(value, Mapping) for key, value in match_definition.items()):
-                # Nested match group, need to recursively evaluate children
-                print(f"{indent(indent_level)}{match_name}")
-                results[match_name] = self.run_matches(combined_match_def, work_dir, indent_level + 1, match_path)
-                continue
-
-            unknown_keys = [key for key in match_definition if key not in RESERVED_KEYS]
-            if unknown_keys:
-                raise UsageError(f"Unknown match parameter '{unknown_keys[0]}' in '{match_path}'")
-
-            results.update(
-                self._run_leaf_match(match_name, match_definition, combined_match_def, work_dir, indent_level)
-            )
-
-        return results
+    @staticmethod
+    def _parse_matches(test_config: TestConfig, input_filename: str) -> list[MatchGroup | MatchLeaf]:
+        """Return the matches of an input, after checking them."""
+        definitions = test_config.input_scope(input_filename).get("Matches") or {}
+        return parse_matches(definitions, f"Inputs > {input_filename} > Matches")
 
     def _run_leaf_match(
-        self,
-        match_name: str,
-        match_definition: MutableMapping[str, Any],
-        combined_match_def: ChainMap[str, Any],
-        work_dir: Path,
-        indent_level: int,
+        self, leaf: MatchLeaf, work_dir: Path, left_files: LeftFiles | None, indent_level: int
     ) -> dict[str, Any]:
         """Evaluate a leaf match, one evaluation per broadcast element, and apply the requested config updates.
 
         Returns:
             Report entries of the evaluated matches, keyed by their display names.
         """
-        param_sets = broadcast_params(combined_match_def)
-
-        if len(param_sets) > 1:
-            print(f"{indent(indent_level)}{match_name}")
-            nested_level = indent_level + 1
-        else:
-            nested_level = indent_level
-
-        report_entries: dict[str, Any] = {}
-        results: list[MatchResult] = []
-
-        for i, param_set in enumerate(param_sets):
-            # Broadcast elements are named by the 'match' list, or by their index
-            display_name = param_set.get("match", f"{match_name}[{i}]") if len(param_sets) > 1 else match_name
-            result = match(display_name, param_set, work_dir)
-            display_match_result(result, nested_level, self.colors)
-            self.summary.match_results.append(result)
-            report_entries[display_name] = ReportWriter.build_match_entry(result)
+        results = []
+        for name, params in leaf.elements:
+            result = match(name, params, work_dir, left_files)
+            display_match_result(result, indent_level, self.colors)
             results.append(result)
+        self.summary.match_results += results
 
-        if (
-            self.update_mode
-            and not combined_match_def.get("protected", False)
-            and apply_match_updates(match_definition, results, self.update_mode)
-        ):
-            self.config_modified = True
-
-        return report_entries
+        if self.updater:
+            self.updater.apply(leaf.definition, results)
+        return {result.name: ReportWriter.build_match_entry(result) for result in results}
 
     def _run_input(
         self,
@@ -159,40 +109,39 @@ class PseudoTestRunner:
 
         input_scope = test_config.input_scope(input_filename)
         expected_failure = input_scope.get("ExpectedFailure", False)
+        left_files = LeftFiles(work_dir)
 
         # Delegate execution to the executor (DIP)
-        execution_success, execution_time = self.executor.execute(
-            input_scope,
-            Path(input_filename),
-            test_directory,
-            executable_directory,
-            work_dir,
-            expected_failure,
-            timeout,
+        execution = self.executor.execute(
+            input_scope, Path(input_filename), test_directory, executable_directory, work_dir, timeout
         )
+        success = execution.is_expected(expected_failure)
+        self._display_execution(input_filename, execution, success, work_dir)
 
-        print(f"{indent(2)}Elapsed time: {execution_time:.3f}s")
+        print(f"{indent(2)}Elapsed time: {execution.elapsed:.3f}s")
+        status_name = "Failed execution" if expected_failure else "Execution"
+        display_match_status(status_name, success, indent_level=2, colors=self.colors)
+        self.summary.failed_executions += not success
 
-        if expected_failure:
-            execution_success = not execution_success
-            display_match_status("Failed execution", execution_success, indent_level=2, colors=self.colors)
-        else:
-            display_match_status("Execution", execution_success, indent_level=2, colors=self.colors)
+        input_report = ReportWriter.build_input_entry(input_scope, expected_failure, success, execution.elapsed)
 
-        self.summary.failed_executions += 0 if execution_success else 1
-
-        input_report = ReportWriter.build_input_entry(input_scope, expected_failure, execution_success, execution_time)
-
-        if execution_success:
+        if success:
             print(f"{indent(2)}Matches:")
-            match_definitions = input_scope.get("Matches") or {}
-            if not isinstance(match_definitions, Mapping):
-                raise UsageError(f"'Matches' of input '{input_filename}' must be a mapping of matches")
+            # Parsed again for each input, as an update can have changed the matches shared by the inputs
             input_report["Matches"] = self.run_matches(
-                match_definitions, work_dir, scope_path=f"Inputs > {input_filename} > Matches"
+                self._parse_matches(test_config, input_filename), work_dir, left_files
             )
 
         return input_report
+
+    def _display_execution(
+        self, input_filename: str, execution: ExecutionResult, success: bool, work_dir: Path
+    ) -> None:
+        """Print why an execution failed, and its outputs, unless it only succeeded instead of failing."""
+        if execution.error:
+            self.output_formatter.print_execution_error(input_filename, execution.error)
+        if not success and execution.exit_code != 0:
+            self.output_formatter.print_execution_output(work_dir, input_filename)
 
     def run(
         self,
@@ -218,10 +167,8 @@ class PseudoTestRunner:
         Returns:
             The summary of the run, whose ``exit_code`` is the exit code of the command running the test
         """
-        self.update_mode = UpdateMode(update_mode) if update_mode else None
-        self.config_modified = False
+        self.updater = MatchUpdater(update_mode) if update_mode else None
 
-        # Load and validate test configuration
         test_config_file = Path(test_file_path)
         test_config = TestConfig()
         test_config.load(test_config_file)
@@ -229,46 +176,43 @@ class PseudoTestRunner:
 
         print(f"{self.colors.BLUE}***** {test_config.data['Name']} *****{self.colors.RESET}")
 
-        if not self.summary.enabled:
-            print("Test disabled: skipping test")
-            if report_file:
-                ReportWriter.write(report_file, test_file_path, test_config.data, {})
-            return self.summary
-
-        test_config.validate()
-
-        test_directory = test_config_file.resolve().parent
-        temp_work_dir = Path(tempfile.mkdtemp(prefix="pseudotest_"))
-        print(f"Using workdir: {temp_work_dir}")
-
-        # Process each test input; all of them run in the same working directory
         report_inputs: dict[str, Any] = {}
-
-        print("Inputs:")
-        try:
+        if self.summary.enabled:
+            test_config.validate()
+            test_directory = test_config_file.resolve().parent
             for input_filename in test_config.data["Inputs"]:
-                report_inputs[input_filename] = self._run_input(
-                    test_config, input_filename, test_directory, Path(executable_directory), temp_work_dir, timeout
+                self._parse_matches(test_config, input_filename)
+                self.executor.check_files(
+                    test_config.input_scope(input_filename),
+                    Path(input_filename),
+                    test_directory,
+                    Path(executable_directory),
                 )
-        finally:
-            if preserve_workdir:
-                logging.debug(f"Preserved working directory: {temp_work_dir}")
-            else:
-                shutil.rmtree(temp_work_dir, ignore_errors=True)
-                logging.debug(f"Removed working directory: {temp_work_dir}")
 
-        self._print_summary()
+            with working_directory(preserve_workdir) as work_dir:
+                print("Inputs:")
+                # All the inputs run in the same working directory
+                for input_filename in test_config.data["Inputs"]:
+                    report_inputs[input_filename] = self._run_input(
+                        test_config,
+                        input_filename,
+                        test_directory,
+                        Path(executable_directory),
+                        work_dir,
+                        timeout,
+                    )
+            self._print_summary()
+        else:
+            print("Test disabled: skipping test")
 
-        # Write YAML report if requested
+        # The test file comes first: it must be updated even if the report cannot be written
+        if self.updater and (self.updater.modified or update_output):
+            output_path = Path(update_output) if update_output else test_config_file
+            test_config.save(output_path)
+            self.summary.updated_file = output_path
+            print(f"Updated {self.updater.mode.description} in {output_path}")
         if report_file:
             ReportWriter.write(report_file, test_file_path, test_config.data, report_inputs)
-
-        # Write back updated test configuration if requested
-        if self.update_mode and self.config_modified:
-            output_path = Path(update_output) if update_output else test_config_file
-            save_config(test_config.data, output_path)
-            self.summary.updated_file = output_path
-            print(f"Updated {self.update_mode.description} in {output_path}")
 
         return self.summary
 
@@ -278,3 +222,5 @@ class PseudoTestRunner:
         print(f"{indent(1)}Failed executions : {self.summary.failed_executions:-5}")
         print(f"{indent(1)}Total matches     : {self.summary.total_matches:-5}")
         print(f"{indent(1)}Failed matches    : {self.summary.failed_matches:-5}")
+        if self.summary.passed and not self.summary.match_results:
+            print("Warning: no match was evaluated, only the executions were checked")

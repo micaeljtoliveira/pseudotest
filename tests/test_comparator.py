@@ -1,12 +1,14 @@
 """Unit tests for pseudotest.comparator."""
 
+import math
+
 import pytest
+from ruamel.yaml.scalarstring import SingleQuotedScalarString as Quoted
 
 from pseudotest.comparator import (
     Comparison,
     compare,
-    get_precision_from_string_format,
-    is_number,
+    get_precision,
     parse_number,
 )
 
@@ -17,26 +19,21 @@ from pseudotest.comparator import (
 
 class TestParseNumber:
     def test_special_values(self):
-        assert is_number("nan") is True
-        assert is_number("inf") is True
-        assert is_number("-inf") is True
-        assert is_number("+inf") is True
-        assert is_number("not_a_num") is False
+        assert math.isnan(parse_number("nan"))
+        assert parse_number("-inf") == -math.inf
+        assert parse_number("+Infinity") == math.inf
 
     def test_fortran_exponent(self):
         assert parse_number("1.5D+00") == 1.5
         assert parse_number("-2.5d-01") == -0.25
-        assert is_number("1.5D+00") is True
 
-    def test_not_a_number(self):
-        assert parse_number("D") is None
-        assert parse_number("***") is None
-        assert parse_number(None) is None
-        assert is_number(None) is False
+    @pytest.mark.parametrize("value", ["D", "***", None, True, "", "1_000", "12e", "not_a_num"])
+    def test_not_a_number(self, value):
+        assert parse_number(value) is None
 
 
 # ---------------------------------------------------------------------------
-# get_precision_from_string_format
+# get_precision
 # ---------------------------------------------------------------------------
 
 
@@ -61,7 +58,7 @@ class TestGetPrecision:
         ],
     )
     def test_precision(self, value, precision):
-        assert get_precision_from_string_format(value) == pytest.approx(precision, rel=1e-12)
+        assert get_precision(value) == pytest.approx(precision, rel=1e-12)
 
 
 # ---------------------------------------------------------------------------
@@ -112,3 +109,57 @@ class TestCompare:
     def test_nan_matches_nan_only(self):
         assert compare("NaN", float("nan")).passed
         assert not compare("NaN", 1.0).passed
+
+    @pytest.mark.parametrize("digits", range(1, 13))
+    def test_difference_of_one_last_digit(self, digits):
+        """A tolerance of one unit in the last printed digit accepts it; 1.1 - 1.0 is larger than 0.1 in binary."""
+        unit = 10**digits
+        for number in range(0, 300, 7):
+            calculated, reference = (f"{n // unit}.{n % unit:0{digits}d}" for n in (number + 1, number))
+            assert compare(calculated, float(reference), tolerance=float(f"1e-{digits}")).passed
+            assert not compare(calculated, float(reference), tolerance=0.99 * float(f"1e-{digits}")).passed
+
+    def test_difference_has_no_rounding_noise(self):
+        assert compare("-42.50003", -42.4).difference == 0.10003
+
+    def test_integers_are_exact(self):
+        """A small tolerance, e.g. inherited from a group, can be checked for integers."""
+        assert compare("2", 2, tolerance=1e-4).passed
+        assert compare("3", 2, tolerance=1e-4).reason == "Difference larger than the tolerance"
+        assert compare("2", 2.0001, tolerance=1e-4).precision == 1.0
+
+    def test_large_integers(self):
+        assert not compare("12345678901234567891", 12345678901234567890).passed
+        assert compare("12345678901234567890", 12345678901234567890).passed
+
+    def test_more_digits_than_double_precision(self):
+        """The reference is read in double precision, so the calculated value can only be compared with that one."""
+        assert compare("0.12345678901234567890123", 0.12345678901234567890123).passed
+
+    @pytest.mark.parametrize("reference", ["99e99999", "13e45678", 0.0, float("inf")])
+    def test_numbers_do_not_overflow(self, reference):
+        assert not compare("12e45678", reference).passed
+        assert not compare("12e-45678", reference).passed
+
+    def test_exponent_too_large_for_a_number(self):
+        exponent = "9" * 30
+        assert compare(f"1e{exponent}", f"1e{exponent}") == Comparison(True)
+        assert not compare(f"1e{exponent}", f"2e{exponent}").passed
+
+    def test_quoted_reference_is_text(self):
+        assert compare("1.10", Quoted("1.10")).passed
+        assert not compare("1.1", Quoted("1.10")).passed
+        assert not compare("1.1", Quoted("1.10"), tolerance=0.1).passed
+
+    @pytest.mark.parametrize(
+        ("value", "reference", "passed"),
+        [
+            ("true", True, True),
+            ("T", True, True),
+            (".FALSE.", False, True),
+            ("F", True, False),
+            ("maybe", False, False),
+        ],
+    )
+    def test_booleans(self, value, reference, passed):
+        assert compare(value, reference).passed is passed

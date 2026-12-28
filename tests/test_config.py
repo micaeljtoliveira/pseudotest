@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from pseudotest.config import TestConfig, broadcast_params
-from pseudotest.exceptions import UsageError
+from pseudotest.config import TestConfig, broadcast_params, write_file
+from pseudotest.exceptions import CliError, ExitCode, UsageError
 
 
 class TestConfigErrors:
@@ -27,6 +27,10 @@ class TestConfigErrors:
         with pytest.raises(UsageError, match="same length"):
             broadcast_params(params)
 
+    def test_broadcast_empty_lists(self):
+        with pytest.raises(UsageError, match="cannot be empty"):
+            broadcast_params(ChainMap({"a": [], "b": []}))
+
 
 class TestLoadValidation:
     @pytest.mark.parametrize(
@@ -35,6 +39,9 @@ class TestLoadValidation:
             ("", "must contain a mapping"),
             ("- a\n- b\n", "must contain a mapping"),
             ("Executable: a.x\nInputs: {}\n", "has no 'Name'"),
+            ("Name: t\nInputs: [a.inp]\n", "'Inputs' of test file .* must be a mapping"),
+            ("Name: t\nExecutible: a.x\n", "Unknown key 'Executible'"),
+            ("Name: t\nEnabled: no\n", "'Enabled' of test file .* must be true or false"),
         ],
     )
     def test_invalid_test_file(self, tmp_path, content, message):
@@ -46,8 +53,9 @@ class TestLoadValidation:
     @pytest.mark.parametrize(
         ("content", "message"),
         [
-            ("Name: t\n", "'Inputs' must be a mapping"),
-            ("Name: t\nInputs: [a.inp]\n", "'Inputs' must be a mapping"),
+            ("Name: t\n", "no 'Inputs'"),
+            ("Name: t\nInputs: {}\n", "no 'Inputs'"),
+            ("Name: t\nInputs:\n  1:\n", "The name of input '1' must be a string"),
             # A default placed under Inputs would be run as an input
             ("Name: t\nInputs:\n  ExpectedFailure: true\n  a.inp: {}\n", "input 'ExpectedFailure' must be a mapping"),
         ],
@@ -59,6 +67,29 @@ class TestLoadValidation:
         tc.load(test_file)
         with pytest.raises(UsageError, match=message):
             tc.validate()
+
+    @pytest.mark.parametrize(
+        ("parameter", "message"),
+        [
+            ("Matchs: {}", "Unknown key 'Matchs' in input 'a.inp'"),
+            ("Enabled: false", "Unknown key 'Enabled' in input 'a.inp'"),
+            ("ExpectedFailure: no", "'ExpectedFailure' of input 'a.inp' must be true or false"),
+            ("ExtraFiles:", "'ExtraFiles' of input 'a.inp' must be a list"),
+            ("ExtraFiles: a.dat", "'ExtraFiles' of input 'a.inp' must be a list"),
+            ("RenameTo: sub/inp", "'RenameTo' of input 'a.inp' must be a file name"),
+            ("Processors: 0", "'Processors' of input 'a.inp' must be a positive integer"),
+            ("Executable: 5", "'Executable' of input 'a.inp' must be a string"),
+            ("InputMethod: foobar", "must be one of argument, stdin, rename"),
+            ("InputMethod: rename", "has no 'RenameTo'"),
+        ],
+    )
+    def test_invalid_input_parameter(self, tmp_path, parameter, message):
+        test_file = tmp_path / "test.yaml"
+        test_file.write_text(f"Name: t\nInputs:\n  a.inp:\n    {parameter}\n")
+        test_config = TestConfig()
+        test_config.load(test_file)
+        with pytest.raises(UsageError, match=message):
+            test_config.validate()
 
     def test_input_without_parameters_uses_top_level_scope(self, tmp_path):
         test_file = tmp_path / "test.yaml"
@@ -76,3 +107,56 @@ class TestBroadcast:
             {"value": 1, "file": "out.txt"},
             {"value": 2, "file": "out.txt"},
         ]
+
+
+FOUR_SPACES = """\
+# Licence
+---
+# The test
+Name: t
+Inputs:
+    a.inp:
+        ExtraFiles:
+            - a.dat    # data
+            - b.dat
+        Matches:
+            energy:
+                value: 1.0   # reference
+"""
+
+
+class TestSave:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            FOUR_SPACES,
+            "# Licence\n\nName: t\nInputs:\n  a.inp:\n    ExtraFiles:\n    - a.dat\n",
+            "Name: t\nExtraFiles:\n  - a.dat\nInputs:\n  a.inp:\n    Executable: x\n",
+            "Name: t\nExtraFiles: [a.dat]\nInputs: {a.inp: {Executable: x}}\n",
+            "x-anchor: &e a.x\nName: t\nInputs:\n  a.inp:\n    Executable: *e\n",
+            # Long flow sequences are not wrapped
+            f"Name: t\nInputs:\n  a.inp:\n    ExtraFiles: [{', '.join(f'file_{i}.dat' for i in range(20))}]\n",
+            # Merged keys have no position in the file
+            "x-d: &d\n  ExtraFiles:\n    - a.dat\nName: t\nInputs:\n  a.inp:\n    <<: *d\n    Executable: x\n",
+            "Name: t\nInputs:\n    a.inp: &a\n        ExtraFiles:\n        - a.dat\n    b.inp:\n        <<: *a\n",
+            "x-i: &i\n  a.inp: {Executable: x}\nName: t\nInputs:\n  <<: *i\n",
+            "# Licence\n%YAML 1.2\n--- # Tests\nName: t\nInputs:\n  a.inp:\n    Executable: x\n",
+            "Name: t\nEnabled: false\n",
+        ],
+        ids=[
+            *("four-spaces", "flat-list", "indented-list", "flow-style", "anchor", "long-list", "merged-list"),
+            *("merged-input", "merged-inputs", "directive", "no-inputs"),
+        ],
+    )
+    def test_layout_is_kept(self, tmp_path, text):
+        test_file = tmp_path / "test.yaml"
+        test_file.write_text(text)
+        test_config = TestConfig()
+        test_config.load(test_file)
+        test_config.save(test_file)
+        assert test_file.read_text() == text
+
+    def test_file_that_cannot_be_written(self, tmp_path):
+        with pytest.raises(CliError, match="Cannot write .*: No such file or directory") as error:
+            write_file(tmp_path / "missing" / "file", "text")
+        assert error.value.exit_code == ExitCode.RUNTIME

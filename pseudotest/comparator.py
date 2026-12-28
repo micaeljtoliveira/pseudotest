@@ -2,14 +2,52 @@
 
 import math
 import re
+from decimal import MAX_EMAX, MIN_EMIN, Context, Decimal, InvalidOperation
 from typing import Any, NamedTuple
+
+from ruamel.yaml.scalarbool import ScalarBoolean
+from ruamel.yaml.scalarstring import (
+    DoubleQuotedScalarString,
+    FoldedScalarString,
+    LiteralScalarString,
+    SingleQuotedScalarString,
+)
 
 # Fortran writes exponents with 'D' (e.g. 1.5D+00), which Python's float() does not accept
 _FORTRAN_EXPONENT = re.compile(r"(?<=[\d.])[dD](?=[+-]?\d)")
 
+# Stricter than float(), which accepts 1_000
+_NUMBER = re.compile(r"[+-]?((\d+\.?\d*|\.\d+)(e[+-]?\d+)?|inf|infinity|nan)", re.IGNORECASE)
+_INTEGER = re.compile(r"[+-]?\d+")
+
+# Differences are computed in decimal arithmetic, as 1.1 - 1.0 is larger than 0.1 in binary. Nothing overflows.
+_DECIMAL = Context(prec=60, Emax=MAX_EMAX, Emin=MIN_EMIN, traps=[])
+
+# Types of the strings that are quoted, or are blocks of text, in a YAML file
+QUOTED_STRINGS = (SingleQuotedScalarString, DoubleQuotedScalarString, FoldedScalarString, LiteralScalarString)
+
+# Reason of the failure of a comparison with a number in quotes
+QUOTED_NUMBER = "The reference is compared as text, without tolerance: remove its quotes to compare numbers"
+
+# Spellings of a boolean in the output files, including those of Fortran
+BOOL_STRINGS: dict[str, bool] = {
+    **dict.fromkeys(["true", "t", ".true.", "yes", "on"], True),
+    **dict.fromkeys(["false", "f", ".false.", "no", "off"], False),
+}
+
 # ---------------------------------------------------------------------------
 # Numeric helpers
 # ---------------------------------------------------------------------------
+
+
+def number_text(value: Any) -> str | None:
+    """Return *value* written as Python writes numbers, or None if it is not a number.
+
+    >>> number_text("-1.50D+00")
+    '-1.50e+00'
+    """
+    text = _FORTRAN_EXPONENT.sub("e", str(value).strip())
+    return text if _NUMBER.fullmatch(text) else None
 
 
 def parse_number(value: Any) -> float | None:
@@ -21,23 +59,23 @@ def parse_number(value: Any) -> float | None:
     Returns:
         The parsed number (which may be inf or nan), or None if *value* is not a number.
     """
+    text = number_text(value)
+    return None if text is None else float(text)
+
+
+def _parse_decimal(value: Any) -> Decimal | None:
+    """Parse *value* as a decimal number, which is exact, or return None if it is not a number."""
+    text = number_text(value)
     try:
-        return float(_FORTRAN_EXPONENT.sub("e", str(value)))
-    except ValueError:
+        return None if text is None else Decimal(text)
+    except InvalidOperation:
+        # The exponent has too many digits even for a decimal number
         return None
 
 
-def is_number(value: Any) -> bool:
-    """Check if *value* represents a valid number including special float values.
-
-    Args:
-        value: Value to test. Can be string, float, or int
-
-    Returns:
-        True if *value* represents a valid number (including inf, -inf, nan and
-        Fortran-style ``D`` exponents), False otherwise.
-    """
-    return parse_number(value) is not None
+def is_boolean(value: Any) -> bool:
+    """Check if *value* is a boolean of a YAML file."""
+    return isinstance(value, bool | ScalarBoolean)
 
 
 # ---------------------------------------------------------------------------
@@ -45,7 +83,7 @@ def is_number(value: Any) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def get_precision_from_string_format(value_str: str) -> float:
+def get_precision(value_str: str) -> float:
     """Get the precision/resolution from a numeric string representation.
 
     Analyzes the string format of a number to determine the smallest
@@ -63,7 +101,7 @@ def get_precision_from_string_format(value_str: str) -> float:
         return 0.0
 
     # Handle scientific notation, including Fortran-style 'D' exponent
-    clean_str = _FORTRAN_EXPONENT.sub("e", value_str.strip())
+    clean_str = number_text(value_str) or ""
     sci_match = re.match(r"^[+-]?(\d*\.?\d*)[eE]([+-]?\d+)$", clean_str)
     if sci_match:
         mantissa, exp_str = sci_match.groups()
@@ -106,7 +144,9 @@ def compare(calculated_value: str, reference_value: Any, tolerance: float | None
     """Compare *calculated_value* against *reference_value*.
 
     Performs a numerical comparison with tolerance when both values are numbers, or an exact string comparison
-    otherwise. A tolerance smaller than the precision of the calculated value, as printed, makes the comparison fail.
+    otherwise. A quoted reference is a string even if it looks like a number, and a boolean one matches the usual
+    spellings of a boolean. A tolerance smaller than the precision of the calculated value, as printed, makes the
+    comparison fail.
 
     Args:
         calculated_value: Value calculated/extracted by the matcher
@@ -117,28 +157,51 @@ def compare(calculated_value: str, reference_value: Any, tolerance: float | None
     Returns:
         The outcome of the comparison.
     """
-    calculated = parse_number(calculated_value)
-    reference = parse_number(reference_value)
+    if is_boolean(reference_value):
+        same = BOOL_STRINGS.get(calculated_value.strip().lower()) is bool(reference_value)
+        return Comparison(same, reason=None if same else "Values differ")
+
+    calculated = _parse_decimal(calculated_value)
+    reference = None if isinstance(reference_value, QUOTED_STRINGS) else _parse_decimal(reference_value)
 
     if calculated is None or reference is None:
         if str(calculated_value) == str(reference_value):
             return Comparison(True)
+        if calculated is not None and _parse_decimal(reference_value) is not None:
+            return Comparison(False, reason=QUOTED_NUMBER)
         return Comparison(False, reason="Values differ")
 
-    # Equal infinities, or two nans, match although their difference is nan
-    both_nan = math.isnan(calculated) and math.isnan(reference)
-    difference = 0.0 if calculated == reference or both_nan else abs(calculated - reference)
+    integers = all(_INTEGER.fullmatch(str(value).strip()) for value in (calculated_value, reference_value))
+    difference = _DECIMAL.create_decimal(0)
+    if not _same_number(calculated, reference, integers):
+        difference = _DECIMAL.abs(_DECIMAL.subtract(calculated, reference))
 
-    # A tolerance smaller than the effective precision cannot be checked: treat it as an error
-    if tolerance and tolerance > 0:
-        precision = get_precision_from_string_format(calculated_value)
+    # A tolerance smaller than the effective precision cannot be checked: treat it as an error. Integers are exact.
+    if tolerance and tolerance > 0 and not integers:
+        precision = get_precision(calculated_value)
         if tolerance < precision:
             return Comparison(
-                False, difference, precision, "Tolerance smaller than the precision of the calculated value"
+                False, float(difference), precision, "Tolerance smaller than the precision of the calculated value"
             )
 
-    if difference <= tolerance if tolerance else difference == 0.0:
-        return Comparison(True, difference)
+    # Any comparison with a nan difference is false
+    if not difference.is_nan() and difference <= Decimal(repr(float(tolerance or 0))):
+        return Comparison(True, float(difference))
     return Comparison(
-        False, difference, reason="Difference larger than the tolerance" if tolerance else "Values differ"
+        False, float(difference), reason="Difference larger than the tolerance" if tolerance else "Values differ"
     )
+
+
+def _same_number(calculated: Decimal, reference: Decimal, integers: bool) -> bool:
+    """Whether two numbers are equal. Two nans are, and so are two numbers read as the same double precision number.
+
+    The reference was read from the YAML file in double precision, so it can have fewer digits than the calculated
+    value. Integers are read with all their digits.
+    """
+    if calculated.is_nan() or reference.is_nan():
+        return calculated.is_nan() and reference.is_nan()
+    if calculated == reference:
+        return True
+    # Two different numbers can both overflow to infinity, or underflow to zero
+    double = float(calculated)
+    return not integers and double == float(reference) and math.isfinite(double) and double != 0.0

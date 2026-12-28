@@ -6,20 +6,18 @@ are not evaluated.
 """
 
 import hashlib
-import logging
 import os
-import shutil
-import tempfile
 from dataclasses import dataclass, field
 from itertools import islice, zip_longest
 from pathlib import Path
 from typing import Any
 
-from pseudotest.config import TestConfig, yaml
+from pseudotest.config import TestConfig
 from pseudotest.exceptions import ExitCode, UsageError
-from pseudotest.executor import TestExecutor
+from pseudotest.executor import TestExecutor, working_directory
 from pseudotest.formatting import Colors, display_failure_details, display_match_status, indent
 from pseudotest.masks import Mask, load_masks, mask_text
+from pseudotest.report import append_report
 
 SIDES = ("baseline", "candidate")
 
@@ -135,9 +133,15 @@ class ComparisonSummary:
         return bool(to_succeed) and all(result.exit_codes["baseline"] != 0 for result in to_succeed)
 
     @property
+    def nothing_compared(self) -> bool:
+        """Whether an input that should succeed was run, but no input wrote any file."""
+        to_succeed = any(not result.expected_failure for result in self.inputs)
+        return to_succeed and not any(result.outputs or result.differences for result in self.inputs)
+
+    @property
     def passed(self) -> bool:
         """Whether the two builds give the same outputs."""
-        return not self.nothing_ran and all(result.passed for result in self.inputs)
+        return not self.nothing_ran and not self.nothing_compared and all(result.passed for result in self.inputs)
 
     @property
     def exit_code(self) -> int:
@@ -265,9 +269,14 @@ class BuildComparator:
             test_config.validate()
             _check_executables(test_config)
             builds = {"baseline": Path(baseline_directory), "candidate": Path(candidate_directory)}
-            self._run_inputs(
-                test_config, Path(test_file_path).resolve().parent, builds, timeout, preserve_workdir, summary
-            )
+            if builds["baseline"].resolve() == builds["candidate"].resolve():
+                raise UsageError(f"The baseline and the candidate are the same directory: {baseline_directory}")
+            test_directory = Path(test_file_path).resolve().parent
+            for name in test_config.data["Inputs"]:
+                for build in builds.values():
+                    self.executor.check_files(test_config.input_scope(name), Path(name), test_directory, build)
+            with working_directory(preserve_workdir) as root:
+                self._run_inputs(test_config, test_directory, builds, root, timeout, summary)
             self._print_summary(summary)
         else:
             print("Test disabled: skipping test")
@@ -281,53 +290,46 @@ class BuildComparator:
         test_config: TestConfig,
         test_directory: Path,
         builds: dict[str, Path],
+        root: Path,
         timeout: int,
-        preserve_workdir: bool,
         summary: ComparisonSummary,
     ) -> None:
-        """Run and compare every input, adding the outcomes to *summary*."""
-        root = Path(tempfile.mkdtemp(prefix="pseudotest_"))
-        print(f"Using workdir: {root}")
+        """Run and compare every input in the directory *root*, adding the outcomes to *summary*."""
         print("Inputs:")
-        try:
+        for side in SIDES:
+            (root / side).mkdir()
+        for input_name in test_config.data["Inputs"]:
+            scope = test_config.input_scope(input_name)
+            result = InputComparison(input_name, scope.get("ExpectedFailure", False), {})
             for side in SIDES:
-                (root / side).mkdir()
-            for input_name in test_config.data["Inputs"]:
-                scope = test_config.input_scope(input_name)
-                result = InputComparison(input_name, scope.get("ExpectedFailure", False), {})
-                for side in SIDES:
-                    # Both builds run in the same place, as some programs write the path of their working directory
-                    work_dir = (root / side).rename(root / "run")
-                    # Failures are compared, not displayed, so the executor is told to expect them
-                    self.executor.execute(
-                        scope, Path(input_name), test_directory, builds[side], work_dir, True, timeout
-                    )
-                    result.exit_codes[side] = self.executor.exit_code
-                    work_dir.rename(root / side)
-                self._compare_outputs(root, result, (test_directory / input_name).read_bytes())
-                self._display(result)
-                summary.inputs.append(result)
-        finally:
-            if preserve_workdir:
-                logging.debug(f"Preserved working directory: {root}")
-            else:
-                shutil.rmtree(root, ignore_errors=True)
-                logging.debug(f"Removed working directory: {root}")
+                # Both builds run in the same place, as some programs write the path of their working directory
+                work_dir = (root / side).rename(root / "run")
+                execution = self.executor.execute(
+                    scope, Path(input_name), test_directory, builds[side], work_dir, timeout
+                )
+                result.exit_codes[side] = execution.exit_code
+                if execution.error:
+                    print(f"{indent(1)}{input_name}: {side} {execution.error}")
+                work_dir.rename(root / side)
+            self._compare_outputs(root, result)
+            self._display(result)
+            summary.inputs.append(result)
 
-    def _compare_outputs(self, root: Path, result: InputComparison, input_content: bytes) -> None:
+    def _compare_outputs(self, root: Path, result: InputComparison) -> None:
         """Compare the files of the working directories, and add their differences to *result*.
 
         The inputs of a test share a working directory, so a file that both builds left as it was after the previous
-        input is skipped: its differences were reported for the input that made them. The copy of the input, whose
-        original content is *input_content*, is only an output if the program changed it.
+        input is skipped: its differences were reported for the input that made them. The copies of the input and of
+        the extra files are only outputs if the program changed them.
         """
+        files = self.executor.files
         current: dict[str, tuple[str | None, ...]] = {}
         for path in sorted(_output_files(root / "baseline") | _output_files(root / "candidate")):
             contents = [_read_output(root / side / path) for side in SIDES]
-            if path == self.executor.input_copy and contents == [input_content, input_content]:
-                continue
             current[path] = tuple(None if c is None else hashlib.sha256(c).hexdigest() for c in contents)
-            if current[path] == self._previous.get(path):
+            source = files.sources.get(path)
+            is_copy = source is not None and contents == [source.read_bytes()] * len(SIDES)
+            if is_copy or current[path] == self._previous.get(path):
                 continue
             baseline, candidate = contents
             if baseline is not None:
@@ -339,8 +341,8 @@ class BuildComparator:
                 result.differences.append(difference)
         # The next inputs must not see the copy of this one
         for side in SIDES:
-            (root / side / self.executor.input_copy).unlink(missing_ok=True)
-        current.pop(self.executor.input_copy, None)
+            (root / side / files.input_name).unlink(missing_ok=True)
+        current.pop(files.input_name, None)
         self._previous = current
 
     def _display(self, result: InputComparison) -> None:
@@ -367,6 +369,8 @@ class BuildComparator:
         print(f"{indent(1)}Unexpected outcomes: {sum(result.unexpected for result in summary.inputs):-5}")
         if summary.nothing_ran:
             print("No input ran successfully with the baseline: the comparison fails, as it shows nothing")
+        elif summary.nothing_compared:
+            print("No input wrote a file, apart from stdout and stderr: the comparison fails, as it shows nothing")
 
 
 def _check_executables(test_config: TestConfig) -> None:
@@ -408,7 +412,4 @@ def _write_report(report_file: str, test_file_path: str, summary: ComparisonSumm
             "Inputs": inputs,
         }
     }
-    with Path(report_file).open("a") as f:
-        f.write("---\n")
-        yaml.dump(report, f)
-    logging.info(f"Report written to {report_file}")
+    append_report(report_file, report)

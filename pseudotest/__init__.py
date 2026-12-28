@@ -13,7 +13,7 @@ from .cli_compare import main as compare_main
 from .cli_run import main
 from .cli_update import main as update_main
 from .config_updater import UpdateMode
-from .exceptions import ExtractionError
+from .exceptions import ExtractionError, UsageError
 from .formatting import Colors
 from .matchers import register_match_handler
 from .report import ReportWriter
@@ -29,6 +29,7 @@ __all__ = [
     "UpdateMode",
     "register_match_handler",
     "ExtractionError",
+    "UsageError",
     "ReportWriter",
     "Colors",
     "main",

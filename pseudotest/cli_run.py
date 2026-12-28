@@ -9,9 +9,12 @@ registered in the matchers module.
 
 import argparse
 import logging
+import signal
 import sys
+import threading
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 from pseudotest._version import __version__
 from pseudotest.config_updater import UpdateMode
@@ -46,6 +49,29 @@ def _report_error(message: str, verbosity_level: int) -> None:
         traceback.print_exc()
 
 
+@contextmanager
+def _stopped_by_signals() -> Iterator[None]:
+    """Make the requests to end the command, e.g. of a cancelled job, stop the executable that is running too.
+
+    By default, they end the command at once, and its executable, which is not in its process group, goes on.
+    """
+
+    def stop(number: int, _frame: object) -> None:
+        # The exit code that a shell gives to a command ended by a signal
+        sys.exit(128 + number)
+
+    in_main_thread = threading.current_thread() is threading.main_thread()
+    # A signal can be ignored on purpose, e.g. by nohup
+    signals = [s for s in (signal.SIGTERM, signal.SIGHUP) if in_main_thread and signal.getsignal(s) == signal.SIG_DFL]
+    for number in signals:
+        signal.signal(number, stop)
+    try:
+        yield
+    finally:
+        for number in signals:
+            signal.signal(number, signal.SIG_DFL)
+
+
 def handle_errors(run: Callable[[], int], verbosity_level: int) -> int:
     """Call *run* and turn the exceptions it raises into exit codes.
 
@@ -60,7 +86,8 @@ def handle_errors(run: Callable[[], int], verbosity_level: int) -> int:
         Exit code for the process
     """
     try:
-        return run()
+        with _stopped_by_signals():
+            return run()
     except CliError as e:
         _report_error(str(e), verbosity_level)
         return e.exit_code

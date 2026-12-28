@@ -2,7 +2,9 @@
 
 import logging
 import runpy
+import signal
 import sys
+from contextlib import nullcontext
 from unittest.mock import patch
 
 import pytest
@@ -88,6 +90,18 @@ class TestHandleErrors:
         assert handle_errors(run, verbosity_level=2) == ExitCode.INTERNAL
         assert "Traceback" in capsys.readouterr().err
 
+    @pytest.mark.parametrize(("handler", "stopped"), [(signal.SIG_DFL, True), (signal.SIG_IGN, False)])
+    def test_request_to_end(self, handler, stopped):
+        """The command ends with the code of the signal, unless the signal is ignored, e.g. by nohup."""
+        previous = signal.signal(signal.SIGHUP, handler)
+        try:
+            with pytest.raises(SystemExit) if stopped else nullcontext() as exit_info:
+                assert handle_errors(lambda: signal.raise_signal(signal.SIGHUP) or 0, 0) == ExitCode.OK
+            assert not stopped or exit_info.value.code == 128 + signal.SIGHUP
+            assert signal.getsignal(signal.SIGHUP) == handler
+        finally:
+            signal.signal(signal.SIGHUP, previous)
+
     def test_main_reports_missing_test_file(self, tmp_path, caplog):
         assert pseudotest.main([str(tmp_path / "missing.yaml")]) == ExitCode.USAGE
         assert "Test file not found" in caplog.text
@@ -120,6 +134,7 @@ def test_public_api():
         "UpdateMode",
         "register_match_handler",
         "ExtractionError",
+        "UsageError",
     ]:
         assert name in pseudotest.__all__
         assert hasattr(pseudotest, name)

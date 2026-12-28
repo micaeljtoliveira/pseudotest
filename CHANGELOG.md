@@ -5,6 +5,78 @@ All notable changes to `pseudotest` are listed here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+**These changes need a new major version, 2.0.0, as they can make a test that passed fail, or stop with an error.** In
+most cases, such a test was not checking what it seemed to check:
+
+- The whole test file is checked before the first input runs, and mistakes that were ignored are errors: an unknown key
+  such as `Matchs:`, match parameters without a match name, no `Inputs`, two reference parameters in one match, a value
+  of the wrong type, a parameter without effect such as `field` with `count`, or two matches with the same name.
+  Top-level keys used to define YAML anchors must now start with `x-`. ([#19])
+- `yes` and `no` are errors where `true` or `false` is expected. They are strings in YAML 1.2, so `ExpectedFailure: no`
+  meant `true`. ([#19])
+- `ExpectedFailure: true` needs a non-zero exit code. A timeout and an executable that cannot be started are failures.
+  ([#20])
+- A `column` match fails when the column is inside a number, instead of extracting the end of it. Two numbers that touch
+  cannot be told apart from a longer one, so they fail too. ([#21])
+- A reference in quotes is compared as a string, without tolerance; the failure says so when it looks like a number.
+  Remove the quotes to compare numbers. ([#23])
+- Integers are compared with all their digits, and numbers too large for
+  double precision are not all equal. ([#23])
+- A match fails if its file was written by a previous input and not by this one. The new parameter `from_previous: true`
+  allows it. ([#24])
+- `pseudotest-compare` fails when no file was compared, and giving the same directory for both builds is an error.
+  ([#28])
+
+Other changes:
+
+- In the report, the only element of a broadcast match with `match: [name]` is called `name` and not after the match, a
+  match called `1` has a text key, and the elements of several matches with the same names are nested under the names of
+  the matches. ([#27])
+- The executables, the input files and the `ExtraFiles` of all the inputs are checked before the first one runs. ([#19])
+- When it is asked to end (`SIGTERM` or `SIGHUP`), a command stops the executable, removes the working directory, and
+  ends with the code 128 plus that of the signal. ([#29])
+- `pseudotest-update` and `pseudotest` exit with code 3 when a file cannot be written. It was 99. ([#26])
+- The executable has an empty standard input, except with `InputMethod: stdin`. ([#29])
+- A run in which no match is evaluated prints a warning. ([#19])
+- `pseudotest-update -o FILE` always writes `FILE`. ([#26])
+
+### Added
+
+- `UsageError` can be imported from `pseudotest`. ([#30])
+- The package has type annotations that type checkers can use. ([#31])
+
+### Fixed
+
+- A tolerance of one unit in the last printed digit accepts such a difference: `1.1` and `1.0` did not match with
+  `tol: 0.1`. ([#22])
+- Integers can be compared with a small tolerance, e.g. one inherited from a group. ([#22])
+- `value: true` matches the usual spellings of a boolean, including `T` and `.TRUE.`. ([#23])
+- Complex magnitudes accept Fortran exponents, and do not overflow. ([#25])
+- `pseudotest-update`: ([#26])
+    - writes a reference with enough digits for the match to pass; `-42.53434` replaced `-42.5` as `-42.5`;
+    - keeps the tolerances of the elements that pass when a broadcast match inherits a list of them;
+    - keeps a list of one element, the indentation of the file, a leading `---`, and zeros such as `0.00E+00`;
+    - does not replace a number with `nan`, or a Fortran number such as `1.5D+00` with a quoted one;
+    - does not change a list of tolerances that other matches share with an anchor;
+    - gives a tolerance that suits all the inputs sharing a match;
+    - warns about references that it does not update, because they are inherited or shared by inputs with different
+      values;
+    - accepts a list for `protected`;
+    - updates the test file even if the report cannot be written.
+- The report has the calculated values with all their digits, and the inherited parameters in a fixed order. ([#27])
+- `pseudotest-compare` does not report unchanged `ExtraFiles` as outputs. ([#28])
+- A timeout also stops the processes started by the executable. ([#29])
+- Read-only `ExtraFiles` can be used with several inputs. ([#29])
+
+### Documentation
+
+- The guides describe the exit code of `pseudotest-update`, booleans in YAML 1.2, and how to use a new match type from
+  the command line. ([#30])
+
+## [1.1.0] - 2026-12-27
+
 ### Added
 
 - `pseudotest-compare` runs a test with two builds, the baseline and the candidate, and checks that they write the same
@@ -160,7 +232,22 @@ First release:
 - YAML reports.
 - `pseudotest-update` to update tolerances or reference values in place.
 
-[Unreleased]: https://github.com/micaeljtoliveira/pseudotest/compare/v1.0.0...HEAD
+[#19]: https://github.com/micaeljtoliveira/pseudotest/issues/19
+[#20]: https://github.com/micaeljtoliveira/pseudotest/issues/20
+[#21]: https://github.com/micaeljtoliveira/pseudotest/issues/21
+[#22]: https://github.com/micaeljtoliveira/pseudotest/issues/22
+[#23]: https://github.com/micaeljtoliveira/pseudotest/issues/23
+[#24]: https://github.com/micaeljtoliveira/pseudotest/issues/24
+[#25]: https://github.com/micaeljtoliveira/pseudotest/issues/25
+[#26]: https://github.com/micaeljtoliveira/pseudotest/issues/26
+[#27]: https://github.com/micaeljtoliveira/pseudotest/issues/27
+[#28]: https://github.com/micaeljtoliveira/pseudotest/issues/28
+[#29]: https://github.com/micaeljtoliveira/pseudotest/issues/29
+[#30]: https://github.com/micaeljtoliveira/pseudotest/issues/30
+[#31]: https://github.com/micaeljtoliveira/pseudotest/issues/31
+
+[Unreleased]: https://github.com/micaeljtoliveira/pseudotest/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/micaeljtoliveira/pseudotest/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/micaeljtoliveira/pseudotest/compare/v0.3.1...v1.0.0
 [0.3.1]: https://github.com/micaeljtoliveira/pseudotest/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/micaeljtoliveira/pseudotest/compare/v0.2.0...v0.3.0

@@ -33,9 +33,11 @@ coverage at 100%.
 ```
 CLI (cli_run.py / cli_update.py)        argument parsing, logging, error handling (handle_errors)
   └─> PseudoTestRunner.run()            runner.py: one working directory shared by the inputs, run in order
-        ├─> TestConfig                  config.py: YAML loading and validation, scopes, broadcast
+        ├─> TestConfig                  config.py: YAML loading, validation and writing, scopes, broadcast
+        │     └─> schema.py             keys, match parameters and the values they accept
+        ├─> parse_matches()             match_tree.py: groups and leaf matches, with inherited parameters
         ├─> TestExecutor.execute()      executor.py: file staging, subprocess, MPI launcher, timeout
-        └─> run_matches()               walk of the match tree: groups and leaf matches
+        └─> run_matches()               evaluation of the match tree
               ├─> matchers.match()      handlers (work_dir, params) -> (calculated, reference_key)
               ├─> comparator.compare()  pure numeric/string comparison, tolerance vs printed precision
               ├─> formatting            display of the results
@@ -47,7 +49,8 @@ CLI (cli_run.py / cli_update.py)        argument parsing, logging, error handlin
   inputs with `TestExecutor`, once per build, and compares the files, after hiding the text of the masks (`masks.py`).
 - `run()` returns a `RunSummary` (`results.py`), holding the `MatchResult` of every match; the entry points exit with
   its `exit_code`.
-- Errors in a test file or in the files it refers to raise `UsageError` (exit code 2), reported in one line. A value
+- Errors in a test file or in the files it refers to raise `UsageError` (exit code 2), reported in one line. The test
+  file is checked as a whole before anything runs, so that no mistake is ignored: a new key goes in `schema.py`. A value
   that cannot be extracted is not an error: handlers raise `ExtractionError`, and the match fails with the reason.
 - `ruamel.yaml` round-trips the test files, so that `pseudotest-update` keeps their comments and formatting.
 
