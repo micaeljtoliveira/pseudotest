@@ -55,7 +55,7 @@ class PseudoTestRunner:
         Args:
             nodes: Matches and groups of matches, as returned by :func:`~pseudotest.match_tree.parse_matches`
             work_dir: Working directory where output files are located
-            left_files: Files of the working directory left by the previous inputs
+            left_files: Files that were in the working directory before the input ran
             indent_level: Nesting level for output display
             test_dir: Directory of the test file, containing the reference files
             groups: Names of the groups containing the matches
@@ -111,7 +111,6 @@ class PseudoTestRunner:
             return {"Enabled": False}
 
         expected_failure = input_scope.get("ExpectedFailure", False)
-        left_files = LeftFiles(work_dir)
 
         # Delegate execution to the executor (DIP)
         execution = self.executor.execute(
@@ -140,7 +139,7 @@ class PseudoTestRunner:
             first = self.summary.total_matches
             # Parsed again for each input, as an update can have changed the matches shared by the inputs
             nodes = self._parse_matches(test_config, input_filename)
-            input_report["Matches"] = self.run_matches(nodes, work_dir, left_files, test_dir=test_directory)
+            input_report["Matches"] = self.run_matches(nodes, work_dir, execution.left_files, test_dir=test_directory)
             result.match_results = self.summary.match_results[first:]
 
         return input_report
@@ -170,6 +169,9 @@ class PseudoTestRunner:
 
         Returns:
             The summary of the run, whose ``exit_code`` is the exit code of the command running the test
+
+        Raises:
+            UsageError: If something is wrong in the test file or in the files it uses, or if no input is selected
         """
         self.updater = MatchUpdater(update_mode) if update_mode else None
 
@@ -185,20 +187,19 @@ class PseudoTestRunner:
             test_config.validate()
             test_directory = test_config_file.resolve().parent
             with load_plugins(test_directory / name for name in test_config.data.get("Plugins", [])):
-                for input_filename in test_config.data["Inputs"]:
-                    check_reference_files(self._parse_matches(test_config, input_filename), test_directory)
-                for input_filename in test_config.select_inputs(inputs):
-                    self.executor.check_files(
-                        test_config.input_scope(input_filename),
-                        Path(input_filename),
-                        test_directory,
-                        Path(executable_directory),
-                    )
+                matches = {name: self._parse_matches(test_config, name) for name in test_config.data["Inputs"]}
+                selected = test_config.select_inputs(inputs)
+                for name in selected:
+                    input_scope = test_config.input_scope(name)
+                    # The files of a disabled input can be missing
+                    if input_scope.get("Enabled", True):
+                        self.executor.check_files(input_scope, Path(name), test_directory, Path(executable_directory))
+                        check_reference_files(matches[name], test_directory)
 
                 with working_directory(preserve_workdir) as work_dir:
                     print("Inputs:")
                     # All the inputs run in the same working directory
-                    for input_filename in test_config.select_inputs(inputs):
+                    for input_filename in selected:
                         report_inputs[input_filename] = self._run_input(
                             test_config,
                             input_filename,

@@ -440,10 +440,32 @@ class TestExecution:
         assert result.rc == ExitCode.TEST_FAILURE
         assert status_line(result.out, "a") == "OK"
         assert status_line(result.out, "b") == "FAIL"
-        assert "The file was written by a previous input" in result.out
+        assert "The file was not written by this input" in result.out
 
         config(", from_previous: true")
         assert ws.run().rc == ExitCode.OK
+
+    @pytest.mark.parametrize(
+        ("script", "rc"), [("exit 0", ExitCode.TEST_FAILURE), ("echo '1 2' > spectrum.dat", ExitCode.OK)]
+    )
+    def test_extra_file_is_not_an_output(self, ws, script, rc):
+        """The copy of a reference file would match it, although nothing was written."""
+        ws.executable(f"#!/bin/sh\n{script}\n")
+        ws.input("spectrum.dat", "1 2\n")
+        ws.config(
+            """
+            Name: Test
+            Executable: mock.py
+            ExtraFiles: ['*.dat']
+            Inputs:
+              input.txt:
+                Matches:
+                  table: {file: spectrum.dat, reference_file: spectrum.dat}
+            """
+        )
+        result = ws.run()
+        assert result.rc == rc
+        assert ("copied from 'ExtraFiles'" in result.out) == (rc != ExitCode.OK)
 
     def test_file_written_again_is_not_that_of_a_previous_input(self, ws):
         ws.executable("#!/bin/sh\necho 'E 1' > out\n")
@@ -642,3 +664,33 @@ class TestMPI:
         )
         assert ws.run().rc == ExitCode.OK
         assert record.read_text() == "-np 4"
+
+
+def test_arguments_as_written(ws):
+    ws.executable('#!/bin/sh\necho "$1 $2 $V"\n')
+    ws.config(
+        """
+        Name: Test
+        Executable: mock.py
+        Arguments: [007, 0x10]
+        Environment: {V: 0012}
+        Inputs:
+          input.txt:
+            Matches:
+              text: {file: stdout, grep: 007 0x10 0012, count: 1}
+        """
+    )
+    assert ws.run().rc == ExitCode.OK
+
+
+def test_regex_does_not_see_the_end_of_the_line(ws):
+    ws.mock({"out": "a\nb \n"})
+    ws.matches(r"spaces: {file: out, regex: '\s+$', count: 1}")
+    assert ws.run().rc == ExitCode.OK
+
+
+@pytest.mark.parametrize(("field", "value"), [(1, "1.0"), (2, "2.0"), (1, "(1.0")])
+def test_part_of_a_complex_number(ws, field, value):
+    ws.mock({"out": "(1.0,2.0)\n"})
+    ws.matches(f"part: {{file: out, line: 1, field: {field}, value: {value}}}")
+    assert ws.run().rc == ExitCode.OK

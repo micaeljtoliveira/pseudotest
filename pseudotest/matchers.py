@@ -8,6 +8,7 @@ New match types can be added by registering a handler function via ``register_ma
 
 import math
 import re
+import sys
 from collections import ChainMap
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
@@ -16,11 +17,11 @@ from itertools import chain
 from pathlib import Path
 from typing import Any
 
-from pseudotest.comparator import absolute_tolerance, compare, parse_number
+from pseudotest.comparator import absolute_tolerance, compare, complex_part, parse_number
 from pseudotest.exceptions import ExtractionError, UsageError
 from pseudotest.left_files import LeftFiles
 from pseudotest.results import MatchResult
-from pseudotest.schema import check_match_parameters
+from pseudotest.schema import check_match_parameters, drop_overridden
 from pseudotest.tables import find_table_difference
 from pseudotest.value_extractors import (
     extract_column_from_line,
@@ -41,6 +42,9 @@ MatchHandler = Callable[[Path, ChainMap[str, Any]], tuple[str, str]]
 # Handlers registered by users, which are evaluated before the built-in ones
 _MATCH_HANDLERS: list[tuple[MatchPredicate, MatchHandler]] = []
 _BUILTIN_MATCH_HANDLERS: list[tuple[MatchPredicate, MatchHandler]] = []
+
+# Names of the modules that registered handlers
+REGISTERING_MODULES: set[str] = set()
 
 # Accumulated key sets. These are populated by register_match_handler()
 RESERVED_KEYS: set[str] = set()
@@ -102,15 +106,16 @@ def register_match_handler(
                             (added to :data:`NON_UPDATABLE_KEYS`).
     """
     _MATCH_HANDLERS.append((predicate, handler))
+    REGISTERING_MODULES.add(sys._getframe(1).f_globals.get("__name__", ""))
     _register_keys(keys, reference_keys, internal_keys, non_updatable_keys)
 
 
 @contextmanager
 def preserve_registry() -> Iterator[None]:
-    """Forget, at the end, the match handlers and the keys registered inside this context."""
+    """Forget, at the end, the match handlers, their modules and the keys registered inside this context."""
     handlers = list(_MATCH_HANDLERS)
     # Restored in place, as other modules hold references to them
-    key_sets = [RESERVED_KEYS, REFERENCE_KEYS, INTERNAL_KEYS, NON_UPDATABLE_KEYS]
+    key_sets = [REGISTERING_MODULES, RESERVED_KEYS, REFERENCE_KEYS, INTERNAL_KEYS, NON_UPDATABLE_KEYS]
     saved = [set(key_set) for key_set in key_sets]
     try:
         yield
@@ -195,7 +200,9 @@ def handle_file_matches(work_dir: Path, params: ChainMap[str, Any]) -> tuple[str
 def _pattern(params: ChainMap[str, Any]) -> tuple[str, Callable[[str], object]]:
     """Return the text or the regular expression to search for, and the function searching for it in a line."""
     if "regex" in params:
-        return params["regex"], re.compile(params["regex"]).search
+        # Without the end of the line, which '\\s' would match
+        search = re.compile(params["regex"]).search
+        return params["regex"], lambda line: search(line.removesuffix("\n"))
     text = params["grep"]
     return text, lambda line: text in line
 
@@ -242,7 +249,7 @@ def _extract_field(line: str, field: int, reference_key: str) -> str:
 
 def _extract_group(line: str, regex: str) -> str:
     """Return the text of the first group of *regex*, which is found in *line*."""
-    found = re.search(regex, line)
+    found = re.search(regex, line.removesuffix("\n"))
     text = found.group(1) if found else None
     if text is None:
         raise ExtractionError(f"The group of '{regex}' is not in line '{line.strip()}'", "value")
@@ -273,7 +280,8 @@ def handle_content_matches(lines: list[str], params: ChainMap[str, Any]) -> tupl
 
     # Extract the value based on field, column, or field_re/field_im
     if "field" in params:
-        return _extract_field(line, params["field"], "value"), "value"
+        text = _extract_field(line, params["field"], "value")
+        return complex_part(text) if parse_number(params.get("value")) is not None else text, "value"
 
     if "column" in params:
         value = extract_column_from_line(line, params["column"])
@@ -288,28 +296,37 @@ def handle_content_matches(lines: list[str], params: ChainMap[str, Any]) -> tupl
 
     real_field = _extract_field(line, params["field_re"], "value")
     imag_field = _extract_field(line, params["field_im"], "value")
-    # Fortran writes a complex number as (1.0,2.0), which is split at the comma
-    real_part, imag_part = parse_number(real_field.lstrip("(")), parse_number(imag_field.rstrip(")"))
+    real_part, imag_part = parse_number(complex_part(real_field)), parse_number(complex_part(imag_field))
     if real_part is None or imag_part is None:
         raise ExtractionError(f"'{real_field}' and '{imag_field}' are not both numbers", "value")
     # Unlike the square root of the sum of the squares, hypot does not overflow
     return str(math.hypot(real_part, imag_part)), "value"
 
 
-def _read_lines(path: Path) -> list[str]:
-    """Return the lines of a file, which are read again only if it changed, as many matches can read the same file."""
+def _read_lines(path: Path, errors: str = "replace") -> list[str]:
+    """Return the lines of a file, which are read again only if it changed, as many matches can read the same file.
+
+    Args:
+        path: File to read
+        errors: What to do with the bytes that are not valid UTF-8, as for :func:`open`
+    """
     status = path.stat()
-    return _read_version(path, status.st_ino, status.st_ctime_ns, status.st_size)
+    return _read_version(path, errors, status.st_ino, status.st_ctime_ns, status.st_size)
 
 
 @lru_cache(maxsize=4)
-def _read_version(path: Path, *_version: int) -> list[str]:
+def _read_version(path: Path, errors: str, *_version: int) -> list[str]:
     """Return the lines of a version of a file, identified by its inode, the date of its last change and its size.
 
     A program can set the date of the content, but not that of the change of the inode.
     """
-    with path.open("r", errors="replace") as f:
+    with path.open("r", errors=errors) as f:
         return f.readlines()
+
+
+def read_table(path: Path) -> list[str]:
+    """Return the lines of a table, in which different invalid bytes stay different."""
+    return _read_lines(path, "backslashreplace")
 
 
 def _handle_content_from_file(work_dir: Path, params: ChainMap[str, Any]) -> tuple[str, str]:
@@ -338,9 +355,9 @@ def handle_table_matches(work_dir: Path, params: ChainMap[str, Any], test_dir: P
         ExtractionError: If the file cannot be read, or differs from the reference file
     """
     file, reference_file = params["file"], params["reference_file"]
-    reference = _read_lines(test_dir / reference_file)
+    reference = read_table(test_dir / reference_file)
     try:
-        calculated = _read_lines(work_dir / file)
+        calculated = read_table(work_dir / file)
     except OSError as e:
         raise _cannot_read(file, e, "reference_file") from e
 
@@ -404,8 +421,8 @@ def find_handler(name: str, params: ChainMap[str, Any]) -> MatchHandler:
     raise UsageError(f"Match '{name}' requires a 'file' or 'directory' parameter")
 
 
-def check_parameters(params: ChainMap[str, Any], path: str, own_keys: Collection[str] = ()) -> None:
-    """Check the parameters of a match, before anything is run.
+def check_parameters(params: ChainMap[str, Any], path: str, own_keys: Collection[str] = ()) -> ChainMap[str, Any]:
+    """Check the parameters of a match, before anything is run, and return those to use.
 
     Only the parameters of the built-in match types are known, so a registered handler checks its own.
 
@@ -414,16 +431,21 @@ def check_parameters(params: ChainMap[str, Any], path: str, own_keys: Collection
         path: Location of the match in the test file, for the error messages
         own_keys: Parameters written in the match itself, which must have an effect
 
+    Returns:
+        The parameters without the inherited ones that the match itself replaces, e.g. 'grep' if it has a 'regex'
+
     Raises:
         UsageError: If no handler accepts the parameters, or they are invalid
     """
     handler = find_handler(path, params)
     if any(handler is builtin for _, builtin in _BUILTIN_MATCH_HANDLERS):
+        params = drop_overridden(params, own_keys)
         check_match_parameters(params, path, own_keys)
+    return params
 
 
 def _is_left_over(params: ChainMap[str, Any], work_dir: Path, left_files: LeftFiles) -> bool:
-    """Whether the match checks a file written by a previous input, without saying so with 'from_previous'."""
+    """Whether the match checks a file that the input did not write, without saying so with 'from_previous'."""
     if params.get("from_previous"):
         return False
     if "directory" in params:
@@ -446,7 +468,7 @@ def match(
         name: Name of the match
         params: Configuration parameters (target, match type, expected value, …)
         work_dir: Working directory containing the target files
-        left_files: Files of the working directory left by the previous inputs
+        left_files: Files that were in the working directory before the input ran
         test_dir: Directory of the test file, containing the reference files
 
     Returns:
@@ -461,7 +483,7 @@ def match(
     try:
         if left_files and _is_left_over(params, work_dir, left_files):
             raise ExtractionError(
-                "The file was written by a previous input, and not by this one: "
+                "The file was not written by this input, but by a previous one or copied from 'ExtraFiles': "
                 "use 'from_previous: true' if this is intended",
                 next((key for key in params if key in REFERENCE_KEYS), None),
             )

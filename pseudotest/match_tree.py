@@ -14,7 +14,8 @@ from ruamel.yaml.comments import CommentedMap
 
 from pseudotest.config import broadcast_params
 from pseudotest.exceptions import UsageError
-from pseudotest.matchers import RESERVED_KEYS, check_parameters
+from pseudotest.matchers import RESERVED_KEYS, check_parameters, read_table
+from pseudotest.tables import has_values
 
 
 @dataclass
@@ -113,8 +114,8 @@ def _parse_match(name: str, definition: Any, inherited: dict[str, Any], scope_pa
     own_keys = [key for key, _ in definition.non_merged_items()] if isinstance(definition, CommentedMap) else definition
     elements: list[tuple[str, ChainMap[str, Any]]] = []
     param_sets = broadcast_params(combined)
-    for i, params in enumerate(param_sets):
-        check_parameters(params, path, own_keys)
+    for i, all_params in enumerate(param_sets):
+        params = check_parameters(all_params, path, own_keys)
         # Elements are named by the 'match' list, or by their index if there are several
         element_name = str(params["match"]) if "match" in params else name if len(param_sets) == 1 else f"{name}[{i}]"
         if any(element_name == other for other, _ in elements):
@@ -124,15 +125,20 @@ def _parse_match(name: str, definition: Any, inherited: dict[str, Any], scope_pa
 
 
 def check_reference_files(nodes: list[MatchGroup | MatchLeaf], test_dir: Path) -> None:
-    """Check that the reference files of a tree of matches are in the directory of the test file.
+    """Check that the reference files of a tree of matches are in the directory of the test file, with values.
 
     Raises:
-        UsageError: If a file is missing
+        UsageError: If a file is missing, or has nothing to compare
     """
     for node in nodes:
         if isinstance(node, MatchGroup):
             check_reference_files(node.children, test_dir)
             continue
         for _, params in node.elements:
-            if "reference_file" in params and not (test_dir / params["reference_file"]).is_file():
-                raise UsageError(f"Reference file not found: {test_dir / params['reference_file']}")
+            if "reference_file" not in params:
+                continue
+            file = test_dir / params["reference_file"]
+            if not file.is_file():
+                raise UsageError(f"Reference file not found: {file}")
+            if not has_values(read_table(file)):
+                raise UsageError(f"Reference file has no values: {file}")

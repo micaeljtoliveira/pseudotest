@@ -90,11 +90,13 @@ the number of MPI processes (`Processors`), and whether the executable must fail
   directory, one after the other, in the order they are listed. Files written by an input are still there for the
   next ones, e.g. to restart from a previous calculation.
 - **Files of a previous input are not outputs.** A match fails if its file was written by a previous input and not by
-  the one being checked. Otherwise, a program that writes nothing would pass with the files of the previous input. Add
-  `from_previous: true` to a match, or to a group, to check such a file on purpose. Files reached by a symbolic link
-  outside the working directory are not recognised. `count_files` counts all the files.
+  the one being checked, or if it is the copy of an extra file that the program did not change. Otherwise, a program
+  that writes nothing would pass with these files. Add `from_previous: true` to a match, or to a group, to check such a
+  file on purpose. Files reached by a symbolic link outside the working directory are not recognised. `count_files`
+  counts all the files.
 - **Files are copied flat.** The input file and the `ExtraFiles`, given relative to the directory of the test file,
-  are copied into the working directory under their file names, without their directories.
+  are copied into the working directory under their file names, without their directories. Two different files with the
+  same name are an error, as one would replace the other.
 - **The input file is removed after its run**, whatever the input method, so that it is not mistaken for an output.
 - **Standard output and error** are written to the files `stdout` and `stderr` of the working directory, which each
   input overwrites. Use `file: stdout` to check the standard output. The standard input is empty, except with
@@ -141,9 +143,13 @@ Inputs:
     Matches: ...
 ```
 
+The arguments are passed as they are written, e.g. `007`. They can only be placed before the input file: with
+`InputMethod: rename`, the input file is not on the command line, and its name can be anywhere in `Arguments`.
+
 `ExtraFiles` can name files, directories, which are copied with their contents, and patterns. `Timeout` is the timeout
-of an input, for which `--timeout` is the default. `ExpectedFailure: true` accepts any non-zero exit code, including
-that of a crash, so prefer the exact one if the program documents it.
+of an input. It always replaces `--timeout`, which is only the default, so that a long input does not need a longer
+timeout for all the others. `ExpectedFailure: true` accepts any non-zero exit code, including that of a crash, so prefer
+the exact one if the program documents it.
 
 ### Avoiding repetition with scopes
 
@@ -287,7 +293,8 @@ Fermi energy:
   value: 5.31
 ```
 
-`regex` can also only select the line, with `field`, `column`, `count` or `occurrence` as for `grep`.
+`regex` can also only select the line, with `field`, `column`, `count` or `occurrence` as for `grep`. The end of the
+line is not part of the text searched, so `regex: '\s+$'` with `count: 0` checks that there are no trailing spaces.
 
 ### Extract a field from a given line
 
@@ -390,11 +397,14 @@ Intensity:
   rtol: 1e-3
 ```
 
-The two files must have the same lines and fields. Spacing, empty lines, and lines starting with `#` are ignored. A
-failure gives the number of values that differ, the largest difference, and the first of them:
+The two files must have the same lines and fields. Spacing, empty lines, lines starting with `#`, and the parentheses of
+complex numbers are ignored. The reference file must have at least one value. A failure gives the number of values that
+differ, the largest difference, and the first of them:
 
-``` 'spectrum.dat' differs from 'reference/spectrum.dat': 2 values differ, by up to 0.01. The first one is in line 3,
-field 2: 0.71 instead of 0.70 (Difference larger than the tolerance) ```
+```
+'spectrum.dat' differs from 'reference/spectrum.dat': 2 values differ, by up to 0.01. The first one is in line 3,
+field 2: 0.71 instead of 0.70 (Difference larger than the tolerance)
+```
 
 `pseudotest-update` does not change these matches or the reference file. To update it, run the test with `-p` and copy
 the new file from the working directory.
@@ -509,9 +519,10 @@ def read_dataset(work_dir, params):
 register_match_handler(lambda params: "dataset" in params, read_dataset, keys={"dataset"})
 ```
 
-The match types are only available to the test file that lists them. See
-[Adding a new match type](developer-guide.md#adding-a-new-match-type) for the details. A plugin is a program, like the
-executable: only run test files that you trust.
+A plugin can import installed packages and the Python files next to it. The match types are only available to the test
+file that lists them. An installed package can also register match types when it is imported by the plugin itself, or by
+a file next to it. See [Adding a new match type](developer-guide.md#adding-a-new-match-type) for the details. A plugin
+is a program, like the executable: only run test files that you trust.
 
 ### When a value cannot be extracted
 
@@ -557,8 +568,12 @@ forces:
   tol: 1e-6      # or <= 1e-6
   match: [x, y, z]
   field: [2, 3, 4]
-  value: [152.31, 0.0215, 0.0]
+  value: [152.3104, 0.021534, 0.000000]
 ```
+
+The tolerance of a small value is small too, and the program must print enough digits for it: with `rtol: 1e-3`, a value
+printed as `0.02` fails as an unreliable comparison, as its last digit is larger than the tolerance `2e-5`. Use a larger
+`tol` or `rtol` for such values.
 
 A failed numeric comparison shows the details:
 
@@ -678,8 +693,9 @@ pseudotest test.yaml -D ./bin -i 'water_*' -i methane.in
 Several test files run one after the other, and are listed with their outcomes at the end. `--junit` writes a report
 that GitLab, Jenkins and other continuous integration systems can display.
 
-`-i` only runs the inputs whose names match a pattern. To always skip an input, add `Enabled: false` to it. As the
-inputs share the working directory, one that reads the files of a previous input needs it to run too.
+`-i` only runs the inputs whose names match a pattern. To always skip an input, add `Enabled: false` to it. At the top
+of the test file, `Enabled: false` skips the whole file, and an input cannot change that. As the inputs share the
+working directory, one that reads the files of a previous input needs it to run too.
 
 ### Inspecting failures
 

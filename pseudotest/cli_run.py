@@ -19,7 +19,7 @@ from pathlib import Path
 
 from pseudotest._version import __version__
 from pseudotest.config_updater import UpdateMode
-from pseudotest.exceptions import CliError, ExitCode
+from pseudotest.exceptions import CliError, ExitCode, Interrupted, NoInputError
 from pseudotest.formatting import Colors, display_match_status, indent
 from pseudotest.junit import TestFileResult, write_junit
 from pseudotest.runner import PseudoTestRunner
@@ -61,7 +61,7 @@ def _stopped_by_signals() -> Iterator[None]:
 
     def stop(number: int, _frame: object) -> None:
         # The exit code that a shell gives to a command ended by a signal
-        sys.exit(128 + number)
+        raise Interrupted(128 + number)
 
     in_main_thread = threading.current_thread() is threading.main_thread()
     # A signal can be ignored on purpose, e.g. by nohup
@@ -76,7 +76,10 @@ def _stopped_by_signals() -> Iterator[None]:
 
 
 def handle_errors(
-    run: Callable[[], int], verbosity_level: int, on_error: Callable[[str], None] = lambda message: None
+    run: Callable[[], int],
+    verbosity_level: int,
+    on_error: Callable[[str], None] = lambda message: None,
+    prefix: str = "",
 ) -> int:
     """Call *run* and turn the exceptions it raises into exit codes.
 
@@ -87,6 +90,7 @@ def handle_errors(
         run: Callable running the tests and returning the exit code
         verbosity_level: 0=WARNING, 1=INFO, 2+=DEBUG
         on_error: Called with the message of the error, if any
+        prefix: Start of the logged messages, e.g. the test file
 
     Returns:
         Exit code for the process
@@ -96,12 +100,16 @@ def handle_errors(
             return run()
     except CliError as e:
         on_error(str(e))
-        _report_error(str(e), verbosity_level)
+        _report_error(f"{prefix}{e}", verbosity_level)
         return e.exit_code
-    except Exception as e:
-        on_error(f"internal error: {e}")
+    except Interrupted:
+        raise
+    except (Exception, SystemExit) as e:
+        # Nothing should exit by itself, e.g. a match handler, as the command could then succeed
+        message = f"internal error: {'unexpected exit with code ' if isinstance(e, SystemExit) else ''}{e}"
+        on_error(message)
         hint = "" if verbosity_level >= 2 else " (use -vv for the traceback)"
-        _report_error(f"internal error: {e}{hint}", verbosity_level)
+        _report_error(f"{prefix}{message}{hint}", verbosity_level)
         return ExitCode.INTERNAL
 
 
@@ -162,7 +170,11 @@ def add_common_arguments(
 
 
 def run_test(
-    test_file: str, args: argparse.Namespace, update_mode: UpdateMode | None = None, update_output: str | None = None
+    test_file: str,
+    args: argparse.Namespace,
+    update_mode: UpdateMode | None = None,
+    update_output: str | None = None,
+    prefix: str = "",
 ) -> TestFileResult:
     """Run a test file with the options of the parsed command-line *args*.
 
@@ -171,29 +183,36 @@ def run_test(
         args: Command-line arguments, as added by :func:`add_common_arguments`
         update_mode: Update mode of ``pseudotest-update``
         update_output: Path where ``pseudotest-update`` writes the updated test file
+        prefix: Start of the messages of the errors
 
     Returns:
-        The outcome of the run, with the error that stopped it, if any
+        The outcome of the run, with the error that stopped it, if any. It has neither a summary nor an error if the
+        ``--input`` option selects no input.
     """
     result = TestFileResult(test_file, ExitCode.OK)
 
     def run() -> int:
-        result.summary = PseudoTestRunner().run(
-            test_file,
-            args.directory,
-            preserve_workdir=args.preserve,
-            timeout=args.timeout,
-            report_file=args.report,
-            update_mode=update_mode,
-            update_output=update_output,
-            inputs=args.inputs,
-        )
+        try:
+            result.summary = PseudoTestRunner().run(
+                test_file,
+                args.directory,
+                preserve_workdir=args.preserve,
+                timeout=args.timeout,
+                report_file=args.report,
+                update_mode=update_mode,
+                update_output=update_output,
+                inputs=args.inputs,
+            )
+        except NoInputError:
+            # Only an error if the other test files have no such input either, see run_tests()
+            print("No input selected: skipping test")
+            return ExitCode.OK
         return result.summary.exit_code
 
     def set_error(message: str) -> None:
         result.error = message
 
-    result.exit_code = handle_errors(run, args.verbose, set_error)
+    result.exit_code = handle_errors(run, args.verbose, set_error, prefix)
     return result
 
 
@@ -205,13 +224,17 @@ def run_tests(
 ) -> list[TestFileResult]:
     """Run test files, see :func:`run_test`, and check that the patterns of the ``--input`` option select an input."""
     setup_logging(args.verbose)
-    results = [run_test(test_file, args, update_mode, update_output) for test_file in test_files]
-    summaries = [result.summary for result in results]
-    if args.inputs and all(summary and summary.enabled and not summary.inputs for summary in summaries):
-        results[0].error = f"No input matches {' or '.join(map(repr, args.inputs))}"
-        results[0].summary = None
-        results[0].exit_code = ExitCode.USAGE
-        logging.error(results[0].error)
+    results = [
+        run_test(test_file, args, update_mode, update_output, f"{test_file}: " if len(test_files) > 1 else "")
+        for test_file in test_files
+    ]
+    unselected = [result for result in results if result.summary is None and result.error is None]
+    if unselected and not any(result.summary and result.summary.inputs for result in results):
+        message = f"No input matches {' or '.join(map(repr, args.inputs))}"
+        logging.error(message)
+        for result in unselected:
+            result.error = message
+            result.exit_code = ExitCode.USAGE
     return results
 
 

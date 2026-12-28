@@ -229,6 +229,10 @@ class TestCheckParameters:
             # Values of the wrong type
             ({**VALUE, "occurrence": 0}, "'occurrence' must be an integer other than 0"),
             ({"file": "f", "regex": "(", "value": 1}, "'regex' must be a valid regular expression"),
+            (
+                {"file": "f", "regex": "E{9999999999999999}", "value": 1},
+                "'regex' must be a valid regular expression",
+            ),
             ({"file": "f", "regex": 1, "value": 1}, "'regex' must be a valid regular expression"),
             ({"directory": "d", "file_is_present": 42}, "'file_is_present' must be a string"),
             ({**VALUE, "grep": 10}, "'grep' must be a string"),
@@ -245,7 +249,25 @@ class TestCheckParameters:
     )
     def test_invalid(self, params, message):
         with pytest.raises(UsageError, match=f"Match 'energy'.*{message}"):
-            check_parameters(ChainMap(params), "energy")
+            check_parameters(ChainMap(params), "energy", list(params))
+
+    @pytest.mark.parametrize(
+        ("own", "inherited", "used"),
+        [
+            ({"regex": "E"}, {"grep": "E", "field": 1}, {"regex", "field"}),
+            ({"grep": "E"}, {"regex": "(E)", "field": 1}, {"grep", "field"}),
+            # The group of the expression is a way to extract a value
+            ({"regex": "E(.)"}, {"field": 1}, {"regex"}),
+            ({"regex": "E(.)", "field": 2}, {"field": 1}, {"regex", "field"}),
+            ({"regex": "E(.)", "field": 2}, {"column": 1}, {"regex", "field"}),
+            ({"field_re": 1, "field_im": 2}, {"field": 1, "grep": "E"}, {"field_re", "field_im", "grep"}),
+            ({"line": 2, "field": 1}, {"occurrence": -1}, {"line", "field"}),
+            ({"field": 1}, {"grep": "E", "occurrence": -1}, {"grep", "field", "occurrence"}),
+        ],
+    )
+    def test_own_parameters_replace_inherited_ones(self, own, inherited, used):
+        params = ChainMap({**own, "value": 1}, {**inherited, "file": "f"})
+        assert set(check_parameters(params, "energy", [*own, "value"])) == {*used, "value", "file"}
 
     def test_registered_match_type(self, restore_match_registry):
         """A registered match type can give another meaning to a parameter."""

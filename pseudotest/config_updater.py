@@ -29,6 +29,7 @@ from pseudotest.comparator import (
     BOOL_STRINGS,
     QUOTED_NUMBER,
     QUOTED_STRINGS,
+    absolute_tolerance,
     compare,
     get_precision,
     is_boolean,
@@ -130,7 +131,9 @@ def _new_reference(result: MatchResult, reference: Any) -> Any:
     if isinstance(reference, float) and math.isfinite(reference) and math.isfinite(parse_number(calculated) or 0.0):
         formatted = format_like(calculated, reference)
         difference = compare(calculated, formatted).difference
-        if difference is not None and difference <= (result.tolerance or 0.0):
+        # A relative tolerance changes with the reference
+        tolerance = absolute_tolerance(result.params.get("tol"), result.params.get("rtol"), formatted) or 0.0
+        if difference is not None and difference <= tolerance:
             return formatted
     return cast_like(calculated, reference)
 

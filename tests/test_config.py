@@ -166,3 +166,14 @@ class TestSave:
         with pytest.raises(CliError, match="Cannot write .*: No such file or directory") as error:
             write_file(tmp_path / "missing" / "file", "text")
         assert error.value.exit_code == ExitCode.RUNTIME
+
+
+def test_text_of_the_integers(tmp_path):
+    """The arguments of the executable are passed as they are written."""
+    file = tmp_path / "test.yaml"
+    file.write_text("Name: t\nArguments: [007, 0x10, 1_000, +5, 0o17, 12]\n")
+    config = TestConfig()
+    config.load(file)
+    arguments = config.data["Arguments"]
+    assert arguments == [7, 16, 1000, 5, 15, 12]
+    assert [getattr(n, "text", str(n)) for n in arguments] == ["007", "0x10", "1_000", "+5", "0o17", "12"]

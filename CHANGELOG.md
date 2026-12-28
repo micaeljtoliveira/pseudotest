@@ -24,8 +24,12 @@ most cases, such a test was not checking what it seemed to check:
   Remove the quotes to compare numbers. ([#23])
 - Integers are compared with all their digits, and numbers too large for
   double precision are not all equal. ([#23])
-- A match fails if its file was written by a previous input and not by this one. The new parameter `from_previous: true`
-  allows it. ([#24])
+- A match fails if its file was written by a previous input and not by this one, or if it is the copy of an extra file
+  that the program did not change. The new parameter `from_previous: true` allows it. ([#24], [#41])
+- Two different files that would be copied to the same name in the working directory, e.g. `ExtraFiles: [a/x, b/x]`, are
+  an error. One of them silently replaced the other. ([#41])
+- Matches and groups cannot be named `regex`, `rtol`, `occurrence`, `reference_file` or `from_previous`, which are now
+  match parameters. ([#24], [#32], [#33], [#36])
 - `pseudotest-compare` fails when no file was compared, and giving the same directory for both builds is an error.
   ([#28])
 
@@ -59,6 +63,8 @@ Other changes:
 - `ExtraFiles` accepts directories and patterns. ([#41])
 - `pseudotest-compare --streams` compares the standard output and error too. ([#42])
 - `RunSummary.inputs` has an `InputResult` for each input, and `MatchResult.groups` the groups of a match. ([#34])
+- The parameters of a match replace the inherited ones that do the same thing, e.g. `column` an inherited `field`, which
+  was an error. ([#33])
 - `UsageError` can be imported from `pseudotest`. ([#30])
 - The package has type annotations that type checkers can use. ([#31])
 

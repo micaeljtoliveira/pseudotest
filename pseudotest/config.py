@@ -11,19 +11,29 @@ from typing import Any
 from ruamel.yaml import YAML, RoundTripConstructor, RoundTripRepresenter
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from ruamel.yaml.scalarfloat import ScalarFloat
+from ruamel.yaml.scalarint import ScalarInt
 
-from pseudotest.exceptions import CliError, UsageError
+from pseudotest.exceptions import CliError, NoInputError, UsageError
 from pseudotest.schema import INPUT_KEYS, TOP_LEVEL_KEYS, check_keys
 
 
 class _Constructor(RoundTripConstructor):
-    """Constructor keeping the text of the numbers in their attribute ``text``"""
+    """Constructor keeping the text of the numbers in their attribute ``text``, unless Python writes them the same"""
 
     def construct_number(self, node: Any) -> Any:
         """Return a number, or a plain float for inf and nan"""
         number = self.construct_yaml_float(node)
         if isinstance(number, ScalarFloat):
             number.text = node.value  # type: ignore[attr-defined]
+        return number
+
+    def construct_integer(self, node: Any) -> Any:
+        """Return an integer"""
+        number = self.construct_yaml_int(node)
+        if str(number) != node.value:
+            # An attribute cannot be added to a plain integer, e.g. that of '+5'
+            number = number if isinstance(number, ScalarInt) else ScalarInt(number)
+            number.text = node.value  # type: ignore[union-attr]
         return number
 
 
@@ -36,6 +46,7 @@ class _Representer(RoundTripRepresenter):
 
 
 _Constructor.add_constructor("tag:yaml.org,2002:float", _Constructor.construct_number)
+_Constructor.add_constructor("tag:yaml.org,2002:int", _Constructor.construct_integer)
 _Representer.add_representer(ScalarFloat, _Representer.represent_number)
 
 
@@ -132,12 +143,24 @@ class TestConfig:
         return ChainMap(input_cfg, self.data)
 
     def select_inputs(self, patterns: Sequence[str] = ()) -> list[str]:
-        """Return the names of the inputs matching one of the *patterns*, or of all of them without patterns"""
-        return [
+        """Return the names of the inputs matching one of the *patterns*, or of all of them without patterns
+
+        A pattern that is the name of an input, which can contain brackets, only matches this input.
+
+        Raises:
+            NoInputError: If no input matches
+        """
+        names = list(self.data["Inputs"])
+        if not patterns:
+            return names
+        selected = [
             name
-            for name in self.data["Inputs"]
-            if not patterns or any(fnmatchcase(name, pattern) for pattern in patterns)
+            for name in names
+            if name in patterns or any(fnmatchcase(name, pattern) for pattern in patterns if pattern not in names)
         ]
+        if not selected:
+            raise NoInputError(f"No input matches {' or '.join(map(repr, patterns))}")
+        return selected
 
     def save(self, file: Path) -> None:
         """Write the configuration to a YAML file, with the comments and the indentation of the loaded one

@@ -44,10 +44,11 @@ def _is_word(value: Any) -> bool:
     return _is_text(value) or _is_integer(value)
 
 
-def _is_regex(value: Any) -> bool:
+def is_regex(value: Any) -> bool:
+    """Whether *value* is a regular expression that Python can use."""
     try:
         return _is_text(value) and bool(re.compile(value))
-    except re.error:
+    except (re.error, OverflowError, RecursionError):
         return False
 
 
@@ -72,7 +73,7 @@ ENVIRONMENT = Kind(
     "a mapping of variables to strings or integers (write other values in quotes)",
     _is_environment,
 )
-REGEX = Kind("a valid regular expression", _is_regex)
+REGEX = Kind("a valid regular expression", is_regex)
 POSITIVE_NUMBER = Kind("a positive number", lambda v: _is_number(v) and v > 0)
 OCCURRENCE = Kind(
     "an integer other than 0: 1 is the first occurrence and -1 the last one", lambda v: _is_integer(v) and v != 0
@@ -135,6 +136,9 @@ MATCH_PARAMETERS = {
 # Ways of extracting a value from a line, of which a match has exactly one
 _EXTRACTIONS = {"field": "field", "column": "column", "field_re": "field_re/field_im", "field_im": "field_re/field_im"}
 
+# Ways of selecting a line by its text, of which a match has at most one
+_PATTERNS = {"grep", "regex"}
+
 # Parameters selecting what is checked, and those used with each reference other than 'value', which can use them all
 _SELECTIONS = {"file", "directory", "grep", "regex", "occurrence", "line", *_EXTRACTIONS}
 _USED_PARAMETERS = {
@@ -162,6 +166,28 @@ def check_keys(mapping: Mapping[Any, Any], kinds: Mapping[str, Kind], where: str
             raise UsageError(f"Unknown key '{key}' in {where}")
         if not kinds[key].accepts(value):
             raise UsageError(f"'{key}' of {where} must be {kinds[key].description}")
+
+
+def drop_overridden(params: ChainMap[str, Any], own_keys: Collection[str]) -> ChainMap[str, Any]:
+    """Return the parameters of a match without the inherited ones that its own parameters replace.
+
+    Args:
+        params: Parameters of the match, including the inherited ones
+        own_keys: Parameters written in the match itself
+    """
+    overridden: set[str] = set()
+    if _PATTERNS.intersection(own_keys):
+        overridden |= _PATTERNS
+    own_group = "regex" in own_keys and is_regex(params["regex"]) and re.compile(params["regex"]).groups > 0
+    if own_group or set(_EXTRACTIONS).intersection(own_keys):
+        overridden |= set(_EXTRACTIONS)
+    if not _PATTERNS.intersection(params):
+        # Without a text to search for, there is only one line to select
+        overridden.add("occurrence")
+    overridden.difference_update(own_keys)
+    if overridden.isdisjoint(params):
+        return params
+    return ChainMap({key: value for key, value in params.items() if key not in overridden})
 
 
 def check_match_parameters(params: ChainMap[str, Any], path: str, own_keys: Collection[str] = ()) -> None:
@@ -203,7 +229,7 @@ def _match_problems(params: ChainMap[str, Any]) -> Iterator[str]:
 
 def _pattern_problems(params: ChainMap[str, Any]) -> Iterator[str]:
     """Yield the problems of the parameters searching a file."""
-    has_pattern = "grep" in params or "regex" in params
+    has_pattern = not _PATTERNS.isdisjoint(params)
     if "grep" in params and "regex" in params:
         yield "'grep' and 'regex' cannot be used by the same match"
     if "count" in params and not has_pattern:
@@ -214,7 +240,7 @@ def _pattern_problems(params: ChainMap[str, Any]) -> Iterator[str]:
 
 def _value_problems(params: ChainMap[str, Any]) -> Iterator[str]:
     """Yield the problems of the parameters extracting a value from a file."""
-    has_pattern = "grep" in params or "regex" in params
+    has_pattern = not _PATTERNS.isdisjoint(params)
     if "value" not in params:
         yield "a reference is missing: 'value', 'count', 'size' or 'reference_file'"
     if not has_pattern and "line" not in params:

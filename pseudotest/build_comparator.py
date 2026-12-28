@@ -280,8 +280,6 @@ class BuildComparator:
             if builds["baseline"].resolve() == builds["candidate"].resolve():
                 raise UsageError(f"The baseline and the candidate are the same directory: {baseline_directory}")
             names = test_config.select_inputs(inputs)
-            if not names:
-                raise UsageError(f"No input matches {' or '.join(map(repr, inputs))}")
             test_directory = Path(test_file_path).resolve().parent
             for name in names:
                 for build in builds.values():

@@ -1,10 +1,12 @@
 """End-to-end tests of the selection of inputs, of the runs of several test files, of plugins and of JUnit reports."""
 
+import signal
+import sys
 import xml.etree.ElementTree as ET
 
 import pytest
 
-from pseudotest import main
+from pseudotest import PseudoTestRunner, UsageError, main
 from pseudotest.exceptions import ExitCode
 from pseudotest.matchers import RESERVED_KEYS
 
@@ -73,10 +75,35 @@ class TestSelection:
         assert result.rc == ExitCode.USAGE
         assert "No input matches 'ammonia*'" in result.log
 
+    def test_no_input_selected_with_the_python_api(self, ws):
+        with pytest.raises(UsageError, match="No input matches 'ammonia'"):
+            PseudoTestRunner().run(str(ws.test_file), str(ws.bin), False, 10, inputs=["ammonia"])
+
+    def test_name_with_brackets(self, ws):
+        for name in ("a[1].in", "a1.in"):
+            ws.input(name)
+        ws.config("Name: T\nExecutable: mock.py\nInputs:\n  'a[1].in':\n  a1.in:\n")
+        assert ws.run("-i", "a[1].in", "-r", str(ws.report)).rc == ExitCode.OK
+        assert list(ws.load_report()["Inputs"]) == ["a[1].in"]
+
+    @pytest.mark.parametrize(
+        ("options", "rc"),
+        [([], ExitCode.USAGE), (["-i", "water*"], ExitCode.OK), (["-i", "methane.in"], ExitCode.USAGE)],
+    )
+    def test_reference_files_of_the_inputs_to_run(self, ws, options, rc):
+        """Like the other files of an input, its reference files are only needed if it runs."""
+        table = "Matches: {table: {file: results.txt, reference_file: missing.dat}}"
+        text = THREE_INPUTS.replace("{Enabled: false}", f"{{Enabled: false, {table}}}")
+        ws.config(text.replace("methane.in:", f"methane.in: {{{table}}}"))
+        assert ws.run(*options).rc == rc
+
     def test_update(self, ws):
         ws.config(THREE_INPUTS.replace("-42.5", "-40.0"))
-        result = ws.update("-r", "-i", "ammonia")
+        output = ws.root / "new.yaml"
+        result = ws.update("-r", "-i", "ammonia", "-o", str(output), "--report", str(ws.report))
         assert (result.rc, "No input matches" in result.log) == (ExitCode.USAGE, True)
+        assert not output.exists()
+        assert not ws.report.exists()
         ws.update("-r", "-i", "methane.in")
         assert ws.load_config()["Matches"]["energy"]["value"] == -42.5
 
@@ -101,6 +128,7 @@ class TestSeveralFiles:
         files = self.files(ws)
         result = ws._call(main, [*(files[i] for i in selected), "-D", str(ws.bin)])
         assert result.rc == rc
+        assert (f"{files[2]}: Unknown key 'Input'" in result.log) == (2 in selected)
         # An error in a file does not stop the others
         assert "***** Good *****" in result.out
         assert f"Total test files  : {len(selected):5}" in result.out
@@ -117,7 +145,22 @@ class TestSeveralFiles:
         ws.config("Name: Other\nExecutable: mock.py\nInputs:\n  other.in:\n", "other.yaml")
         files = [self.files(ws)[0], str(ws.root / "other.yaml")]
         assert ws._call(main, [*files, "-D", str(ws.bin), "-i", "other*"]).rc == ExitCode.OK
-        assert ws._call(main, [*files, "-D", str(ws.bin), "-i", "missing"]).rc == ExitCode.USAGE
+        # A disabled test file does not make up for the inputs that were not found
+        files.append(str(ws.config("Name: Off\nEnabled: false\n", "off.yaml")))
+        junit = ws.root / "junit.xml"
+        result = ws._call(main, [*files, "-D", str(ws.bin), "-i", "missing", "--junit", str(junit)])
+        assert result.rc == ExitCode.USAGE
+        assert "Failed test files :     2" in result.out
+        assert [suite.get("errors") for suite in ET.parse(junit).getroot()] == ["1", "1", "0"]
+
+    def test_junit_of_a_file_without_selected_inputs(self, ws):
+        ws.mock()
+        ws.input("other.in")
+        ws.config("Name: Other\nExecutable: mock.py\nInputs:\n  other.in:\n", "other.yaml")
+        junit = ws.root / "junit.xml"
+        files = [self.files(ws)[0], str(ws.root / "other.yaml")]
+        assert ws._call(main, [*files, "-D", str(ws.bin), "-i", "other*", "--junit", str(junit)]).rc == ExitCode.OK
+        assert [suite.get("skipped") for suite in ET.parse(junit).getroot()] == ["1", "0"]
 
     def test_junit(self, ws):
         ws.mock()
@@ -202,6 +245,7 @@ class TestPlugins:
         [
             ("missing.py", None, "Plugin not found"),
             ("plugin.txt", "", "is not a Python file"),
+            ("plugin.py", "import sys; sys.exit(0)", "SystemExit: 0"),
             ("plugin.py", "import no_such_module", "ModuleNotFoundError: No module named 'no_such_module'"),
         ],
     )
@@ -213,3 +257,60 @@ class TestPlugins:
         result = ws.run()
         assert result.rc == ExitCode.USAGE
         assert message in result.log
+
+    @pytest.mark.parametrize("directory", ["", "package"])
+    def test_imported_modules(self, ws, monkeypatch, directory):
+        """What a module registers when it is imported is found again by the next test files."""
+        ws.mock()
+        installed = ws.root / "installed"
+        monkeypatch.syspath_prepend(installed)
+        (installed / directory).mkdir(parents=True)
+        (installed / directory / "shared_matches.py").write_text(PLUGIN)
+        module = "shared_matches"
+        if directory:
+            (installed / directory / "__init__.py").write_text("from . import shared_matches\n")
+            module = directory
+        (ws.root / "plug.py").write_text(f"import {module}\n")
+        match = "lines: {file: results.txt, line_count: 6}"
+        text = f"Name: T\nExecutable: mock.py\nPlugins: [plug.py]\nInputs:\n  input.txt:\n    Matches: {{{match}}}\n"
+        files = [str(ws.config(text, name)) for name in ("a.yaml", "b.yaml")]
+        assert ws._call(main, [*files, "-D", str(ws.bin)]).rc == ExitCode.OK
+        assert not {"shared_matches", "package"}.intersection(sys.modules)
+
+    def test_files_next_to_the_plugin(self, ws):
+        """Two directories can have different files with the same name."""
+        ws.mock()
+        path = list(sys.path)
+        for directory, number in [("a", 6), ("b", 7)]:
+            ws.input(f"{directory}/input.txt")
+            ws.input(f"{directory}/helper/__init__.py", f"NUMBER = {number}\n")
+            plugin = PLUGIN.replace("return str(len(", "return str(helper.NUMBER or len(")
+            ws.input(f"{directory}/plug.py", f"import helper\n{plugin}")
+            match = f"lines: {{file: results.txt, line_count: {number}}}"
+            ws.config(
+                f"Name: T\nExecutable: mock.py\nPlugins: [plug.py]\nInputs:\n  input.txt:\n    Matches: {{{match}}}\n",
+                f"{directory}/test.yaml",
+            )
+        files = [str(ws.root / directory / "test.yaml") for directory in ("a", "b")]
+        assert ws._call(main, [*files, "-D", str(ws.bin)]).rc == ExitCode.OK
+        assert sys.path == path
+
+    def test_handler_that_exits(self, ws):
+        ws.mock()
+        (ws.root / "plug.py").write_text(PLUGIN.replace("    return str(", "    raise SystemExit(0)\n    return str("))
+        match = "lines: {file: results.txt, line_count: 6}"
+        ws.config(
+            f"Name: T\nExecutable: mock.py\nPlugins: [plug.py]\nInputs:\n  input.txt:\n    Matches: {{{match}}}\n"
+        )
+        result = ws.run()
+        assert result.rc == ExitCode.INTERNAL
+        assert "unexpected exit with code 0" in result.log
+
+    def test_interrupted(self, ws):
+        """A request to end the command is not an error of the plugin."""
+        ws.mock()
+        (ws.root / "plug.py").write_text("import signal\nsignal.raise_signal(signal.SIGTERM)\n")
+        ws.config("Name: T\nExecutable: mock.py\nPlugins: [plug.py]\nInputs:\n  input.txt:\n")
+        with pytest.raises(SystemExit) as exit_info:
+            ws.run()
+        assert exit_info.value.code == 128 + signal.SIGTERM

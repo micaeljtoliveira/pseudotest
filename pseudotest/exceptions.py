@@ -23,6 +23,14 @@ class UsageError(CliError):
     exit_code = ExitCode.USAGE
 
 
+class NoInputError(UsageError):
+    """Raised when no input of a test file is selected, which is not an error if another test file has some."""
+
+
+class Interrupted(SystemExit):
+    """Raised when a signal asks the command to end."""
+
+
 class ExtractionError(Exception):
     """Raised by a match handler when no value can be extracted, e.g. because a file or a pattern is missing.
 

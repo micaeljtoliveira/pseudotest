@@ -132,18 +132,21 @@ User errors raise `UsageError` (a `CliError` with exit code 2):
   match named after a parameter, or two matches with the same name.
 - `matchers.check_parameters`: no `file` or `directory`, and, for the built-in match types, missing, conflicting or
   invalid parameters.
-- `plugins.load_plugins`: missing plugin, or one that raises an exception.
-- `TestExecutor`: no `Executable`, executable missing or not executable, missing input or extra file. `check_files`
-  finds them before the first input runs.
-- `match_tree.check_reference_files`: missing reference file.
+- `plugins.load_plugins`: missing plugin, or one that raises an exception or exits.
+- `TestConfig.select_inputs`: no input matches the patterns. This `NoInputError` is not an error for `cli_run.run_tests`
+  if another test file has such an input.
+- `TestExecutor`: no `Executable`, executable missing or not executable, missing input or extra file, two files with the
+  same name in the working directory. `check_files` finds them before the first input runs.
+- `match_tree.check_reference_files`: reference file missing or without values, for the inputs to run.
 
 The keys, the parameters and the types of their values are in the tables of `schema.py`, which is the only place to
 change to add one, besides the reference. Handlers can rely on these checks.
 
 The entry points add their shared arguments with `cli_run.add_common_arguments`, and run the test with
 `cli_run.run_tests`, which passes the run to `cli_run.handle_errors`. It turns a `CliError` into its exit code with a
-one-line `ERROR:` message, and any other exception into `ExitCode.INTERNAL` (99). With `-vv`, the traceback is printed
-too. `config.write_file` raises a plain `CliError`, with the exit code `ExitCode.RUNTIME` (3).
+one-line `ERROR:` message, and any other exception, including a `SystemExit` that does not come from a signal, into
+`ExitCode.INTERNAL` (99). With `-vv`, the traceback is printed too. `config.write_file` raises a plain `CliError`, with
+the exit code `ExitCode.RUNTIME` (3).
 
 ## Configuration scoping
 
@@ -276,15 +279,17 @@ Matches:
 ```
 
 A test file that lists the Python file in its `Plugins` can use the new match type. `plugins.load_plugins` runs these
-files, and forgets what they registered at the end of the run, so that they do not change the other test files.
+files, and forgets what they registered at the end of the run, so that they do not change the other test files. It also
+forgets the modules next to the plugins and the packages that registered match types, as Python would not run them again
+for the next test file. Any other module is kept, as many compiled ones cannot be imported twice.
 
 With the Python API, call `register_match_handler` before `PseudoTestRunner.run`.
 
 To add a built-in match type instead, register it in `matchers.py`, describe its parameters in `schema.py`, and add
 unit tests in `tests/test_matchers.py` and an end-to-end test in `tests/test_e2e_run.py`.
 
-In version 0.3 and earlier, handlers had the signature `(target_path, params) -> (calculated_value, reference_value)`, with
-the target path taken from `file` or `directory`, and returned `(None, None)` when no value could be extracted.
+In version 0.3 and earlier, handlers had the signature `(target_path, params) -> (calculated_value, reference_value)`,
+with the target path taken from `file` or `directory`, and returned `(None, None)` when no value could be extracted.
 
 ### Match results
 
@@ -321,7 +326,8 @@ examples, which are run as doctests.
 
 1. **Resolve executable**: verifies the file exists at `exec_path/Executable` and has the execute bit.
 2. **Prepare files**: copies the input file and each `ExtraFiles` entry from the test directory into `temp_dir`, flat,
-   replacing the copies of the previous input. Directories are copied with their contents. The input keeps its file
+   replacing the copies of the previous input. Directories are copied with their contents. The `LeftFiles` of the
+   result are taken after that, so that a copy is only an output if the program changes it. The input keeps its file
    name, or is copied as `RenameTo` in `rename` mode. The originals are recorded in `files.sources`, for
    `pseudotest-compare`.
 3. **Build command**: assembles the subprocess argument list, with the `Arguments` before the input. When `MPIEXEC` is
@@ -330,8 +336,8 @@ examples, which are run as doctests.
 4. **Run subprocess**: runs inside `temp_dir`, capturing stdout and stderr to files named `stdout` and `stderr` in the
    working directory. The `exit_code` of the result is `None` for timeouts and launch failures, whose reason is in
    `error`. The process leads a new session, so that `_stop_group` can stop all the processes it started after a timeout
-   or an interruption, including the signals that `cli_run` turns into a `SystemExit`: they get `SIGTERM`, which MPI
-   launchers use to stop their own processes, then `SIGKILL`.
+   or an interruption, including the signals that `cli_run` turns into `Interrupted`, a `SystemExit`: they get
+   `SIGTERM`, which MPI launchers use to stop their own processes, then `SIGKILL`.
 
 For `stdin` mode, the input file is passed as `stdin`, which is `/dev/null` in the other modes. In every mode, the
 copied input file is then deleted from the working directory, so that it is not mistaken for an output by the matches

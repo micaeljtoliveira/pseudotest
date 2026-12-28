@@ -22,6 +22,7 @@ from typing import Any
 
 from pseudotest.comparator import is_boolean
 from pseudotest.exceptions import UsageError
+from pseudotest.left_files import LeftFiles
 
 # Map MPI launcher basenames to the flag used for specifying processor count.
 # Launchers not listed here fall back to ``-np``.
@@ -51,11 +52,13 @@ class ExecutionResult:
         exit_code: Exit code of the executable, or ``None`` when it timed out or could not be started
         elapsed: Elapsed time in seconds
         error: Why there is no exit code
+        left_files: Files that were in the working directory before the execution, except the input
     """
 
     exit_code: int | None
     elapsed: float = 0.0
     error: str | None = None
+    left_files: LeftFiles | None = None
 
     def problem(self, expected_failure: bool | int) -> str | None:
         """Return why the execution is not the expected one, or None if it is.
@@ -86,10 +89,43 @@ class PreparedFiles:
     Attributes:
         input_name: Name of the copy of the input file
         sources: Original of each copied file, by the path of the copy in the working directory
+        directories: The same for the directories, each one after that containing it
     """
 
     input_name: str
     sources: dict[str, Path] = field(default_factory=dict)
+    directories: dict[str, Path] = field(default_factory=dict)
+
+    def add(self, name: str, source: Path, parents: tuple[Path, ...] = ()) -> None:
+        """Add a file, or a directory with its contents.
+
+        Args:
+            name: Path of the copy in the working directory
+            source: File or directory to copy
+            parents: Directories containing *source* that are copied too, without symbolic links
+
+        Raises:
+            UsageError: If *source* cannot be copied, or if another file has the same *name*
+        """
+        if source.is_dir():
+            path = source.resolve()
+            if path in parents:
+                raise UsageError(f"Extra directory contains a link to itself: {source}")
+            self._check_name(name, source, self.sources)
+            self.directories.setdefault(name, source)
+            for child in sorted(source.iterdir()):
+                self.add(f"{name}/{child.name}", child, (*parents, path))
+        elif source.is_file():
+            self._check_name(name, source, self.sources | self.directories)
+            self.sources[name] = source
+        else:
+            raise UsageError(f"Extra file is a broken link or not a regular file: {source}")
+
+    @staticmethod
+    def _check_name(name: str, source: Path, others: Mapping[str, Path]) -> None:
+        """Check that no other file is copied to *name*, as one of them would silently replace the other."""
+        if name in others and others[name].resolve() != source.resolve():
+            raise UsageError(f"'{others[name]}' and '{source}' would both be copied to '{name}'")
 
 
 @contextmanager
@@ -111,7 +147,8 @@ class TestExecutor:
     """Execute a single test input in a temporary directory.
 
     Args:
-        keep_input: Whether to leave the copy of the input in the working directory, for the caller to remove.
+        keep_input: Whether to leave the copy of the input in the working directory, for the caller to remove. The
+            caller then finds the outputs by itself, so ``left_files`` is not set in the results.
     """
 
     # Not a test class, although its name matches pytest's discovery pattern
@@ -150,37 +187,37 @@ class TestExecutor:
         input_method = input_config.get("InputMethod", "argument")
 
         self.files = self._prepare_files(
-            input_file,
-            test_dir,
-            temp_dir,
-            input_config.get("ExtraFiles", []),
-            input_config["RenameTo"] if input_method == "rename" else input_file.name,
+            input_file, test_dir, temp_dir, input_config.get("ExtraFiles", []), _input_name(input_config, input_file)
         )
         command = self._build_command(resolved_executable, self.files.input_name, input_method, input_config)
-        stdin_file = temp_dir / self.files.input_name if input_method == "stdin" else Path(os.devnull)
+        input_copy = temp_dir / self.files.input_name
+        stdin_file = input_copy if input_method == "stdin" else Path(os.devnull)
+        # After the copies, so that an extra file is only an output if the program changes it
+        left_files = None if self.keep_input else LeftFiles(temp_dir, ignored=input_copy)
 
         try:
-            return self._run_subprocess(
+            result = self._run_subprocess(
                 command, stdin_file, temp_dir, input_config.get("Timeout", timeout), input_config.get("Environment", {})
             )
         finally:
             # The input file is not an output, and the next inputs must not see it
             if not self.keep_input:
-                (temp_dir / self.files.input_name).unlink(missing_ok=True)
+                input_copy.unlink(missing_ok=True)
+        result.left_files = left_files
+        return result
 
     def check_files(self, input_config: ChainMap[str, Any], input_file: Path, test_dir: Path, exec_path: Path) -> None:
         """Check that an input can be run, unless it is disabled, see :meth:`execute` for the arguments.
 
         Raises:
-            UsageError: If the executable, the input file or an extra file is missing
+            UsageError: If the executable, the input file or an extra file is missing, or two files have the same name
         """
         if not input_config.get("Enabled", True):
             return
         self._resolve_executable(input_config, exec_path)
         if not (test_dir / input_file).is_file():
             raise UsageError(f"Input file not found: {test_dir / input_file}")
-        for extra_file in input_config.get("ExtraFiles", []):
-            _find_extra_files(test_dir, extra_file)
+        _find_files(input_file, test_dir, input_config.get("ExtraFiles", []), _input_name(input_config, input_file))
 
     # --------------------------------------------------------------------- #
     # Private helpers
@@ -215,17 +252,18 @@ class TestExecutor:
         directory is used by its file name. Directories are copied with
         their contents.
         """
-        files = PreparedFiles(input_name)
-        files.sources[input_name] = test_dir / input_file
-        for extra_file in extra_files:
-            for source in _find_extra_files(test_dir, extra_file):
-                contents = [file for file in source.rglob("*") if file.is_file()] if source.is_dir() else [source]
-                files.sources |= {file.relative_to(source.parent).as_posix(): file for file in contents}
-
+        files = _find_files(input_file, test_dir, extra_files, input_name)
+        for name in files.directories:
+            directory = temp_dir / name
+            # A previous input can have replaced the directory by a file, or by a link to another one
+            if directory.is_symlink() or not directory.is_dir():
+                directory.unlink(missing_ok=True)
+                directory.mkdir()
         for name, source in files.sources.items():
             copy = temp_dir / name
-            copy.parent.mkdir(parents=True, exist_ok=True)
-            # A copy left by a previous input can be read-only
+            # A copy left by a previous input can be read-only, or have been replaced by a directory
+            if copy.is_dir() and not copy.is_symlink():
+                shutil.rmtree(copy)
             copy.unlink(missing_ok=True)
             shutil.copy2(source, copy)
             logging.debug(f"Copied file: {source} -> {name}")
@@ -245,7 +283,7 @@ class TestExecutor:
         ``MPIEXEC`` can include options of the launcher, e.g.
         ``mpirun --oversubscribe``, and is split like a shell command.
         """
-        command: list[str | Path] = [resolved_executable, *map(str, input_config.get("Arguments", []))]
+        command: list[str | Path] = [resolved_executable, *map(_written_text, input_config.get("Arguments", []))]
         if input_method == "argument":
             command.append(input_name)
 
@@ -263,7 +301,7 @@ class TestExecutor:
         command: list[str | Path], stdin_file: Path, temp_dir: Path, timeout: float, environment: Mapping[str, Any]
     ) -> ExecutionResult:
         """Run the command, with its outputs in the files ``stdout`` and ``stderr`` of the working directory."""
-        variables = {name: str(value) for name, value in environment.items()}
+        variables = {name: _written_text(value) for name, value in environment.items()}
         logging.info(f"Executing: {shlex.join(map(str, command))} < {stdin_file}")
         result = ExecutionResult(None)
         start_time = time.perf_counter()
@@ -298,6 +336,27 @@ class TestExecutor:
 
         result.elapsed = time.perf_counter() - start_time
         return result
+
+
+def _written_text(value: Any) -> str:
+    """Return a string or an integer as written in the test file, e.g. ``007`` or ``0x10``."""
+    return getattr(value, "text", str(value))
+
+
+def _input_name(input_config: Mapping[str, Any], input_file: Path) -> str:
+    """Return the name of the copy of the input file."""
+    return input_config["RenameTo"] if input_config.get("InputMethod") == "rename" else input_file.name
+
+
+def _find_files(input_file: Path, test_dir: Path, extra_files: list[str], input_name: str) -> PreparedFiles:
+    """Return the files to copy for an input, see :meth:`PreparedFiles.add` for the errors."""
+    files = PreparedFiles(input_name, {input_name: test_dir / input_file})
+    for extra_file in extra_files:
+        for source in _find_extra_files(test_dir, extra_file):
+            if source.name in ("", ".."):
+                raise UsageError(f"Extra file '{extra_file}' must end with the name of a file or directory")
+            files.add(source.name, source)
+    return files
 
 
 def _find_extra_files(test_dir: Path, name: str) -> list[Path]:

@@ -3,7 +3,7 @@
 from collections.abc import Iterator
 from typing import NamedTuple
 
-from pseudotest.comparator import absolute_tolerance, compare
+from pseudotest.comparator import absolute_tolerance, compare, complex_part
 from pseudotest.value_extractors import split_fields
 
 
@@ -17,6 +17,11 @@ class _Row(NamedTuple):
 def _read_rows(lines: list[str]) -> list[_Row]:
     """Return the rows of a table, ignoring the empty lines and those starting with ``#``."""
     return [_Row(i, split_fields(line)) for i, line in enumerate(lines, 1) if line.strip() and line.strip()[0] != "#"]
+
+
+def has_values(lines: list[str]) -> bool:
+    """Whether a table has at least one row."""
+    return bool(_read_rows(lines))
 
 
 def find_table_difference(
@@ -54,6 +59,9 @@ def find_table_difference(
         if field and field > len(row.fields):
             return f"No field {field} in line {row.line}, which has {len(row.fields)}"
         for number, value, expected in _values(row, reference_row, field):
+            # Most values are the same, and comparing numbers is slow
+            if value == expected:
+                continue
             comparison = compare(value, expected, absolute_tolerance(tolerance, relative, expected))
             # Equal values match whatever their precision, as the columns of a table can have different ones
             if not comparison.passed and comparison.difference != 0:
@@ -69,4 +77,4 @@ def _values(row: _Row, reference_row: _Row, field: int | None) -> Iterator[tuple
     """Yield the number of each field to compare, with its calculated and reference values."""
     for number, (value, expected) in enumerate(zip(row.fields, reference_row.fields, strict=True), 1):
         if field in (None, number):
-            yield number, value, expected
+            yield number, complex_part(value), complex_part(expected)

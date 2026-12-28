@@ -22,6 +22,10 @@ DOCUMENTS = [ROOT / "README.md", *sorted(p for p in (ROOT / "docs").glob("*.md")
 _YAML_BLOCK = re.compile(r"^```yaml\n(.*?)^```", re.MULTILINE | re.DOTALL)
 
 
+# A fence on its own line, with the language of the block at its start
+_FENCE = re.compile(r"^ *```\w*$")
+
+
 def _yaml_blocks() -> Iterator[Any]:
     """Yield one test parameter per YAML block, identified by its document and line."""
     for document in DOCUMENTS:
@@ -58,3 +62,21 @@ def test_yaml_example(block):
     # Plugins register their own parameters
     if "Plugins" not in data:
         assert list(_unknown_keys(data)) == []
+
+
+@pytest.mark.parametrize("document", [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))], ids=lambda p: p.name)
+def test_code_blocks_are_closed(document):
+    fences = [line for line in document.read_text().splitlines() if "```" in line]
+    assert [line for line in fences if not _FENCE.match(line)] == []
+    assert all(line.strip() == "```" for line in fences[1::2])
+    assert len(fences) % 2 == 0
+
+
+def test_example_of_relative_tolerance(ws):
+    """The reference values must be reliable with the tolerances of the example."""
+    text = (ROOT / "docs" / "user-guide.md").read_text()
+    [block] = [block for block in _YAML_BLOCK.findall(text) if "rtol: 1e-3 " in block]
+    values = re.search(r"value: \[(.*)\]", block)
+    ws.mock({"results.txt": f"Forces: {values.group(1)}\n"})
+    ws.matches(block)
+    assert ws.run().rc == 0

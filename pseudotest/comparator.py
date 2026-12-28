@@ -70,6 +70,18 @@ def parse_number(value: Any) -> float | None:
     return None if text is None else float(text)
 
 
+def complex_part(text: str) -> str:
+    """Return a number without the parenthesis of the complex number it is a part of, and any other text unchanged.
+
+    Fortran writes a complex number as ``(1.0,2.0)``, which is split at the comma.
+
+    >>> complex_part("(1.0"), complex_part("2.0)"), complex_part("(2.0)"), complex_part("(Ry")
+    ('1.0', '2.0', '(2.0)', '(Ry')
+    """
+    part = text[1:] if text.startswith("(") else text.removesuffix(")")
+    return text if number_text(part) is None else part
+
+
 def _parse_decimal(value: Any) -> Decimal | None:
     """Parse *value* as a decimal number, which is exact, or return None if it is not a number."""
     text = number_text(value)

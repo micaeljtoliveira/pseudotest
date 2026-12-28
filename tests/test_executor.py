@@ -106,6 +106,65 @@ class TestPrepareFiles:
         with pytest.raises(UsageError, match="No extra file matches the pattern"):
             TestExecutor._prepare_files(Path("input.txt"), tmp_path, work_dir, ["*.dat"], "input.txt")
 
+    def prepare(self, tmp_path, work_dir, *extra_files, name="input.txt"):
+        (tmp_path / "input.txt").write_text("data\n")
+        return TestExecutor._prepare_files(Path("input.txt"), tmp_path, work_dir, list(extra_files), name)
+
+    def test_links_and_empty_directories(self, tmp_path, work_dir):
+        (tmp_path / "data" / "empty").mkdir(parents=True)
+        (tmp_path / "shared").mkdir()
+        (tmp_path / "shared" / "a.dat").write_text("a")
+        (tmp_path / "data" / "link").symlink_to(tmp_path / "shared")
+        self.prepare(tmp_path, work_dir, "data")
+        assert (work_dir / "data" / "empty").is_dir()
+        assert (work_dir / "data" / "link" / "a.dat").read_text() == "a"
+
+    @pytest.mark.parametrize(
+        ("target", "message"), [("missing", "is a broken link"), ("..", "contains a link to itself")]
+    )
+    def test_directory_that_cannot_be_copied(self, tmp_path, work_dir, target, message):
+        (tmp_path / "top" / "data").mkdir(parents=True)
+        (tmp_path / "top" / "data" / "link").symlink_to(target)
+        with pytest.raises(UsageError, match=message):
+            self.prepare(tmp_path, work_dir, "top")
+
+    @pytest.mark.parametrize(
+        ("extra_files", "message"),
+        [
+            (["d*/s.dat"], "would both be copied to 's.dat'"),
+            (["d1/inp"], "would both be copied to 'inp'"),
+            (["d1/s.dat", "d2/deep/s.dat"], "would both be copied to 's.dat'"),
+            (["d2/deep/s.dat", "d1/s.dat"], "would both be copied to 's.dat'"),
+            (["d1/.."], "must end with the name"),
+        ],
+    )
+    def test_files_that_would_be_lost(self, tmp_path, work_dir, extra_files, message):
+        for name in ["d1/s.dat", "d1/inp", "d2/s.dat", "d2/deep/s.dat/file"]:
+            (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / name).write_text(name)
+        with pytest.raises(UsageError, match=message):
+            self.prepare(tmp_path, work_dir, *extra_files, name="inp")
+        assert not list(work_dir.iterdir())
+
+    def test_same_file_twice(self, tmp_path, work_dir):
+        (tmp_path / "a.dat").write_text("a")
+        assert set(self.prepare(tmp_path, work_dir, "*.dat", "./a.dat").sources) == {"input.txt", "a.dat"}
+
+    def test_copies_changed_by_a_previous_input(self, tmp_path, work_dir):
+        """A file replaced by a directory is copied again, and so is a directory replaced by a file or a link."""
+        (tmp_path / "a").write_text("a")
+        for name in ("b", "c", "elsewhere"):
+            (tmp_path / name).mkdir()
+        (tmp_path / "c" / "file").write_text("c")
+        (work_dir / "a").mkdir()
+        (work_dir / "b").write_text("")
+        (work_dir / "c").symlink_to(tmp_path / "elsewhere")
+        self.prepare(tmp_path, work_dir, "a", "b", "c")
+        assert (work_dir / "a").read_text() == "a"
+        assert (work_dir / "b").is_dir()
+        assert (work_dir / "c" / "file").read_text() == "c"
+        assert not list((tmp_path / "elsewhere").iterdir())
+
     def test_copy_is_replaced(self, tmp_path, work_dir):
         """The copy left by a previous input can be read-only, so it is removed instead of being written again."""
         (tmp_path / "input.txt").write_text("data\n")

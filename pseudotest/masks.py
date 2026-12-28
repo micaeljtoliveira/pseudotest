@@ -75,7 +75,7 @@ def _parse_mask(definition: Any, where: str) -> Mask:
         raise UsageError(f"The 'line' of {where} must be a positive integer")
     try:
         regex = re.compile(definition["mask"])
-    except re.error as e:
+    except (re.error, OverflowError, RecursionError) as e:
         raise UsageError(f"The 'mask' of {where} is not a valid regular expression: {e}") from e
     if regex.groups == 0:
         raise UsageError(f"The 'mask' of {where} has no group: only the text matched by groups is masked")

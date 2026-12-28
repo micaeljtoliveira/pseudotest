@@ -21,7 +21,7 @@ class TestFileResult:
     Attributes:
         path: Test file, as given on the command line
         exit_code: Exit code of its run
-        summary: Summary of the run, or None if it was stopped by an error
+        summary: Summary of the run, or None if it was stopped by an error or no input was selected
         error: Message of this error
     """
 
@@ -57,8 +57,10 @@ def _suite(result: TestFileResult) -> ET.Element:
     """Return the test suite of a test file."""
     suite = ET.Element("testsuite", name=_clean(result.path))
     summary = result.summary
-    if summary is None:
+    if result.error is not None:
         _add_case(suite, result.path, "pseudotest", "error", result.error)
+    elif summary is None:
+        _add_case(suite, result.path, "pseudotest", "skipped", "No input selected")
     elif not summary.enabled:
         _add_case(suite, result.path, summary.name, "skipped", "Test disabled")
     else:
