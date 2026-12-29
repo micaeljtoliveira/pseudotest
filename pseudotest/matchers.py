@@ -15,7 +15,7 @@ from collections import ChainMap
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation, localcontext
+from decimal import Decimal, localcontext
 from functools import cached_property, lru_cache, partial
 from numbers import Integral, Real
 from operator import itemgetter
@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from pseudotest.comparator import (
+    DECIMAL,
     ComputedNumber,
     absolute_tolerance,
     compare,
@@ -354,9 +355,8 @@ def _aggregate(lines: list[str], function: str, field: int, file: str) -> str:
     if function != "sum":
         # As it was printed, with its own precision
         return (min if function == "min" else max)(numbers, key=itemgetter(0))[1]
-    with localcontext(prec=50) as context:
-        # The sum of opposite infinities is a nan
-        context.traps[InvalidOperation] = False
+    # The sum of opposite infinities is a nan
+    with localcontext(DECIMAL):
         total = sum((number for number, _ in numbers), Decimal(0))
     return ComputedNumber(total, max(get_precision(text) for _, text in numbers))
 

@@ -89,6 +89,7 @@ class RunSummary:
         match_results: Results of the evaluated matches, in the order of their evaluation
         updated_file: Test file written by ``pseudotest-update``, if any
         inputs: Outcome of each selected input, in order
+        skip_reason: Why the test was not run, if it is disabled
     """
 
     name: str
@@ -97,6 +98,7 @@ class RunSummary:
     match_results: list[MatchResult] = field(default_factory=list)
     updated_file: Path | None = None
     inputs: list[InputResult] = field(default_factory=list)
+    skip_reason: str | None = None
 
     @property
     def total_matches(self) -> int:

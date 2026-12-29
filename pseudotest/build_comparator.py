@@ -141,6 +141,7 @@ class ComparisonSummary:
     name: str
     enabled: bool = True
     inputs: list[InputComparison] = field(default_factory=list)
+    skip_reason: str | None = None
 
     @property
     def nothing_ran(self) -> bool:
@@ -344,7 +345,9 @@ class BuildComparator:
         self.masks = load_masks(Path(masks_file)) if masks_file else []
         self.streams = streams
         self._previous = {}
-        summary = ComparisonSummary(test_config.name, enabled=test_config.enabled)
+        summary = ComparisonSummary(
+            test_config.name, enabled=test_config.enabled, skip_reason=test_config.disabled_reason()
+        )
 
         if summary.enabled:
             test_config.validate()
@@ -357,7 +360,7 @@ class BuildComparator:
                 self._run_inputs(test_config, names, builds, root, timeout, summary)
             self._print_summary(summary)
         else:
-            self.console.info(f"{test_config.disabled_reason()}: skipping test")
+            self.console.info(f"{summary.skip_reason}: skipping test")
 
         if report_file:
             _write_report(report_file, test_file_path, summary)
@@ -403,8 +406,10 @@ class BuildComparator:
             self._compare_outputs(root, result)
             self._display(result)
             summary.inputs.append(result)
-            if not result.same_execution or result.unexpected:
-                skipped[input_name] = "failed"
+            # Only depends on the baseline, so that its outputs can be compared with those of another run
+            exit_code = result.exit_codes["baseline"]
+            if exit_code is None or not is_expected_exit(exit_code, result.expected_failure):
+                skipped[input_name] = "failed with the baseline"
 
     def _compare_outputs(self, root: Path, result: InputComparison) -> None:
         """Compare the files of the working directories, and add their differences to *result*.

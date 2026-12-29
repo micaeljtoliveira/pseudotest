@@ -20,7 +20,7 @@ an error where a bool is expected.
 | `Plugins` | top | list of strings | `[]` | Python files, relative to the directory of the test file, that register new match types, see [Match types of your own](user-guide.md#match-types-of-your-own) |
 | `Inputs` | top | mapping | required | Inputs, at least one, each with its parameters (which may be empty). They run in the order they are listed. The name of an input is that of its input file, relative to the directory of the test file, unless it has a `File` or the `InputMethod` is `none` |
 | `File` | input | string | name of the input | Input file, relative to the directory of the test file. Several inputs can have the same one |
-| `DependsOn` | input | list of strings | `[]` | Names of inputs, which must come before this one. If the execution of one of them failed, or if it did not run, this input is skipped, which is not a failure in itself. Selecting an input with `--input` also selects those it needs |
+| `DependsOn` | input | list of strings | `[]` | Names of inputs, which must come before this one. If the execution of one of them failed, or if it did not run, this input is skipped, which is not a failure in itself. With `pseudotest-compare`, only the executions with the baseline count. Selecting an input with `--input` also selects those it needs |
 | `RequiresEnvironment` | both | list of strings | `[]` | Environment variables of the command, `NAME`, which must have a value, or `NAME=value`, which must have this one. Otherwise, as with `Enabled: false`, the test file or the input is skipped. The conditions of the test file and of the input must all be met |
 | `Executable` | both | string | required | Executable looked up in the `-D/--directory` directory, or without the option in the current directory and in those of `PATH`; an absolute path is used as is |
 | `Arguments` | both | list of strings or ints | `[]` | Arguments of the executable, as written, always before the input file |
@@ -81,17 +81,18 @@ once per element, and all the lists must have the same length. The elements are 
 `name[0]`, `name[1]`, ... without one; the only element of lists of length one is then called `name`. The elements of a
 match cannot have the same name, but those of different matches can.
 
-A match has only one reference parameter, `value`, `count`, `size`, `reference_file`, `count_files` or
-`file_is_present`, including the inherited ones, and `value` needs exactly one of `field`, `column`, or `field_re` with
-`field_im`, unless `regex` has a group.
+A match has only one reference parameter, `value`, `count`, `size`, `reference_file`, `count_files`,
+`file_is_present` or `file_is_missing`, including the inherited ones, and `value` needs exactly one of `field`,
+`column`, or `field_re` with `field_im`, unless `regex` has a group.
 
 The parameters of a match replace the inherited ones that do the same thing: `file` and `directory` replace each other,
 `grep` and `regex` too, and so do `field`, `column`, `field_re` with `field_im`, and a `regex` with a group. In such a
-group, use `(?:...)` for the parentheses that do not contain the value. This does not apply to the parameters of a
+group, use `(?:...)` for the parentheses that do not contain the value. An inherited `aggregate` is ignored by a match
+that has another way to select a line or a value, or another reference. This does not apply to the parameters of a
 nested group, only to those of a match.
 
 A parameter written in the match itself, and not inherited, must have an effect: `field` is an error with `count`, and
-`tol` with `file_is_present` or when `value` is not a number.
+`tol` with `file_is_present`, `file_is_missing` or when `value` is not a number.
 
 ### How a match is evaluated
 
@@ -183,7 +184,7 @@ pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [--label LABEL] [-p] [-t TIM
 |---|---|---|
 | `TEST_FILE` | — | YAML test files to run, or directories, of which every `.yaml` and `.yml` file is run, including those of the subdirectories. A file given twice is run once |
 | `-D, --directory DIRECTORY` | — | Directory containing the executables. Without it, they are looked up in the current directory, and then in those of `PATH` |
-| `-i, --input PATTERN` | all | Only run the inputs whose name matches `PATTERN`, in which `*`, `?` and `[abc]` have their usual meaning; the exact name of an input only matches this input. It can be repeated. The inputs that the selected ones need, with `DependsOn`, run too. It is an error if no input of any test file matches, whether or not other test files are disabled |
+| `-i, --input PATTERN` | all | Only run the inputs whose name matches `PATTERN`, in which `*`, `?` and `[abc]` have their usual meaning; the exact name of an input only matches this input. It can be repeated. The inputs that the selected ones need, with `DependsOn`, run too, but `pseudotest-update` does not change their matches. It is an error if no input of any test file matches, whether or not other test files are disabled |
 | `--label LABEL` | all | Only run the test files that have `LABEL` in their `Labels`. It can be repeated, for the files that have any of the labels. It is an error if there is none |
 | `-p, --preserve` | off | Keep the working directory after the run |
 | `-t, --timeout TIMEOUT` | `600` | Timeout of each input without its own `Timeout`, in seconds: a positive number |

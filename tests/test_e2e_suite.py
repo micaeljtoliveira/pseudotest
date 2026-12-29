@@ -651,7 +651,45 @@ class TestConditions:
         assert inputs["free"]["Execution"] == "pass"
         skipped = ET.parse(junit).getroot().iter("skipped")
         assert [element.get("message") for element in skipped] == reasons
-        assert "bands: Input 'scf', which it needs, failed: skipping input" in ws.compare().out
+        assert "bands: Input 'scf', which it needs, failed with the baseline: skipping input" in ws.compare().out
+
+    @pytest.mark.parametrize("build", ["bin", "new"])
+    def test_builds_where_only_one_fails(self, ws, build):
+        """The inputs that need another one run with both builds, unless it fails with the baseline."""
+        ws.config(self.CONFIG.replace("EXECUTABLE", "scf.py"))
+        ws.mock(name="scf.py", exit_code=build == "bin")
+        ws.mock(name="../new/scf.py", exit_code=build == "new")
+        result = ws.compare("-r", str(ws.report))
+        assert result.rc == ExitCode.TEST_FAILURE
+        skipped = "bands: Input 'scf', which it needs, failed with the baseline: skipping input"
+        assert (skipped in result.out) == (build == "bin")
+        inputs = ["scf", "free"] if build == "bin" else ["scf", "free", "bands", "dos"]
+        assert list(ws.load_report()["Inputs"]) == inputs
+
+    def test_needed_inputs_are_not_updated(self, ws):
+        ws.mock({"t": "1"})
+        old = "{File: input.txt, Matches: {a: {file: t, line: 1, field: 1, value: 5}}}"
+        ws.config(f"""
+            Name: T
+            Executable: mock.py
+            Inputs:
+              scf: {old}
+              bands: {old.replace("}}}", "}}, DependsOn: [scf]}")}
+            """)
+        ws.update("-R", "-i", "bands")
+        inputs = ws.load_config()["Inputs"]
+        assert [inputs[name]["Matches"]["a"]["value"] for name in ("scf", "bands")] == [5, 1]
+
+    def test_label_of_a_disabled_test(self, ws, monkeypatch):
+        monkeypatch.delenv("X", raising=False)
+        text = self.CONFIG.replace("EXECUTABLE", "mock.py").replace("Inputs:", "Labels: [LABEL]\n        Inputs:")
+        disabled = text.replace("LABEL", "hdf5").replace("Inputs:", "RequiresEnvironment: [X]\n        Inputs:")
+        files = [str(ws.config(disabled, name="a.yaml")), str(ws.config(text, name="b.yaml"))]
+        junit = ws.root / "junit.xml"
+        result = ws._call(main, [*files, "-D", str(ws.bin), "--label", "hdf5", "--junit", str(junit)])
+        assert result.rc == ExitCode.OK
+        skipped = [element.get("message") for element in ET.parse(junit).getroot().iter("skipped")]
+        assert skipped == ["Test disabled, as the environment variable X is not set", "No input selected"]
 
     def test_needed_inputs_are_selected(self, ws):
         ws.config(self.CONFIG.replace("EXECUTABLE", "mock.py"))
@@ -705,6 +743,11 @@ class TestNewMatchTypes:
         [match_report] = ws.load_report()["Inputs"]["input.txt"]["Matches"].values()
         assert str(match_report["value"]) == calculated
 
+    def test_fortran_reference(self, ws):
+        ws.mock({"t": self.TABLE})
+        ws.matches("a: {file: t, aggregate: max, field: 2, value: 1.0D+00}")
+        assert ws.run().rc == ExitCode.OK
+
     def test_precision_of_a_sum(self, ws):
         """It is that of the value with the fewest digits."""
         ws.mock({"t": "1.001\n1.0\n"})
@@ -721,6 +764,7 @@ class TestNewMatchTypes:
             ("# 1\n", "sum", "No values in 't'"),
             ("0 1\n0 NaN\n", "min", "Calculated value : NaN"),
             ("0 inf\n0 -inf\n", "sum", "Calculated value : NaN"),
+            ("0 1e1000000\n0 1e2\n", "sum", "0E+1000000"),
         ],
     )
     def test_aggregate_that_fails(self, ws, table, function, text):

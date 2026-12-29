@@ -237,7 +237,7 @@ class TestCheckParameters:
             ({**VALUE, "aggregate": "mean"}, "'aggregate' must be one of sum, min, max"),
             ({"file": "f", "aggregate": "sum", "value": 1}, "'aggregate' requires a 'field'"),
             ({"file": "f", "aggregate": "sum", "field": 1}, "'aggregate' requires a 'value' that is a number"),
-            ({"file": "f", "aggregate": "sum", "field": 1, "value": "1"}, "a 'value' that is a number"),
+            ({"file": "f", "aggregate": "sum", "field": 1, "value": "a"}, "a 'value' that is a number"),
             ({"file": "f", "regex": 1, "value": 1}, "'regex' must be a valid regular expression"),
             ({"directory": "d", "file_is_present": 42}, "'file_is_present' must be the name of a file"),
             ({**VALUE, "grep": 10}, "'grep' must be a string"),

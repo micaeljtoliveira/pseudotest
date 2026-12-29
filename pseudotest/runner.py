@@ -52,6 +52,8 @@ class PseudoTestRunner:
         # Outcome of the current run, also filled by run_matches() when called on its own
         self.summary = RunSummary("")
         self.updater: MatchUpdater | None = None
+        # Whether the matches of the current input are updated
+        self._updating = True
 
     def run_matches(
         self,
@@ -91,7 +93,7 @@ class PseudoTestRunner:
                     result.groups = (*groups, node.name) if node.nested else groups
                     self.console.match_result(result, nested_level)
                 self.summary.match_results += results
-                if self.updater:
+                if self.updater and self._updating:
                     self.updater.apply(node.definition, results)
                 entries = {result.name: ReportWriter.build_match_entry(result) for result in results}
                 report.update({node.name: entries} if node.nested else entries)
@@ -209,7 +211,9 @@ class PseudoTestRunner:
         test_config_file = Path(test_file_path)
         updated_file = (update_output or test_config_file) if update_mode else None
         test_config = open_test(test_config_file, (report_file, updated_file), self.console, labels)
-        self.summary = RunSummary(test_config.name, enabled=test_config.enabled)
+        self.summary = RunSummary(
+            test_config.name, enabled=test_config.enabled, skip_reason=test_config.disabled_reason()
+        )
 
         directory = None if executable_directory is None else Path(executable_directory)
         report_inputs: dict[str, Any] = {}
@@ -224,11 +228,14 @@ class PseudoTestRunner:
                 with working_directory(preserve_workdir, self.console) as work_dir:
                     self.console.info("Inputs:")
                     # All the inputs run in the same working directory
+                    # The inputs that only run as others need them were not asked for
+                    updated = test_config.select_inputs(inputs, needed=False)
                     for name in selected:
+                        self._updating = name in updated
                         report_inputs[name] = self._run_input(test_config, name, directory, work_dir, timeout)
             self._print_summary()
         else:
-            self.console.info(f"{test_config.disabled_reason()}: skipping test")
+            self.console.info(f"{self.summary.skip_reason}: skipping test")
 
         # The test file comes first: it must be updated even if the report cannot be written
         if self.updater and (self.updater.modified or update_output):

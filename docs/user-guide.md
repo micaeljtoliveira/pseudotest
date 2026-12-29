@@ -162,7 +162,7 @@ Inputs:
 ```
 
 If the execution of `scf.in` fails, `bands.in` is skipped instead of failing in a confusing way. `-i bands.in` runs
-both.
+both, but `pseudotest-update -i bands.in` only changes the matches of `bands.in`.
 
 ### Tests that need an optional feature
 
@@ -880,7 +880,7 @@ mode.
       protected: true
     ```
 
-- `file_is_present` checks.
+- `file_is_present` and `file_is_missing` checks.
 - Matches whose value could not be extracted.
 - Numeric references that the calculated value would replace with `nan` or with text, such as a Fortran overflow `***`.
   A warning is printed instead.
@@ -1093,5 +1093,6 @@ A timeout is reported as `=== case_01.in: timed out after 600 s ===`.
 
 ### Unexpected updates
 
-- Matches with `protected: true` are never changed, and neither are `file_is_present` checks.
+- Matches with `protected: true` are never changed, and neither are `file_is_present` and
+  `file_is_missing` checks.
 - `--tolerance` and `--reference` only change failing matches; `--reference-all` changes all of them.

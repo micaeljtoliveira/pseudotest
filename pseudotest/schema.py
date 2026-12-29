@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from pseudotest.comparator import is_boolean
+from pseudotest.comparator import is_boolean, is_number
 from pseudotest.exceptions import UsageError
 
 # Prefix of the keys that are ignored, e.g. to define YAML anchors
@@ -269,7 +269,7 @@ def _aggregate_problems(params: ChainMap[str, Any]) -> Iterator[str]:
     """Yield the problems of the parameters computing a value from a field of all the lines of a file."""
     if "field" not in params:
         yield "'aggregate' requires a 'field'"
-    if not _is_number(params.get("value")):
+    if not is_number(params.get("value")):
         yield "'aggregate' requires a 'value' that is a number"
 
 

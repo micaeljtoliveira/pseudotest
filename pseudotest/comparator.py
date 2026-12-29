@@ -28,7 +28,7 @@ _QUICK_NUMBER = re.compile(r"[+-]?\d+\.(\d*)(?:[eE]([+-]?\d{1,3}))?", re.ASCII)
 _TINY, _HUGE = 1e-250, 1e250
 
 # Differences are computed in decimal arithmetic, as 1.1 - 1.0 is larger than 0.1 in binary. Nothing overflows.
-_DECIMAL = Context(prec=60, Emax=MAX_EMAX, Emin=MIN_EMIN, traps=[])
+DECIMAL = Context(prec=60, Emax=MAX_EMAX, Emin=MIN_EMIN, traps=[])
 
 # Types of the strings that are quoted, or are blocks of text, in a YAML file
 QUOTED_STRINGS = (SingleQuotedScalarString, DoubleQuotedScalarString, FoldedScalarString, LiteralScalarString)
@@ -197,7 +197,7 @@ def absolute_tolerance(tolerance: float | None, relative: float | None, referenc
     number = parse_decimal(reference)
     if not relative or number is None or not number.is_finite():
         return tolerance
-    return max(tolerance or 0.0, float(_DECIMAL.multiply(Decimal(repr(float(relative))), abs(number))))
+    return max(tolerance or 0.0, float(DECIMAL.multiply(Decimal(repr(float(relative))), abs(number))))
 
 
 def compare(calculated_value: str, reference_value: Any, tolerance: float | None = None) -> Comparison:
@@ -232,9 +232,9 @@ def compare(calculated_value: str, reference_value: Any, tolerance: float | None
         return Comparison(False, reason="Values differ")
 
     integers = all(_INTEGER.fullmatch(str(value).strip()) for value in (calculated_value, reference_value))
-    difference = _DECIMAL.create_decimal(0)
+    difference = DECIMAL.create_decimal(0)
     if not _same_number(calculated, reference, integers):
-        difference = _DECIMAL.abs(_DECIMAL.subtract(calculated, reference))
+        difference = DECIMAL.abs(DECIMAL.subtract(calculated, reference))
 
     # A tolerance smaller than the effective precision cannot be checked: treat it as an error. Integers are exact.
     if tolerance and tolerance > 0 and not integers:

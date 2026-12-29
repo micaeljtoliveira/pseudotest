@@ -147,13 +147,15 @@ configured in `pyproject.toml`. Warnings are errors. Add `--cov-report=html` for
 User errors raise `UsageError` (a `CliError` with exit code 2):
 
 - `TestConfig.load`: missing or invalid test file, no `Name`, invalid top-level key.
-- `TestConfig.validate`: missing `Inputs`, invalid key of an input, `rename` without `RenameTo`.
+- `TestConfig.validate`: missing `Inputs`, invalid key of an input, `rename` without `RenameTo`, a needed input that does
+  not come before.
 - `match_tree.parse_matches`: a match that is not a mapping, an unknown match parameter, parameters without a match, a
   match named after a parameter, or two matches with the same name.
 - `matchers.check_parameters`: no `file` or `directory`, and, for the built-in match types, missing, conflicting or
   invalid parameters.
 - `plugins.load_plugins`: missing plugin, or one that raises an exception or exits.
-- `TestConfig.select_inputs`: no input matches the patterns. This `NoInputError` is not an error for `suite.run_suite`
+- `TestConfig.select_inputs`: no input matches the patterns, or `check_labels`, the test has none of the labels. This
+  `NoInputError` is not an error for `suite.run_suite`
   if another test file has such an input.
 - `TestExecutor`: no `Executable`, executable missing or not executable, missing input or extra file, two files with the
   same name in the working directory. `check_files` finds them before the first input runs.
@@ -225,9 +227,9 @@ These functions join the keys of all the match types:
 | Function | Purpose |
 |---|---|
 | `reserved_keys()` | All match parameters; tells parameters from match names, and rejects unknown parameters |
-| `reference_keys()` | Keys that hold a reference value (`value`, `count`, `size`, `reference_file`, `count_files`, `file_is_present`); used to report a match whose handler is not called |
+| `reference_keys()` | Keys that hold a reference value (`value`, `count`, `size`, `reference_file`, `count_files`, `file_is_present`, `file_is_missing`); used to report a match whose handler is not called |
 | `internal_keys()` | Keys excluded from reports (`match`) |
-| `non_updatable_keys()` | Reference keys that `pseudotest-update` must never modify (`reference_file`, `file_is_present`) |
+| `non_updatable_keys()` | Reference keys that `pseudotest-update` must never modify (`reference_file`, `file_is_present`, `file_is_missing`) |
 
 ### Adding a new match type
 

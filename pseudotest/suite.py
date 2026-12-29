@@ -119,7 +119,8 @@ def _run_in_parallel(
 def _check_selection(results: list[TestFileResult], patterns: list[str], labels: list[str]) -> None:
     """Make it an error if the *patterns* and the *labels* of the options select no input of any test file."""
     unselected = [result for result in results if result.unselected]
-    if unselected and not any(result.inputs for result in results):
+    # The inputs of a disabled test, which has 0, are unknown, but not its labels
+    if unselected and not any(result.inputs if patterns else result.inputs is not None for result in results):
         conditions = [f"matches {' or '.join(map(repr, patterns))}"] if patterns else []
         if labels:
             conditions.append(f"is in a test file with the label {' or '.join(map(repr, labels))}")

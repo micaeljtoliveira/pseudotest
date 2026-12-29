@@ -229,11 +229,11 @@ class TestConfig:
 
         return ChainMap(input_cfg, self.data)
 
-    def select_inputs(self, patterns: Sequence[str] = ()) -> list[str]:
+    def select_inputs(self, patterns: Sequence[str] = (), needed: bool = True) -> list[str]:
         """Return the names of the inputs matching one of the *patterns*, or of all of them without patterns
 
         A pattern that is the name of an input, which can contain brackets, only matches this input. The inputs that
-        the selected ones need are selected too.
+        the selected ones need are selected too, if *needed*.
 
         Raises:
             NoInputError: If no input matches
@@ -249,7 +249,7 @@ class TestConfig:
         if not selected:
             raise NoInputError(f"No input matches {' or '.join(map(repr, patterns))}")
         # The inputs that one needs come before it
-        for name in reversed(names):
+        for name in reversed(names if needed else []):
             if name in selected:
                 selected += self.input_scope(name).get("DependsOn", [])
         return [name for name in names if name in selected]

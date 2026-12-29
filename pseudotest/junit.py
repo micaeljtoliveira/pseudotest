@@ -67,7 +67,7 @@ def suite_xml(path: str, summary: RunSummary | ComparisonSummary) -> str:
     """Return the test suite of a test file that was run."""
     suite = ET.Element("testsuite", name=_clean(path))
     if not summary.enabled:
-        _add_case(suite, path, summary.name, "skipped", "Test disabled")
+        _add_case(suite, path, summary.name, "skipped", summary.skip_reason)
     elif isinstance(summary, ComparisonSummary):
         for comparison in summary.inputs:
             details = comparison.details()
