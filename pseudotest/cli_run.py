@@ -113,6 +113,18 @@ def handle_errors(
         return ExitCode.INTERNAL
 
 
+def add_logging_arguments(parser: argparse.ArgumentParser) -> None:
+    """Add the options of all the commands to *parser*: the version and the verbosity."""
+    parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="count",
+        default=0,
+        help="Increase verbosity (-v for INFO, -vv for DEBUG)",
+    )
+
+
 def add_common_arguments(
     parser: argparse.ArgumentParser,
     *,
@@ -133,7 +145,7 @@ def add_common_arguments(
         directory: Whether to add the option giving the directory of the executables
         several_files: Whether the command accepts several test files, as a list
     """
-    parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
+    add_logging_arguments(parser)
     if several_files:
         parser.add_argument("test_files", nargs="+", metavar="test_file", help="YAML files describing the tests to run")
     else:
@@ -159,13 +171,6 @@ def add_common_arguments(
     )
     parser.add_argument(
         *report_flags, dest="report", default=None, metavar="FILE", help="Append a YAML execution report to FILE"
-    )
-    parser.add_argument(
-        "-v",
-        "--verbose",
-        action="count",
-        default=0,
-        help="Increase verbosity (-v for INFO, -vv for DEBUG)",
     )
 
 
@@ -238,13 +243,13 @@ def run_tests(
     return results
 
 
-def _print_suite_summary(results: list[TestFileResult], colors: Colors) -> None:
-    """Print the outcome of each test file."""
+def print_suite_summary(results: list[tuple[str, int]], colors: Colors) -> None:
+    """Print the outcome of each test file, given by its path and its exit code."""
     print("\nTest files:")
-    for result in results:
-        display_match_status(result.path, result.exit_code == ExitCode.OK, indent_level=1, colors=colors)
+    for path, exit_code in results:
+        display_match_status(path, exit_code == ExitCode.OK, indent_level=1, colors=colors)
     print(f"{indent(1)}Total test files  : {len(results):-5}")
-    print(f"{indent(1)}Failed test files : {sum(result.exit_code != ExitCode.OK for result in results):-5}")
+    print(f"{indent(1)}Failed test files : {sum(exit_code != ExitCode.OK for _, exit_code in results):-5}")
 
 
 def main(command_line_args: list[str] | None = None) -> int:
@@ -270,7 +275,7 @@ def main(command_line_args: list[str] | None = None) -> int:
 
     results = run_tests(args.test_files, args)
     if len(results) > 1:
-        _print_suite_summary(results, Colors())
+        print_suite_summary([(result.path, result.exit_code) for result in results], Colors())
     # The most serious outcome has the largest exit code
     exit_code = max(result.exit_code for result in results)
     if args.junit:

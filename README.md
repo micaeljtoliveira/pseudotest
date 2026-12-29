@@ -15,7 +15,8 @@ against reference values, with tolerances for numbers.
   `D` exponents, `inf` and `nan` are handled
 - Broadcast matches, to check several values with one definition
 - `pseudotest-update` to update reference values or tolerances in place, keeping comments and number formats
-- `pseudotest-compare` to check that two builds write identical files, e.g. after a refactoring
+- `pseudotest-compare` to check that two builds write identical files, e.g. after a refactoring, and
+  `pseudotest-record` to keep a record of these files
 - YAML and JUnit XML reports for continuous integration
 - New match types written in Python, e.g. for binary formats
 - MPI support via the `MPIEXEC` environment variable
@@ -72,14 +73,15 @@ and checks that its second field is `-42.5000` within `1e-4`.
 | `pseudotest-update TEST_FILE -D DIR -t` | Run the test and set the tolerances of failing numeric matches |
 | `pseudotest-update TEST_FILE -D DIR -r` | Run the test and replace the reference values of failing matches |
 | `pseudotest-update TEST_FILE -D DIR -R` | Run the test and replace the reference values of all matches |
-| `pseudotest-compare TEST_FILE -b DIR -c DIR` | Run the test with two builds and check that their output files are identical. `-m FILE` gives the text to ignore, `-s` compares `stdout` and `stderr` too |
+| `pseudotest-compare TEST_FILE... -b DIR -c DIR` | Run the tests, or those of a directory, with two builds and check that their output files are identical. `-m FILE` gives the text to ignore, `-s` compares `stdout` and `stderr` too, `-j N` runs `N` test files at the same time |
+| `pseudotest-record write RECORD REPORT...` | Write a record of the outputs in the reports of `pseudotest-compare`; `check` compares later reports with it |
 
 `pseudotest-update` overwrites the test file, or writes to the file given by `-o FILE`. Matches marked
 `protected: true` are never updated. It also accepts `-p`, and `--timeout` and `--report` (long options only, as `-t`
 and `-r` select the update mode).
 
-Exit codes: `0` all passed, `1` an execution or a match failed, or two builds differ, `2` invalid test file or command
-line, `3` a file cannot be written, `99` internal error.
+Exit codes: `0` all passed, `1` an execution or a match failed, or two builds or a record differ, `2` invalid file or
+command line, `3` a file cannot be written, `99` internal error.
 
 ## Documentation
 
