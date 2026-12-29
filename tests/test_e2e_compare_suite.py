@@ -135,7 +135,7 @@ def test_many_files(ws, suite, monkeypatch):
 
 
 def test_colors_of_the_workers(suite, monkeypatch):
-    monkeypatch.setattr(suite_module, "Colors", lambda: Colors(enabled=True))
+    monkeypatch.setattr(suite_module, "Colors", lambda enabled: Colors(enabled=True))
     assert suite("-j", "2").out.count("[\033[32m OK \033[0m]") == 4
 
 
@@ -162,6 +162,7 @@ def test_worker(ws, suite, tmp_path):
         "verbose": 0,
         "timeout_factor": 1,
         "junit": None,
+        "quiet": False,
     }
     suite_module.run_worker(
         "pseudotest.cli_compare:compare_builds", path, json.dumps(options), "false", str(tmp_path / "outcome")

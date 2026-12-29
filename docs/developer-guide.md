@@ -34,7 +34,7 @@ pseudotest/
   workers.py            # Processes running several test files at the same time
   baseline_record.py    # Record of the outputs of a baseline: format, hashes and comparison
   config.py             # YAML loading, validation and writing, scope helpers, and broadcast expansion
-  formatting.py         # Terminal output (match results, failed executions), colors, and indentation
+  formatting.py         # Terminal output (Console): match results, failed executions, colors, and indentation
   exceptions.py         # Exception classes (including ExtractionError) and exit codes
 tests/
   conftest.py              # Shared fixtures, including the `ws` workspace of the end-to-end tests

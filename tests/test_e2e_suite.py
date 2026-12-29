@@ -484,3 +484,72 @@ class TestPlugins:
         register_match_handler(lambda params: "x" in params, max, keys={"x"})
         result = match("m", ChainMap({"x": 1}), tmp_path)
         assert "Error in the handler registered by" in result.reason
+
+
+class TestOutput:
+    CONFIG = """
+        Name: T
+        Executable: mock.py
+        Inputs:
+          input.txt:
+            Matches:
+              good: {file: results.txt, grep: Energy, field: 2, value: -42.5}
+              group:
+                good: {file: results.txt, grep: Energy, field: 2, value: -42.5}
+                bad: {file: results.txt, grep: Energy, field: 2, value: VALUE}
+          ./input.txt: {Executable: EXECUTABLE}
+        """
+
+    def test_quiet(self, ws):
+        ws.mock()
+        ws.mock(name="fails", exit_code=2, stdout="Oops")
+        ws.config(self.CONFIG.replace("VALUE", "-42.5").replace("EXECUTABLE", "mock.py"))
+        assert ws.run("-q") == (ExitCode.OK, "", "")
+        ws.config(self.CONFIG.replace("VALUE", "-42").replace("EXECUTABLE", "fails"))
+        lines = [" ".join(line.split()) for line in ws.run("--quiet").out.splitlines()]
+        assert lines == [
+            *("***** T *****", "input.txt:", "Matches:", "group", "bad [FAIL]", "-" * 45),
+            *("Calculated value : -42.5000", "Reference value : -42", "Difference : 0.5", "Deviation [%] : 1.190476"),
+            *("-" * 45, "./input.txt:", "", "=== ./input.txt: failed with exit code 2 ==="),
+            *("", "=== STDOUT from ./input.txt ===", "Oops", "=== End STDOUT ==="),
+            *("", "=== STDERR from ./input.txt is empty ===", "Execution [FAIL]"),
+            *("Test Summary:", "Failed executions : 1", "Total matches : 3", "Failed matches : 1"),
+        ]
+
+    @pytest.mark.parametrize("jobs", ["1", "2"])
+    def test_quiet_with_several_files(self, ws, jobs):
+        ws.mock()
+        ws.mock({"out": ""}, name="fails", exit_code=2)
+        good = ws.config(self.CONFIG.replace("VALUE", "-42.5").replace("EXECUTABLE", "mock.py"), "good.yaml")
+        off = ws.config("Name: Off\nEnabled: false\n", "off.yaml")
+        args = ["-q", "-j", jobs, "-D", str(ws.bin)]
+        assert ws._call(main, [str(good), str(off), *args]) == (ExitCode.OK, "", "")
+        ws.config(self.CONFIG.replace("VALUE", "-42.5").replace("EXECUTABLE", "fails"))
+        out = ws._call(main, [str(good), str(ws.test_file), *args]).out
+        summary = [" ".join(line.split()) for line in out.partition("\nTest files:\n")[2].splitlines()]
+        assert summary == [f"{ws.test_file} [FAIL]", "Total test files : 2", "Failed test files : 1"]
+
+    def test_preserved_directory_shown(self, ws):
+        ws.mock()
+        ws.matches("a: {file: results.txt, line: 1, field: 2, value: -42.5}")
+        assert re.fullmatch(r"\*+ Test \*+\nUsing workdir: .*\n", ws.run("-q", "-p").out)
+
+    @pytest.mark.parametrize(("option", "colors"), [("always", True), ("never", False), ("auto", False)])
+    def test_color(self, ws, option, colors):
+        ws.mock()
+        ws.matches("a: {file: results.txt, line: 1, field: 2, value: -42.5}")
+        assert ("\033[32m OK" in ws.run("--color", option).out) == colors
+
+    def test_outputs_of_failed_executions(self, ws):
+        ws.executable("#!/bin/sh\nyes 123456789 | head -c 200000; printf 'E\\033\\377' >&2; exit 3\n")
+        ws.executable("#!/bin/sh\nrm stdout stderr; exit 3\n", "fails")
+        ws.config("Name: T\nExecutable: mock.py\nInputs:\n  input.txt:\n  ./input.txt: {Executable: fails}\n")
+        junit = ws.root / "junit.xml"
+        assert ws.run("--junit", str(junit), "-r", str(ws.report)).rc == ExitCode.TEST_FAILURE
+        cases = ET.parse(junit).getroot()[0]
+        assert [child.tag for child in cases[0]] == ["failure", "system-out", "system-err"]
+        assert cases[0][1].text == "... (only the end)\n" + "123456789\n" * 10000
+        assert cases[0][2].text == "E\ufffd\ufffd"
+        assert [child.tag for child in cases[1]] == ["failure"]
+        inputs = ws.load_report()["Inputs"]
+        assert [entry["reason"] for entry in inputs.values()] == ["failed with exit code 3"] * 2

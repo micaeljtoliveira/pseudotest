@@ -5,17 +5,17 @@ from pathlib import Path
 
 from pseudotest.config import TestConfig, check_writable
 from pseudotest.executor import TestExecutor
-from pseudotest.formatting import Colors
+from pseudotest.formatting import Console
 
 
-def open_test(test_file: Path, written_files: Iterable[str | Path | None], colors: Colors) -> TestConfig:
+def open_test(test_file: Path, written_files: Iterable[str | Path | None], console: Console) -> TestConfig:
     """Load a test file and print its name.
 
     Args:
         test_file: Test file
         written_files: Files written at the end, which must be writable, as the results of a long run would otherwise
             be lost. None is ignored
-        colors: Terminal colour helper
+        console: Output of the command
 
     Raises:
         UsageError: If the test file, or one of its top-level keys, is not valid
@@ -26,7 +26,7 @@ def open_test(test_file: Path, written_files: Iterable[str | Path | None], color
     for file in written_files:
         if file:
             check_writable(Path(file))
-    print(f"{colors.BLUE}***** {test_config.name} *****{colors.RESET}")
+    console.heading(f"{console.colors.BLUE}***** {test_config.name} *****{console.colors.RESET}", -1)
     return test_config
 
 

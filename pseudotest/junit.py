@@ -13,6 +13,9 @@ from pseudotest.results import InputResult, RunSummary
 # Characters that XML does not allow, even escaped
 _INVALID = re.compile("[^\t\n\r\u0020-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 
+# Number of characters kept from each output of a failed execution
+_LONGEST_OUTPUT = 100_000
+
 
 @dataclass
 class TestFileResult:
@@ -102,6 +105,10 @@ def _add_input(suite: ET.Element, class_name: str, result: InputResult) -> None:
         suite, class_name, "Execution", None if result.passed_execution else "failure", result.execution_error
     )
     case.set("time", f"{result.elapsed:.3f}")
+    for tag, text in [("system-out", result.stdout), ("system-err", result.stderr)]:
+        if text:
+            omitted = "... (only the end)\n" if len(text) > _LONGEST_OUTPUT else ""
+            ET.SubElement(case, tag).text = _clean(omitted + text[-_LONGEST_OUTPUT:])
     for match in result.match_results:
         message = match.reason
         if match.calculated is not None:

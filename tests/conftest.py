@@ -182,6 +182,8 @@ def ws(
     workspace = Workspace(tmp_path, capsys, caplog)
     monkeypatch.setattr(tempfile, "tempdir", str(workspace.work_root))
     # For the processes of --jobs
+    for variable in ("NO_COLOR", "FORCE_COLOR"):
+        monkeypatch.delenv(variable, raising=False)
     monkeypatch.setenv("TMPDIR", str(workspace.work_root))
     return workspace
 

@@ -15,7 +15,7 @@ from pseudotest.suite import run_suite
 
 def run_test(test_file: str, args: argparse.Namespace, colors: Colors) -> RunSummary:
     """Run a test file with the options of the command-line *args*, of ``pseudotest`` or ``pseudotest-update``."""
-    return PseudoTestRunner(colors, TestExecutor(timeout_factor=args.timeout_factor)).run(
+    return PseudoTestRunner(colors, TestExecutor(timeout_factor=args.timeout_factor), args.quiet).run(
         test_file,
         args.directory,
         preserve_workdir=args.preserve,

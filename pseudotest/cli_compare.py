@@ -14,7 +14,7 @@ from pseudotest.suite import run_suite
 
 def compare_builds(test_file: str, args: argparse.Namespace, colors: Colors) -> ComparisonSummary:
     """Compare the builds on a test file, with the options of the command-line *args*."""
-    return BuildComparator(colors, args.timeout_factor).run(
+    return BuildComparator(colors, args.timeout_factor, args.quiet).run(
         test_file,
         args.baseline,
         args.candidate,

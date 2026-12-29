@@ -90,6 +90,9 @@ Other changes:
 - `pseudotest --check` only checks the test files, and that the files they use exist. ([#57])
 - `--timeout-factor` multiplies all the timeouts, including those of the inputs. ([#58])
 - `MPIEXEC_NUMPROC_FLAG`, an environment variable with the flag of the MPI launcher. ([#64])
+- `-q/--quiet` only shows the failures, and `--color`, `NO_COLOR` and `FORCE_COLOR` select when to use colours. ([#68])
+- The JUnit report has the standard output and error of the failed executions, and the YAML report the `reason` of their
+  failure. ([#67])
 - Without `-D/--directory`, the executables are also looked up in the directories of `PATH`. ([#65])
 - `pseudotest-record`, which writes a record of the outputs of a baseline from the reports of `pseudotest-compare`, with
   one hash for each test file, and checks later reports against it.
@@ -336,6 +339,8 @@ First release:
 [#60]: https://github.com/micaeljtoliveira/pseudotest/issues/60
 [#64]: https://github.com/micaeljtoliveira/pseudotest/issues/64
 [#65]: https://github.com/micaeljtoliveira/pseudotest/issues/65
+[#67]: https://github.com/micaeljtoliveira/pseudotest/issues/67
+[#68]: https://github.com/micaeljtoliveira/pseudotest/issues/68
 
 [Unreleased]: https://github.com/micaeljtoliveira/pseudotest/compare/v1.1.0...HEAD
 [1.1.0]: https://github.com/micaeljtoliveira/pseudotest/compare/v1.0.0...v1.1.0

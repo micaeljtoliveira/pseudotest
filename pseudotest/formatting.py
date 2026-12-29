@@ -1,8 +1,8 @@
 """Terminal formatting, color output, and display helpers for pseudotest."""
 
 import logging
+import os
 import sys
-from pathlib import Path
 
 from pseudotest.comparator import QUOTED_NUMBER, parse_number
 from pseudotest.results import MatchResult
@@ -23,16 +23,16 @@ def indent(level: int) -> str:
 class Colors:
     """ANSI color codes for terminal output.
 
-    Automatically detects if stdout is a TTY and disables colors if not.
-    This ensures clean output when redirecting to files or pipes.
+    By default, colors are used if stdout is a terminal, so that files and pipes stay clean, unless the ``NO_COLOR`` or
+    ``FORCE_COLOR`` environment variable has a value.
 
     Args:
-        enabled: Whether to use colors (default: only if stdout is a TTY)
+        enabled: Whether to use colors (default: see above)
     """
 
     def __init__(self, enabled: bool | None = None):
-        """Initialize color codes, based on TTY detection by default."""
-        self.enabled = sys.stdout.isatty() if enabled is None else enabled
+        """Initialize color codes, based on the terminal and the environment by default."""
+        self.enabled = _uses_colors() if enabled is None else enabled
         if self.enabled:
             self.BLUE = "\033[34m"
             self.RED = "\033[31m"
@@ -46,37 +46,110 @@ class Colors:
             self.RESET = ""
 
 
-def display_match_status(match_name: str, success: bool, indent_level: int = 2, colors: Colors | None = None) -> None:
-    """Display the status of a match with appropriate formatting.
+def _uses_colors() -> bool:
+    """Whether the output has colors, see https://no-color.org and https://force-color.org."""
+    if os.environ.get("NO_COLOR"):
+        return False
+    return bool(os.environ.get("FORCE_COLOR")) or sys.stdout.isatty()
+
+
+class Console:
+    """Output of the commands that run tests, of which only the failures are shown if it is quiet.
 
     Args:
-        match_name: Name of the match to display
-        success: Whether the match succeeded
-        indent_level: Nesting level (each level = :data:`INDENT_STEP` spaces)
-        colors: Colors of the status (default: auto-detect TTY)
+        colors: Terminal colour helper (default: auto-detect TTY)
+        quiet: Whether to only show the failures, with the headings they are under
     """
-    colors = colors or Colors()
-    prefix = indent(indent_level)
-    name_width = STATUS_COLUMN - len(prefix)
 
-    status_text = f"[{colors.GREEN} OK {colors.RESET}]" if success else f"[{colors.RED}FAIL{colors.RESET}]"
+    def __init__(self, colors: Colors | None = None, quiet: bool = False):
+        self.colors = colors or Colors()
+        self.quiet = quiet
+        # Headings that a quiet console has not shown yet, by level
+        self._headings: dict[int, str] = {}
 
-    print(f"{prefix}{match_name:<{name_width}} {status_text}")
+    def heading(self, text: str, level: int) -> None:
+        """Print the title of what comes next. A quiet console only does it before something that it shows.
 
+        The level is that of the text, or -1 for the title of everything.
+        """
+        if not self.quiet:
+            print(f"{indent(level)}{text}")
+            return
+        self._headings = {other: title for other, title in self._headings.items() if other < level}
+        self._headings[level] = f"{indent(level)}{text}"
 
-def display_failure_details(lines: list[str], indent_level: int = 2) -> None:
-    """Display the details of a failed match between two separators.
+    def info(self, text: str, level: int = 0) -> None:
+        """Print a line, unless the console is quiet."""
+        if not self.quiet:
+            print(f"{indent(level)}{text}")
 
-    Args:
-        lines: Detail lines to display
-        indent_level: Nesting level of the match whose details are displayed
-    """
-    prefix = indent(indent_level + 1)
-    separator = f"{prefix}" + "-" * 45
-    print(separator)
-    for line in lines:
-        print(f"{prefix}{line}")
-    print(separator)
+    def show(self, text: str, level: int = 0, under: int | None = None) -> None:
+        """Print a line in any case, after the headings of the levels below *under* (default: *level*)."""
+        for other in [other for other in self._headings if other < (level if under is None else under)]:
+            print(self._headings.pop(other))
+        print(f"{indent(level)}{text}")
+
+    def status(self, name: str, success: bool, level: int = 2) -> None:
+        """Print the status of a match, an execution or a file.
+
+        Args:
+            name: Name of what passed or failed
+            success: Whether it passed
+            level: Nesting level (each level = :data:`INDENT_STEP` spaces)
+        """
+        colors = self.colors
+        text = f"[{colors.GREEN} OK {colors.RESET}]" if success else f"[{colors.RED}FAIL{colors.RESET}]"
+        write = self.info if success else self.show
+        write(f"{name:<{STATUS_COLUMN - len(indent(level))}} {text}", level)
+
+    def details(self, lines: list[str], level: int = 2) -> None:
+        """Print the details of a failure between two separators.
+
+        Args:
+            lines: Detail lines to display
+            level: Nesting level of what failed
+        """
+        separator = "-" * 45
+        for line in [separator, *lines, separator]:
+            self.show(line, level + 1)
+
+    def match_result(self, result: MatchResult, level: int = 2) -> None:
+        """Print the status of a match and, when it failed, why."""
+        self.status(result.name, result.passed, level)
+        if not result.passed:
+            self.details(_failure_details(result), level)
+
+    def execution_error(self, input_file: str, message: str) -> None:
+        """Print why the execution of *input_file* did not complete, e.g. a timeout."""
+        self._title(f"{input_file}: {message}")
+
+    def execution_output(self, input_file: str, outputs: dict[str, str | None]) -> None:
+        """Print what a failed execution wrote: the last lines, or all of them at the highest verbosity level.
+
+        Args:
+            input_file: Name of the input file for context
+            outputs: Standard output and error, by name, or None for one that does not exist
+        """
+        show_full_output = logging.getLogger().isEnabledFor(logging.DEBUG)
+        for name, content in outputs.items():
+            title = f"{name.upper()} from {input_file}"
+            if content is None:
+                self._title(f"{title} does not exist")
+            elif not content.strip():
+                self._title(f"{title} is empty")
+            else:
+                self._title(title)
+                lines = content.splitlines()
+                if not show_full_output and len(lines) > 10:
+                    self.show("... (showing last 10 lines, use -vv to see full output)")
+                    content = "\n".join(lines[-10:])
+                self.show(content)
+                self.show(f"{self.colors.RED}=== End {name.upper()} ==={self.colors.RESET}")
+
+    def _title(self, text: str) -> None:
+        """Print a title in the output of a failed execution, under the heading of the input."""
+        self.show("", under=2)
+        self.show(f"{self.colors.RED}=== {text} ==={self.colors.RESET}")
 
 
 def _failure_details(result: MatchResult) -> list[str]:
@@ -111,77 +184,3 @@ def _failure_details(result: MatchResult) -> list[str]:
         if reference > 1e-10:
             details.append(f"Tolerance [%]    : {result.tolerance / reference * 100.0:.6f}")
     return details
-
-
-def display_match_result(result: MatchResult, indent_level: int = 2, colors: Colors | None = None) -> None:
-    """Display the status of a match and, when it failed, why.
-
-    Args:
-        result: Result of the match
-        indent_level: Nesting level of the match
-        colors: Colors of the status (default: auto-detect TTY)
-    """
-    display_match_status(result.name, result.passed, indent_level, colors)
-    if not result.passed:
-        display_failure_details(_failure_details(result), indent_level)
-
-
-class OutputFormatter:
-    """Formats and prints execution output (stdout/stderr) from test runs.
-
-    Encapsulates all logic for displaying subprocess output after a failed test execution.
-
-    Accepts a Colors instance via constructor rather than creating its own.
-    """
-
-    def __init__(self, colors: Colors | None = None):
-        self.colors = colors or Colors()
-
-    def print_execution_error(self, input_file: str, message: str) -> None:
-        """Print why the execution of *input_file* did not complete.
-
-        Args:
-            input_file: Name of the input file for context
-            message: Reason of the failure, e.g. a timeout
-        """
-        print(f"\n{self.colors.RED}=== {input_file}: {message} ==={self.colors.RESET}")
-
-    def print_execution_output(self, temp_dir: Path, input_file: str) -> None:
-        """Print stdout and stderr output from a failed execution.
-
-        Args:
-            temp_dir: Directory containing stdout and stderr files
-            input_file: Name of the input file for context
-        """
-        stdout_file = temp_dir / "stdout"
-        stderr_file = temp_dir / "stderr"
-
-        # Check current logging level to determine how much to show
-        show_full_output = logging.getLogger().isEnabledFor(logging.DEBUG)
-
-        for output_file, output_name in [(stdout_file, "STDOUT"), (stderr_file, "STDERR")]:
-            if output_file.exists():
-                try:
-                    content = output_file.read_text(encoding="utf-8", errors="replace")
-                    if content.strip():  # Show content if there's actual content
-                        lines = content.splitlines()
-
-                        print(f"\n{self.colors.RED}=== {output_name} from {input_file} ==={self.colors.RESET}")
-
-                        if show_full_output or len(lines) <= 10:
-                            # Show full content in debug mode or if <= 10 lines
-                            print(content)
-                        else:
-                            # Show last 10 lines in normal mode
-                            print("... (showing last 10 lines, use -vv to see full output)")
-                            print("\n".join(lines[-10:]))
-
-                        print(f"{self.colors.RED}=== End {output_name} ==={self.colors.RESET}")
-                    else:
-                        # Inform user when file is empty
-                        print(f"\n{self.colors.RED}=== {output_name} from {input_file} is empty ==={self.colors.RESET}")
-                except Exception as e:
-                    logging.debug(f"Failed to read {output_name} file: {e}")
-            else:
-                # Inform user when file doesn't exist
-                print(f"\n{self.colors.RED}=== {output_name} from {input_file} does not exist ==={self.colors.RESET}")

@@ -725,6 +725,8 @@ does not have to be built.
 ### Inspecting failures
 
 When an execution fails, the last 10 lines of its standard output and error are shown, or all of them with `-vv`.
+The YAML report has the reason of the failure, and the JUnit report these outputs too. With `-q`, only the failures are
+shown.
 
 Add `-p` to keep the working directory, whose path is printed at the start of the run, and inspect the files there:
 
