@@ -20,7 +20,8 @@ Typical uses:
 - Checking numeric outputs, log messages, file sizes and directory contents
 - CI checks of numerical stability and of expected failures
 - Updating references with `pseudotest-update` after an intended change
-- Checking with `pseudotest-compare` that a refactoring changes no output at all
+- Checking with `pseudotest-compare` that a refactoring changes no output at all, and keeping a record of the outputs
+  with `pseudotest-record`
 
 ## Install
 
@@ -852,6 +853,47 @@ compared:
 ```
 
 A line that the expression does not match is compared as it is. Without `line`, every line of the file is masked.
+
+### Comparing a whole test suite
+
+`pseudotest-compare` accepts several test files, and directories, in which it takes every `.yaml` and `.yml` file. With
+`--jobs`, several test files run at the same time, one per processor with `0`:
+
+```bash
+OMP_NUM_THREADS=1 pseudotest-compare tests/ -b ./bin-old -c ./bin-new -m masks.yaml --jobs 0 --report report.yaml
+```
+
+The messages of each test file are kept together, and a summary lists the files that differ. Set the number of threads
+or processes of the program so that all the jobs fit on the machine. Keep the masks file and the reports outside of the
+directory of the tests, or they are taken for test files.
+
+### Keeping a record of the outputs
+
+Comparing each change with the previous version does not show a drift over many changes. `pseudotest-record` writes a
+small file with a hash of the outputs of each test file, to be kept with the sources, from the report of a comparison:
+
+```bash
+pseudotest-record write baseline.toml report.yaml --key commit=0c2b68b --key compiler=gfortran-13
+```
+
+```toml
+commit = "0c2b68b"
+compiler = "gfortran-13"
+
+[hashes]
+"tests/solver.yaml" = "77af778b51abd4a3c51c5ddd97204a9c3ae614ebccb75a606c3b6865aed6744e"
+```
+
+The record holds the outputs of the *baseline*, without the text hidden by the masks. Later, check that a baseline still
+gives the same outputs:
+
+```bash
+pseudotest-record check baseline.toml new-report.yaml --key compiler=gfortran-13
+```
+
+It lists the test files whose outputs are not the same, and those that were added or removed. The values given with
+`--key` must be those of the record. A record only makes sense for one machine type, compiler and set of libraries, so
+write in it those that matter. The hashes do not tell what changed: compare the two builds to see it.
 
 ## MPI execution
 

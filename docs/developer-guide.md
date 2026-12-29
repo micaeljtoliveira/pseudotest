@@ -10,6 +10,7 @@ pseudotest/
   cli_run.py            # Entry point: pseudotest, logging set-up and error handling
   cli_update.py         # Entry point: pseudotest-update
   cli_compare.py        # Entry point: pseudotest-compare
+  cli_record.py         # Entry point: pseudotest-record
   __main__.py           # python -m pseudotest
   runner.py             # Top-level orchestration (PseudoTestRunner)
   schema.py             # Keys of the test files and match parameters, and the values they accept
@@ -27,6 +28,8 @@ pseudotest/
   junit.py              # JUnit XML report of several test files
   build_comparator.py   # Comparison of the files written by two builds (BuildComparator)
   masks.py              # Text ignored by the comparison of two builds
+  workers.py            # Processes comparing several test files at the same time
+  baseline_record.py    # Record of the outputs of a baseline: format, hashes and comparison
   config.py             # YAML loading, validation and writing, scope helpers, and broadcast expansion
   formatting.py         # Terminal output (match results, failed executions), colors, and indentation
   exceptions.py         # Exception classes (including ExtractionError) and exit codes
@@ -37,6 +40,8 @@ tests/
   test_e2e_update.py       # End-to-end tests: pseudotest-update
   test_e2e_errors.py       # End-to-end tests: test-file errors, exit codes, installed scripts
   test_e2e_compare.py      # End-to-end tests: pseudotest-compare
+  test_e2e_compare_suite.py # End-to-end tests: pseudotest-compare with several test files
+  test_e2e_record.py       # End-to-end tests: pseudotest-record
   test_e2e_suite.py        # End-to-end tests: selected inputs, several test files, plugins, JUnit report
   test_docs.py             # Checks of the YAML examples of the documentation
   test_runner.py           # Unit tests for the match tree and its evaluation
@@ -48,6 +53,7 @@ tests/
   test_config_updater.py   # Unit tests for match updates
   test_value_extractors.py # Unit tests for value extractors
   test_config.py           # Unit tests for configuration loading and parameter broadcasting
+  test_workers.py          # Unit tests for the commands run at the same time
   test_results.py          # Unit tests for match results and run summaries
   test_cli_run.py          # Unit tests for the pseudotest entry point, logging and error handling
   test_cli_update.py       # Unit tests for the pseudotest-update entry point
@@ -100,6 +106,16 @@ Key design choices:
 
 The executor is told to keep the copy of the input, which is removed after the comparison, so that a program that writes
 its results over its input is compared too.
+
+With `--jobs`, `workers.run_commands` runs one process per test file, which writes its report and its outcome to files
+of its own. The command prints and appends them in the order of the test files. When it is interrupted, it asks the
+processes to end, and each one stops its executable and removes its working directory.
+
+### Record of a baseline
+
+`baseline_record.read_reports` makes the hash of a test file from the `Outputs` of its report: the SHA-256 of the sorted
+lines `<input>\t<path>\t<digest>\n`, one per output, in UTF-8. This definition, like that of the digests in the report,
+must not change, as every existing record would have to be written again.
 
 ## Development setup
 

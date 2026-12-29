@@ -10,6 +10,7 @@ API, which follows semantic versioning; everything else is internal.
 
 from ._version import __version__ as __version__
 from .cli_compare import main as compare_main
+from .cli_record import main as record_main
 from .cli_run import main
 from .cli_update import main as update_main
 from .config_updater import UpdateMode
@@ -36,4 +37,5 @@ __all__ = [
     "main",
     "update_main",
     "compare_main",
+    "record_main",
 ]

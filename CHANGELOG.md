@@ -62,6 +62,10 @@ Other changes:
 - `Timeout`, for an input, and an exit code as the value of `ExpectedFailure`. ([#40])
 - `ExtraFiles` accepts directories and patterns. ([#41])
 - `pseudotest-compare --streams` compares the standard output and error too. ([#42])
+- `pseudotest-compare` accepts several test files, and directories containing them, and `-j/--jobs N` runs several at
+  the same time.
+- `pseudotest-record`, which writes a record of the outputs of a baseline from the reports of `pseudotest-compare`, with
+  one hash for each test file, and checks later reports against it.
 - `RunSummary.inputs` has an `InputResult` for each input, and `MatchResult.groups` the groups of a match. ([#34])
 - The parameters of a match replace the inherited ones that do the same thing, e.g. `column` an inherited `field`, which
   was an error. ([#33])
