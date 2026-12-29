@@ -179,7 +179,7 @@ pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [-p] [-t TIMEOUT] [--timeout
 | `-t, --timeout TIMEOUT` | `600` | Timeout of each input without its own `Timeout`, in seconds: a positive number |
 | `--timeout-factor FACTOR` | `1` | Multiply all the timeouts by a positive number, including the `Timeout` of the inputs |
 | `-j, --jobs N` | `1` | Number of test files run at the same time, or `0` for one per processor that the command can use. The messages and the reports are in the order of the test files |
-| `--check` | off | Only check the test files, and that the input, extra and reference files of the selected inputs exist, without running anything. The executables can be missing. It cannot be used with `-r` or `--junit` |
+| `--check` | off | Only check the test files, and that the input, extra and reference files of the selected inputs exist, without running anything. The executables can be missing. What is disabled is skipped, as in a run. It cannot be used with `-r` or `--junit` |
 | `-r, --report FILE` | — | Append a YAML report of the run to `FILE` |
 | `--junit FILE` | — | Write a [JUnit XML report](#junit-xml-report) of all the test files to `FILE`, replacing it |
 | `-v`, `-vv` | — | Show INFO or DEBUG messages; `-vv` also shows the full output of failed executions and the traceback of errors |

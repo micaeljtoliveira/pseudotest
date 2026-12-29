@@ -282,6 +282,14 @@ class TestCheck:
         assert result.rc == ExitCode.USAGE
         assert message in result.log
 
+    @pytest.mark.parametrize(("pattern", "rc"), [("input*", ExitCode.OK), ("water*", ExitCode.USAGE)])
+    def test_selected_inputs(self, ws, pattern, rc):
+        """A test file without any of the selected inputs is not a mistake if another one has some."""
+        ws.input("other.in")
+        ws.config("Name: Other\nExecutable: missing\nInputs:\n  other.in:\n", "other.yaml")
+        ws.config(self.CONFIG.replace("KEYS", "size: 1"))
+        assert ws.run("--check", str(ws.root / "other.yaml"), "-i", pattern).rc == rc
+
     @pytest.mark.parametrize("option", ["--report", "--junit"])
     def test_no_report(self, ws, capsys, option):
         with pytest.raises(SystemExit) as exit_info:

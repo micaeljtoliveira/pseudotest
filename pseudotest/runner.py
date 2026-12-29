@@ -193,6 +193,7 @@ class PseudoTestRunner:
             with load_plugins(test_config.directory / name for name in test_config.data.get("Plugins", [])):
                 selected = self._check(test_config, inputs, [] if check_only else [directory])
                 if check_only:
+                    self.summary.inputs = [InputResult(name) for name in selected]
                     print("The test file is valid")
                     return self.summary
                 with working_directory(preserve_workdir) as work_dir:
