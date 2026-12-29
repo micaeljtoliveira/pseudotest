@@ -17,7 +17,8 @@ from pseudotest.exceptions import UsageError
 # Prefix of the keys that are ignored, e.g. to define YAML anchors
 IGNORED_PREFIX = "x-"
 
-INPUT_METHODS = ("argument", "stdin", "rename")
+INPUT_METHODS = ("argument", "stdin", "rename", "none")
+AGGREGATES = ("sum", "min", "max")
 
 
 @dataclass(frozen=True)
@@ -63,6 +64,11 @@ def _is_environment(value: Any) -> bool:
     )
 
 
+def _is_variable(value: Any) -> bool:
+    """Whether *value* is the name of an environment variable, which can be followed by ``=`` and its value."""
+    return _is_system_text(value) and value.partition("=")[0] != ""
+
+
 BOOLEAN = Kind("true or false ('yes' and 'no' are text in YAML 1.2)", is_boolean)
 TEXT = Kind("a string (write a number in quotes)", _is_text)
 PATH = Kind("the name of a file (write a number in quotes)", lambda v: _is_system_text(v) and v != "")
@@ -71,6 +77,12 @@ FILE_NAME = Kind(
     "a file name, without a directory", lambda v: _is_system_text(v) and v == Path(v).name and v not in ("", "..")
 )
 FILE_NAMES = Kind("a list of file names", lambda v: isinstance(v, list) and all(map(_is_system_text, v)))
+LABELS = Kind("a list of strings", lambda v: isinstance(v, list) and all(map(_is_text, v)))
+INPUT_NAMES = Kind("a list of names of inputs", lambda v: isinstance(v, list) and all(map(_is_text, v)))
+VARIABLES = Kind(
+    "a list of environment variables, 'NAME' or 'NAME=value'",
+    lambda v: isinstance(v, list) and all(map(_is_variable, v)),
+)
 INTEGER = Kind("an integer", _is_integer)
 WORDS = Kind(
     "a list of strings or integers (write other numbers in quotes)",
@@ -89,6 +101,7 @@ FAILURE = Kind(
     "true, false or an exit code other than 0 ('yes' and 'no' are text in YAML 1.2)",
     lambda v: is_boolean(v) or (_is_integer(v) and v != 0),
 )
+FIELD = Kind("an integer other than 0: 1 is the first field and -1 the last one", lambda v: _is_integer(v) and v != 0)
 POSITIVE_INTEGER = Kind("a positive integer", lambda v: _is_integer(v) and v > 0)
 COUNT = Kind("a number, 0 or larger", lambda v: _is_number(v) and v >= 0)
 # An empty tolerance cancels an inherited one
@@ -98,9 +111,12 @@ INPUTS = Kind("a mapping of input files to their parameters", lambda v: isinstan
 MATCHES = Kind("a mapping of matches", lambda v: v is None or isinstance(v, Mapping))
 INPUT_METHOD = Kind(f"one of {', '.join(INPUT_METHODS)}", lambda v: v in INPUT_METHODS)
 
+AGGREGATE = Kind(f"one of {', '.join(AGGREGATES)}", lambda v: v in AGGREGATES)
+
 # Keys of an input, which can also be set at the top level as a default for every input
-INPUT_KEYS = {
+_SHARED_KEYS = {
     "Enabled": BOOLEAN,
+    "RequiresEnvironment": VARIABLES,
     "Executable": PATH,
     "Arguments": WORDS,
     "Environment": ENVIRONMENT,
@@ -113,7 +129,9 @@ INPUT_KEYS = {
     "Matches": MATCHES,
 }
 
-TOP_LEVEL_KEYS = {"Name": VALUE, "Plugins": FILE_NAMES, "Inputs": INPUTS, **INPUT_KEYS}
+INPUT_KEYS = {"File": PATH, "DependsOn": INPUT_NAMES, **_SHARED_KEYS}
+
+TOP_LEVEL_KEYS = {"Name": VALUE, "Labels": LABELS, "Plugins": FILE_NAMES, "Inputs": INPUTS, **_SHARED_KEYS}
 
 # Parameters of the built-in match types
 MATCH_PARAMETERS = {
@@ -124,15 +142,17 @@ MATCH_PARAMETERS = {
     "regex": REGEX,
     "occurrence": OCCURRENCE,
     "line": INTEGER,
-    "field": POSITIVE_INTEGER,
+    "field": FIELD,
     "column": POSITIVE_INTEGER,
-    "field_re": POSITIVE_INTEGER,
-    "field_im": POSITIVE_INTEGER,
+    "field_re": FIELD,
+    "field_im": FIELD,
+    "aggregate": AGGREGATE,
     "value": VALUE,
     "count": COUNT,
     "size": COUNT,
     "count_files": COUNT,
     "file_is_present": PATH,
+    "file_is_missing": PATH,
     "tol": TOLERANCE,
     "rtol": TOLERANCE,
     "protected": BOOLEAN,
@@ -150,17 +170,20 @@ _PATTERNS = {"grep", "regex"}
 _LOCATIONS = {"file", "directory"}
 
 # Parameters selecting what is checked, and those used with each reference other than 'value', which can use them all
-_SELECTIONS = {"file", "directory", "grep", "regex", "occurrence", "line", *_EXTRACTIONS, "from_previous"}
+_SELECTIONS = {"file", "directory", "grep", "regex", "occurrence", "line", *_EXTRACTIONS, "aggregate", "from_previous"}
 _USED_PARAMETERS = {
     "count": {"file", "grep", "regex", "from_previous"},
     "size": {"file", "from_previous"},
     "reference_file": {"file", "field", "from_previous"},
     "count_files": {"directory"},
     "file_is_present": {"directory", "from_previous"},
+    "file_is_missing": {"directory"},
+    # Of all the lines of the file, whose reference is 'value'
+    "aggregate": {"file", "field", "aggregate", "from_previous"},
 }
 
 _CONTENT_REFERENCES = {"value", "count", "size", "reference_file"}
-_DIRECTORY_REFERENCES = {"file_is_present", "count_files"}
+_DIRECTORY_REFERENCES = {"file_is_present", "file_is_missing", "count_files"}
 
 
 def check_keys(mapping: Mapping[Any, Any], kinds: Mapping[str, Kind], where: str) -> None:
@@ -192,6 +215,8 @@ def drop_overridden(params: ChainMap[str, Any], own_keys: Collection[str]) -> Ch
     own_group = "regex" in own_keys and is_regex(params["regex"]) and re.compile(params["regex"]).groups > 0
     if own_group or set(_EXTRACTIONS).intersection(own_keys):
         overridden |= set(_EXTRACTIONS)
+    if (_SELECTIONS | _CONTENT_REFERENCES).difference(_USED_PARAMETERS["aggregate"], ["value"]).intersection(own_keys):
+        overridden.add("aggregate")
     if not _PATTERNS.intersection(params):
         # Without a text to search for, there is only one line to select
         overridden.add("occurrence")
@@ -232,10 +257,20 @@ def _match_problems(params: ChainMap[str, Any]) -> Iterator[str]:
 
     if "directory" in params:
         if not _DIRECTORY_REFERENCES.intersection(params):
-            yield "'directory' requires either 'file_is_present' or 'count_files'"
+            yield "'directory' requires 'file_is_present', 'file_is_missing' or 'count_files'"
+    elif "aggregate" in params and references in ([], ["value"]):
+        yield from _aggregate_problems(params)
     elif "size" not in params and "reference_file" not in params:
         yield from _pattern_problems(params)
         yield from _value_problems(params) if "count" not in params else ()
+
+
+def _aggregate_problems(params: ChainMap[str, Any]) -> Iterator[str]:
+    """Yield the problems of the parameters computing a value from a field of all the lines of a file."""
+    if "field" not in params:
+        yield "'aggregate' requires a 'field'"
+    if not _is_number(params.get("value")):
+        yield "'aggregate' requires a 'value' that is a number"
 
 
 def _pattern_problems(params: ChainMap[str, Any]) -> Iterator[str]:

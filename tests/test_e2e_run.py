@@ -501,8 +501,6 @@ class TestExecution:
         pid_file = ws.work_root / "pid"
         while not (pid_file.exists() and pid_file.read_text()):
             time.sleep(0.02)
-        # The executable can run before Popen returns in the command, which then does not know it yet
-        time.sleep(0.2)
         process.send_signal(number)
         assert process.wait(10) == 128 + number
         # The working directory is removed too

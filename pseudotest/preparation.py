@@ -8,7 +8,9 @@ from pseudotest.executor import TestExecutor
 from pseudotest.formatting import Console
 
 
-def open_test(test_file: Path, written_files: Iterable[str | Path | None], console: Console) -> TestConfig:
+def open_test(
+    test_file: Path, written_files: Iterable[str | Path | None], console: Console, labels: Sequence[str] = ()
+) -> TestConfig:
     """Load a test file and print its name.
 
     Args:
@@ -16,10 +18,12 @@ def open_test(test_file: Path, written_files: Iterable[str | Path | None], conso
         written_files: Files written at the end, which must be writable, as the results of a long run would otherwise
             be lost. None is ignored
         console: Output of the command
+        labels: Labels of which the test must have one, if there are some
 
     Raises:
         UsageError: If the test file, or one of its top-level keys, is not valid
         CliError: If a file cannot be written
+        NoInputError: If the test has none of the *labels*
     """
     test_config = TestConfig()
     test_config.load(test_file)
@@ -27,6 +31,7 @@ def open_test(test_file: Path, written_files: Iterable[str | Path | None], conso
         if file:
             check_writable(Path(file))
     console.heading(f"{console.colors.BLUE}***** {test_config.name} *****{console.colors.RESET}", -1)
+    test_config.check_labels(labels)
     return test_config
 
 
@@ -51,5 +56,8 @@ def select_inputs(
     names = test_config.select_inputs(patterns)
     directories = list(executable_directories)
     for name in names:
-        executor.check_files(test_config.input_scope(name), Path(name), test_config.directory, directories)
+        # The files of a disabled input can be missing
+        if test_config.disabled_reason(name):
+            continue
+        executor.check_files(test_config.input_scope(name), name, test_config.directory, directories)
     return names

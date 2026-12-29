@@ -28,8 +28,8 @@ most cases, such a test was not checking what it seemed to check:
   that the program did not change. The new parameter `from_previous: true` allows it. ([#24], [#41])
 - Two different files that would be copied to the same name in the working directory, e.g. `ExtraFiles: [a/x, b/x]`, are
   an error. One of them silently replaced the other. ([#41])
-- Matches and groups cannot be named `regex`, `rtol`, `occurrence`, `reference_file` or `from_previous`, which are now
-  match parameters. ([#24], [#32], [#33], [#36])
+- Matches and groups cannot be named `regex`, `rtol`, `occurrence`, `reference_file`, `from_previous`, `aggregate` or
+  `file_is_missing`, which are now match parameters. ([#24], [#32], [#33], [#36], [#69])
 - `pseudotest-compare` fails when no file was compared, and giving the same directory for both builds is an error.
   ([#28])
 - The precision of a complex magnitude is that of the printed parts, and not that of the computed number, so a tolerance
@@ -88,6 +88,13 @@ Other changes:
 - `pseudotest`, `pseudotest-update` and `pseudotest-compare` accept several test files, and directories containing them,
   and `-j/--jobs N` runs several at the same time. `--junit` works with all three. ([#57], [#60])
 - `pseudotest --check` only checks the test files, and that the files they use exist. ([#57])
+- `Labels`, and `--label` to only run the test files that have one of them. ([#57])
+- `File`, the input file of an input, whose name is then free, so that several inputs can have the same file, and
+  `InputMethod: none`, for a program without an input file. ([#62])
+- `RequiresEnvironment` skips a test file or an input depending on environment variables. ([#63])
+- `DependsOn` skips an input if one that it needs failed, and `--input` also selects those that an input needs. ([#66])
+- `field: -1` is the last field, `aggregate` compares the sum or an extremum of a column, and `file_is_missing` checks
+  that there is no such file. ([#69])
 - `--timeout-factor` multiplies all the timeouts, including those of the inputs. ([#58])
 - `MPIEXEC_NUMPROC_FLAG`, an environment variable with the flag of the MPI launcher. ([#64])
 - `-q/--quiet` only shows the failures, and `--color`, `NO_COLOR` and `FORCE_COLOR` select when to use colours. ([#68])
@@ -133,6 +140,7 @@ Other changes:
 - Read-only `ExtraFiles` can be used with several inputs. ([#29])
 - The working directory is removed even if the program makes some of its subdirectories read-only. ([#48])
 - An input can run after another one made the copy of an extra directory read-only.
+- An executable that is starting when the command is interrupted is stopped too.
 - A `column` just after the end of a line is out of range, instead of giving an empty text. ([#48])
 - A character that the terminal does not have, or a null character in the test file, is not an internal error. ([#48])
 - The errors about a missing `Executable`, and about the lengths of the lists of a match, say where they are. ([#48])
@@ -337,10 +345,14 @@ First release:
 [#57]: https://github.com/micaeljtoliveira/pseudotest/issues/57
 [#58]: https://github.com/micaeljtoliveira/pseudotest/issues/58
 [#60]: https://github.com/micaeljtoliveira/pseudotest/issues/60
+[#62]: https://github.com/micaeljtoliveira/pseudotest/issues/62
+[#63]: https://github.com/micaeljtoliveira/pseudotest/issues/63
 [#64]: https://github.com/micaeljtoliveira/pseudotest/issues/64
 [#65]: https://github.com/micaeljtoliveira/pseudotest/issues/65
+[#66]: https://github.com/micaeljtoliveira/pseudotest/issues/66
 [#67]: https://github.com/micaeljtoliveira/pseudotest/issues/67
 [#68]: https://github.com/micaeljtoliveira/pseudotest/issues/68
+[#69]: https://github.com/micaeljtoliveira/pseudotest/issues/69
 
 [Unreleased]: https://github.com/micaeljtoliveira/pseudotest/compare/v1.1.0...HEAD
 [1.1.0]: https://github.com/micaeljtoliveira/pseudotest/compare/v1.0.0...v1.1.0

@@ -9,21 +9,21 @@ from pseudotest.comparator import absolute_tolerance, compare, complex_part, qui
 from pseudotest.value_extractors import split_fields
 
 
-class _Row(NamedTuple):
+class Row(NamedTuple):
     """Line of a table, with its 1-based number in the file."""
 
     line: int
     fields: list[str]
 
 
-def _read_rows(lines: list[str]) -> list[_Row]:
+def read_rows(lines: list[str]) -> list[Row]:
     """Return the rows of a table, ignoring the empty lines and those starting with ``#``."""
-    return [_Row(i, split_fields(line)) for i, line in enumerate(lines, 1) if line.strip() and line.strip()[0] != "#"]
+    return [Row(i, split_fields(line)) for i, line in enumerate(lines, 1) if line.strip() and line.strip()[0] != "#"]
 
 
 def has_values(lines: list[str]) -> bool:
     """Whether a table has at least one row."""
-    return bool(_read_rows(lines))
+    return bool(read_rows(lines))
 
 
 def find_table_difference(
@@ -38,7 +38,7 @@ def find_table_difference(
     Args:
         calculated: Lines of the file to check
         reference: Lines of the reference file
-        field: The only field to compare, 1-based, or None to compare all of them
+        field: The only field to compare, 1-based or from the last one when negative, or None to compare all of them
         tolerance: Absolute tolerance
         relative: Tolerance relative to each reference value
 
@@ -49,7 +49,7 @@ def find_table_difference(
         >>> find_table_difference(["# x y", "1 2.50"], ["1 2.52"])
         '1 value differs, by up to 0.02. The first one is in line 2, field 2: 2.50 instead of 2.52 (Values differ)'
     """
-    rows, reference_rows = _read_rows(calculated), _read_rows(reference)
+    rows, reference_rows = read_rows(calculated), read_rows(reference)
     if len(rows) != len(reference_rows):
         return f"The number of lines with values is {len(rows)} instead of {len(reference_rows)}"
 
@@ -57,7 +57,7 @@ def find_table_difference(
     for row, reference_row in zip(rows, reference_rows, strict=True):
         if len(row.fields) != len(reference_row.fields):
             return f"Line {row.line} has {len(row.fields)} fields instead of {len(reference_row.fields)}"
-        if field and field > len(row.fields):
+        if field and abs(field) > len(row.fields):
             return f"No field {field} in line {row.line}, which has {len(row.fields)}"
         for number, value, expected in _values(row, reference_row, field):
             # Most values are the same, and comparing numbers is slow
@@ -111,8 +111,8 @@ class _Problems:
         return f"{count}{largest}. The first one is in {self.first}"
 
 
-def _values(row: _Row, reference_row: _Row, field: int | None) -> Iterator[tuple[int, str, str]]:
+def _values(row: Row, reference_row: Row, field: int | None) -> Iterator[tuple[int, str, str]]:
     """Yield the number of each field to compare, with its calculated and reference values."""
     for number, (value, expected) in enumerate(zip(row.fields, reference_row.fields, strict=True), 1):
-        if field in (None, number):
+        if field in (None, number, number - 1 - len(row.fields)):
             yield number, complex_part(value), complex_part(expected)

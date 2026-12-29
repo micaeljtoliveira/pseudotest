@@ -163,6 +163,7 @@ def test_worker(ws, suite, tmp_path):
         "timeout_factor": 1,
         "junit": None,
         "quiet": False,
+        "labels": [],
     }
     suite_module.run_worker(
         "pseudotest.cli_compare:compare_builds", path, json.dumps(options), "false", str(tmp_path / "outcome")

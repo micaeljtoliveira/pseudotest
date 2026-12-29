@@ -86,8 +86,14 @@ class TestLoadValidation:
             ("RenameTo: sub/inp", "'RenameTo' of input 'a.inp' must be a file name"),
             ("Processors: 0", "'Processors' of input 'a.inp' must be a positive integer"),
             ("Executable: 5", "'Executable' of input 'a.inp' must be the name of a file"),
-            ("InputMethod: foobar", "must be one of argument, stdin, rename"),
+            ("InputMethod: foobar", "must be one of argument, stdin, rename, none"),
             ("InputMethod: rename", "has no 'RenameTo'"),
+            ("{InputMethod: none, File: a.txt}", "'File' of input 'a.inp' has no effect with InputMethod 'none'"),
+            ("DependsOn: [b.inp]", "'DependsOn' of input 'a.inp': no input 'b.inp' comes before it"),
+            ("DependsOn: [a.inp]", "'DependsOn' of input 'a.inp': no input 'a.inp' comes before it"),
+            ("DependsOn: b.inp", "'DependsOn' of input 'a.inp' must be a list of names of inputs"),
+            ("RequiresEnvironment: [=a]", "'RequiresEnvironment' of input 'a.inp' must be a list of environment"),
+            ("Labels: [fast]", "Unknown key 'Labels' in input 'a.inp'"),
         ],
     )
     def test_invalid_input_parameter(self, tmp_path, parameter, message):

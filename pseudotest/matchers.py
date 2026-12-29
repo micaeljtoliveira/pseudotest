@@ -15,9 +15,10 @@ from collections import ChainMap
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation, localcontext
 from functools import cached_property, lru_cache, partial
 from numbers import Integral, Real
+from operator import itemgetter
 from pathlib import Path
 from typing import Any
 
@@ -28,13 +29,14 @@ from pseudotest.comparator import (
     complex_part,
     get_precision,
     is_number,
+    parse_decimal,
     parse_number,
 )
 from pseudotest.exceptions import CliError, ExtractionError, Interrupted, UsageError
 from pseudotest.left_files import LeftFiles
 from pseudotest.results import MatchResult
 from pseudotest.schema import check_match_parameters, drop_overridden
-from pseudotest.tables import find_table_difference
+from pseudotest.tables import find_table_difference, read_rows
 from pseudotest.value_extractors import (
     extract_column_from_line,
     extract_field_from_line,
@@ -217,20 +219,20 @@ def _cannot_read(name: str, error: OSError, reference_key: str) -> ExtractionErr
 def handle_directory_matches(work_dir: Path, params: ChainMap[str, Any]) -> tuple[str, str]:
     """Handle directory-based matches.
 
-    Supports two types of directory operations:
-    - file_is_present: Check if a specific file exists in the directory; the
-      calculated value is the name of the file
+    Supports three types of directory operations:
+    - file_is_present, file_is_missing: Check if a specific file exists in the
+      directory, or does not; the calculated value is the name of the file
     - count_files: Count the number of files (excluding subdirectories)
 
     Args:
         work_dir: Working directory, containing the directory to examine
-        params: Match parameters containing 'directory', and either 'file_is_present' or 'count_files'
+        params: Match parameters containing 'directory', and 'file_is_present', 'file_is_missing' or 'count_files'
 
     Returns:
         Tuple of (calculated_value, reference_key)
 
     Raises:
-        ExtractionError: If the file or the directory does not exist
+        ExtractionError: If the file or the directory does not exist, or if the file must not
     """
     directory = params["directory"]
     dirpath = work_dir / directory
@@ -241,6 +243,13 @@ def handle_directory_matches(work_dir: Path, params: ChainMap[str, Any]) -> tupl
         if not (dirpath / filename).is_file():
             raise ExtractionError(f"'{filename}' not found in '{directory}'", "file_is_present")
         return filename, "file_is_present"
+
+    if "file_is_missing" in params:
+        filename = params["file_is_missing"]
+        # A broken link is there too
+        if (dirpath / filename).exists() or (dirpath / filename).is_symlink():
+            raise ExtractionError(f"'{filename}' found in '{directory}'", "file_is_missing")
+        return filename, "file_is_missing"
 
     try:
         file_count = sum(1 for item in dirpath.iterdir() if item.is_file())
@@ -327,6 +336,31 @@ def _extract_group(line: str, regex: str) -> str:
     return text.strip()
 
 
+def _aggregate(lines: list[str], function: str, field: int, file: str) -> str:
+    """Return the sum, or the smallest or largest value, of a field of all the lines of a table."""
+    numbers: list[tuple[Decimal, str]] = []
+    for row in read_rows(lines):
+        if abs(field) > len(row.fields):
+            raise ExtractionError(f"No field {field} in line {row.line} of '{file}'", "value")
+        text = complex_part(row.fields[field - 1 if field > 0 else field])
+        number = parse_decimal(text)
+        if number is None:
+            raise ExtractionError(f"Field {field} of line {row.line} of '{file}' is not a number: '{text}'", "value")
+        numbers.append((number, text))
+    if not numbers:
+        raise ExtractionError(f"No values in '{file}'", "value")
+    if nan := next((text for number, text in numbers if number.is_nan()), None):
+        return nan
+    if function != "sum":
+        # As it was printed, with its own precision
+        return (min if function == "min" else max)(numbers, key=itemgetter(0))[1]
+    with localcontext(prec=50) as context:
+        # The sum of opposite infinities is a nan
+        context.traps[InvalidOperation] = False
+        total = sum((number for number, _ in numbers), Decimal(0))
+    return ComputedNumber(total, max(get_precision(text) for _, text in numbers))
+
+
 def handle_content_matches(lines: list[str], params: ChainMap[str, Any]) -> tuple[str, str]:
     """Handle content-based matches.
 
@@ -346,6 +380,9 @@ def handle_content_matches(lines: list[str], params: ChainMap[str, Any]) -> tupl
     if "count" in params:
         _, contains = _pattern(params)
         return str(sum(1 for line in lines if contains(line))), "count"
+
+    if "aggregate" in params:
+        return _aggregate(lines, params["aggregate"], params["field"], params["file"]), "value"
 
     line = _select_line(lines, params, "value")
 
@@ -450,9 +487,9 @@ _BUILTIN_TYPES += [
     MatchType(
         predicate=lambda params: "directory" in params,
         handler=handle_directory_matches,
-        keys=frozenset({"directory", "count_files", "file_is_present"}),
-        reference_keys=frozenset({"count_files", "file_is_present"}),
-        non_updatable_keys=frozenset({"file_is_present"}),
+        keys=frozenset({"directory", "count_files", "file_is_present", "file_is_missing"}),
+        reference_keys=frozenset({"count_files", "file_is_present", "file_is_missing"}),
+        non_updatable_keys=frozenset({"file_is_present", "file_is_missing"}),
     ),
     MatchType(
         predicate=lambda params: "file" in params and "size" in params,
@@ -473,7 +510,7 @@ _BUILTIN_TYPES += [
         keys=frozenset(
             {
                 *("file", "grep", "regex", "occurrence", "line"),
-                *("field", "column", "field_re", "field_im", "value", "count"),
+                *("field", "column", "field_re", "field_im", "aggregate", "value", "count"),
             }
         ),
         reference_keys=frozenset({"value", "count"}),
@@ -558,7 +595,9 @@ def _has_tolerance(params: ChainMap[str, Any], path: str) -> bool:
     """Whether the reference of a match is a number, or that of a registered type, which is not known."""
     if find_match_type(path, params).module is not None:
         return True
-    return "file_is_present" not in params and ("value" not in params or is_number(params["value"]))
+    if not {"file_is_present", "file_is_missing"}.isdisjoint(params):
+        return False
+    return "value" not in params or is_number(params["value"])
 
 
 def _is_left_over(params: ChainMap[str, Any], work_dir: Path, left_files: LeftFiles) -> bool:

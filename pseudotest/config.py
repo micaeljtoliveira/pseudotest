@@ -156,7 +156,28 @@ class TestConfig:
     @property
     def enabled(self) -> bool:
         """Whether the test is enabled"""
-        return bool(self.data.get("Enabled", True))
+        return self.disabled_reason() is None
+
+    def disabled_reason(self, input_name: str | None = None) -> str | None:
+        """Return why the test, or one of its inputs, does not run, or None if it does"""
+        what, keys = ("Test", self.data) if input_name is None else ("Input", self.data["Inputs"][input_name] or {})
+        if not keys.get("Enabled", True):
+            return f"{what} disabled"
+        for condition in keys.get("RequiresEnvironment", []):
+            name, equals, value = condition.partition("=")
+            if os.environ.get(name, "") != value if equals else not os.environ.get(name):
+                expected = repr(value) if equals else "set"
+                return f"{what} disabled, as the environment variable {name} is not {expected}"
+        return None
+
+    def check_labels(self, labels: Sequence[str]) -> None:
+        """Check that the test has one of the *labels*, unless there is none
+
+        Raises:
+            NoInputError: If it does not
+        """
+        if labels and not set(labels).intersection(self.data.get("Labels", [])):
+            raise NoInputError("The test has none of the selected labels")
 
     def validate(self) -> None:
         """Check the structure of the inputs of an enabled test
@@ -176,16 +197,28 @@ class TestConfig:
             if input_cfg is not None and not isinstance(input_cfg, Mapping):
                 raise UsageError(f"Parameters of input '{input_name}' must be a mapping, got {input_cfg!r}")
             check_keys(input_cfg or {}, INPUT_KEYS, f"input '{input_name}'")
-        self._check_rename()
+        self._check_input_files()
+        self._check_dependencies()
 
-    def _check_rename(self) -> None:
-        """Check that the inputs that are renamed have a new name, and that no such name is without effect"""
+    def _check_dependencies(self) -> None:
+        """Check that each input comes after those that it needs"""
+        previous: set[str] = set()
+        for input_name in self.data["Inputs"]:
+            for needed in self.input_scope(input_name).get("DependsOn", []):
+                if needed not in previous:
+                    raise UsageError(f"'DependsOn' of input '{input_name}': no input '{needed}' comes before it")
+            previous.add(input_name)
+
+    def _check_input_files(self) -> None:
+        """Check that the inputs that are renamed have a new name, and that no name of a file is without effect"""
         renamed = [name for name in self.data["Inputs"] if self.input_scope(name).get("InputMethod") == "rename"]
         for input_name, input_cfg in self.data["Inputs"].items():
             if input_name in renamed and "RenameTo" not in self.input_scope(input_name):
                 raise UsageError(f"Input '{input_name}' uses InputMethod 'rename' but has no 'RenameTo'")
             if input_name not in renamed and "RenameTo" in own_keys(input_cfg or {}):
                 raise UsageError(f"'RenameTo' of input '{input_name}' has no effect without InputMethod 'rename'")
+            if "File" in own_keys(input_cfg or {}) and self.input_scope(input_name).get("InputMethod") == "none":
+                raise UsageError(f"'File' of input '{input_name}' has no effect with InputMethod 'none'")
         if "RenameTo" in self.data and not renamed:
             raise UsageError("'RenameTo' has no effect, as no input uses InputMethod 'rename'")
 
@@ -199,7 +232,8 @@ class TestConfig:
     def select_inputs(self, patterns: Sequence[str] = ()) -> list[str]:
         """Return the names of the inputs matching one of the *patterns*, or of all of them without patterns
 
-        A pattern that is the name of an input, which can contain brackets, only matches this input.
+        A pattern that is the name of an input, which can contain brackets, only matches this input. The inputs that
+        the selected ones need are selected too.
 
         Raises:
             NoInputError: If no input matches
@@ -214,7 +248,11 @@ class TestConfig:
         ]
         if not selected:
             raise NoInputError(f"No input matches {' or '.join(map(repr, patterns))}")
-        return selected
+        # The inputs that one needs come before it
+        for name in reversed(names):
+            if name in selected:
+                selected += self.input_scope(name).get("DependsOn", [])
+        return [name for name in names if name in selected]
 
     def save(self, file: Path) -> None:
         """Write the configuration to a YAML file, with the comments and the indentation of the loaded one

@@ -24,6 +24,7 @@ def compare_builds(test_file: str, args: argparse.Namespace, colors: Colors) -> 
         report_file=args.report,
         inputs=args.inputs,
         streams=args.streams,
+        labels=args.labels,
     )
 
 

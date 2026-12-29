@@ -103,6 +103,13 @@ class PseudoTestRunner:
         definitions = test_config.input_scope(input_filename).get("Matches") or {}
         return parse_matches(definitions, f"Inputs > {input_filename} > Matches")
 
+    def _missing_input(self, names: Sequence[str]) -> str | None:
+        """Return why an input that needs those called *names* cannot run, if one of them failed or did not run."""
+        for result in self.summary.inputs:
+            if result.name in names and (result.skip_reason or not result.passed_execution):
+                return f"Input '{result.name}', which it needs, {'was skipped' if result.skip_reason else 'failed'}"
+        return None
+
     def _run_input(
         self,
         test_config: TestConfig,
@@ -115,17 +122,19 @@ class PseudoTestRunner:
         self.console.heading(f"{input_filename}:", 1)
 
         input_scope = test_config.input_scope(input_filename)
-        result = InputResult(input_filename, enabled=input_scope.get("Enabled", True))
+        disabled = test_config.disabled_reason(input_filename)
+        needed = self._missing_input(input_scope.get("DependsOn", []))
+        result = InputResult(input_filename, enabled=disabled is None, skip_reason=disabled or needed)
         self.summary.inputs.append(result)
-        if not result.enabled:
-            self.console.info("Input disabled: skipping input", 2)
-            return {"Enabled": False}
+        if result.skip_reason:
+            self.console.info(f"{result.skip_reason}: skipping input", 2)
+            return ReportWriter.build_skipped_entry(result)
 
         expected_failure = input_scope.get("ExpectedFailure", False)
 
         # Delegate execution to the executor (DIP)
         execution = self.executor.execute(
-            input_scope, Path(input_filename), test_config.directory, executable_directory, work_dir, timeout
+            input_scope, input_filename, test_config.directory, executable_directory, work_dir, timeout
         )
         result.elapsed = execution.elapsed
         result.execution_error = execution.problem(expected_failure)
@@ -170,6 +179,7 @@ class PseudoTestRunner:
         update_output: str | None = None,
         inputs: Sequence[str] = (),
         check_only: bool = False,
+        labels: Sequence[str] = (),
     ) -> RunSummary:
         """Main entry point for running tests.
 
@@ -183,20 +193,22 @@ class PseudoTestRunner:
             update_mode: Optional update mode, or its value (``"tolerance"``, ``"reference"`` or ``"reference_all"``)
             update_output: Optional alternative path for updated config file
             inputs: Names of the inputs to run, or patterns such as ``"water_*"`` (default: all of them)
+            labels: Labels of which the test must have one to run (default: any test runs)
             check_only: Whether to only check the test file and the files it uses, except the executables
 
         Returns:
             The summary of the run, whose ``exit_code`` is the exit code of the command running the test
 
         Raises:
-            UsageError: If something is wrong in the test file or in the files it uses, or if no input is selected
+            UsageError: If something is wrong in the test file or in the files it uses, or if no input is selected,
+                e.g. as the test has none of the *labels*
             CliError: If the report or the updated test file cannot be written
         """
         self.updater = MatchUpdater(update_mode) if update_mode else None
 
         test_config_file = Path(test_file_path)
         updated_file = (update_output or test_config_file) if update_mode else None
-        test_config = open_test(test_config_file, (report_file, updated_file), self.console)
+        test_config = open_test(test_config_file, (report_file, updated_file), self.console, labels)
         self.summary = RunSummary(test_config.name, enabled=test_config.enabled)
 
         directory = None if executable_directory is None else Path(executable_directory)
@@ -216,7 +228,7 @@ class PseudoTestRunner:
                         report_inputs[name] = self._run_input(test_config, name, directory, work_dir, timeout)
             self._print_summary()
         else:
-            self.console.info("Test disabled: skipping test")
+            self.console.info(f"{test_config.disabled_reason()}: skipping test")
 
         # The test file comes first: it must be updated even if the report cannot be written
         if self.updater and (self.updater.modified or update_output):
@@ -225,7 +237,7 @@ class PseudoTestRunner:
             self.summary.updated_file = output_path
             self.console.show(f"Updated {self.updater.mode.description} in {output_path}")
         if report_file:
-            ReportWriter.write(report_file, test_file_path, test_config.data, report_inputs)
+            ReportWriter.write(report_file, test_file_path, test_config.data, report_inputs, self.summary.enabled)
 
         return self.summary
 
@@ -241,7 +253,7 @@ class PseudoTestRunner:
         selected = select_inputs(test_config, patterns, self.executor, executable_directories)
         for name in selected:
             # The files of a disabled input can be missing
-            if test_config.input_scope(name).get("Enabled", True):
+            if not test_config.disabled_reason(name):
                 check_reference_files(matches[name], test_config.directory)
         return selected
 

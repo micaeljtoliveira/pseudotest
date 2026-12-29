@@ -116,11 +116,14 @@ def _run_in_parallel(
     return results
 
 
-def _check_selection(results: list[TestFileResult], patterns: list[str]) -> None:
-    """Make it an error if the *patterns* of the ``--input`` option select no input of any test file."""
+def _check_selection(results: list[TestFileResult], patterns: list[str], labels: list[str]) -> None:
+    """Make it an error if the *patterns* and the *labels* of the options select no input of any test file."""
     unselected = [result for result in results if result.unselected]
     if unselected and not any(result.inputs for result in results):
-        message = f"No input matches {' or '.join(map(repr, patterns))}"
+        conditions = [f"matches {' or '.join(map(repr, patterns))}"] if patterns else []
+        if labels:
+            conditions.append(f"is in a test file with the label {' or '.join(map(repr, labels))}")
+        message = f"No input {' and '.join(conditions)}"
         logging.error(message)
         for result in unselected:
             result.error = message
@@ -151,7 +154,7 @@ def _run_files(run_test: FileRunner, args: argparse.Namespace) -> int:
         results = _run_in_parallel(run_test, test_files, args, colors)
     else:
         results = [_run_file(run_test, path, args, f"{path}: " if several else "", colors) for path in test_files]
-    _check_selection(results, args.inputs)
+    _check_selection(results, args.inputs, args.labels)
     if several:
         _print_summary(results, Console(colors, args.quiet))
     if args.junit:

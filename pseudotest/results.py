@@ -62,6 +62,7 @@ class InputResult:
         execution_error: Why the execution did not pass
         elapsed: Elapsed time of the execution, in seconds
         match_results: Results of its matches, in the order of their evaluation
+        skip_reason: Why the input was not run, e.g. as it is disabled or needs one that failed
         stdout: Standard output of an execution that did not pass, or its end, if it can be read
         stderr: The same for its standard error
     """
@@ -72,6 +73,7 @@ class InputResult:
     execution_error: str | None = None
     elapsed: float = 0.0
     match_results: list[MatchResult] = field(default_factory=list)
+    skip_reason: str | None = None
     stdout: str | None = None
     stderr: str | None = None
 

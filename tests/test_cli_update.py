@@ -36,6 +36,7 @@ def test_update_mode(flag, mode):
         update_output=None,
         inputs=[],
         check_only=False,
+        labels=[],
     )
 
 
@@ -69,6 +70,7 @@ def test_options_passed_to_runner():
         update_output="updated.yaml",
         inputs=["a*"],
         check_only=False,
+        labels=[],
     )
 
 

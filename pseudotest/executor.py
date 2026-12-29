@@ -13,9 +13,10 @@ import signal
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 from collections import ChainMap
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -95,12 +96,12 @@ class PreparedFiles:
     """Files copied into the working directory for an input.
 
     Attributes:
-        input_name: Name of the copy of the input file
+        input_name: Name of the copy of the input file, or None if there is none
         sources: Original of each copied file, by the path of the copy in the working directory
         directories: The same for the directories, each one after that containing it
     """
 
-    input_name: str
+    input_name: str | None
     sources: dict[str, Path] = field(default_factory=dict)
     directories: dict[str, Path] = field(default_factory=dict)
 
@@ -205,7 +206,7 @@ class TestExecutor:
         self.keep_input = keep_input
         self.timeout_factor = timeout_factor
         # Files copied for the last input
-        self.files = PreparedFiles("")
+        self.files = PreparedFiles(None)
 
     # --------------------------------------------------------------------- #
     # Public API
@@ -214,7 +215,7 @@ class TestExecutor:
     def execute(
         self,
         input_config: ChainMap[str, Any],
-        input_file: Path,
+        input_name: str,
         test_dir: Path,
         exec_path: Path | None,
         temp_dir: Path,
@@ -224,22 +225,26 @@ class TestExecutor:
 
         Args:
             input_config: Configuration scope for this specific input
-            input_file: Input file to process
+            input_name: Name of the input, which is its input file unless it has a 'File'
             test_dir: Directory containing test files
             exec_path: Directory containing executables, or None for the current directory and then those of ``PATH``
             temp_dir: Temporary working directory for execution
             timeout: Execution timeout in seconds, unless the input has its own. The factor applies to both
         """
 
-        resolved_executable = self._resolve_executable(input_config, input_file, exec_path)
+        resolved_executable = self._resolve_executable(input_config, input_name, exec_path)
         input_method = input_config.get("InputMethod", "argument")
 
         self.files = self._prepare_files(
-            input_file, test_dir, temp_dir, input_config.get("ExtraFiles", []), _input_name(input_config, input_file)
+            _input_file(input_config, input_name),
+            test_dir,
+            temp_dir,
+            input_config.get("ExtraFiles", []),
+            _copy_name(input_config, input_name),
         )
         command = self._build_command(resolved_executable, self.files.input_name, input_method, input_config)
-        input_copy = temp_dir / self.files.input_name
-        stdin_file = input_copy if input_method == "stdin" else Path(os.devnull)
+        input_copy = temp_dir / self.files.input_name if self.files.input_name else None
+        stdin_file = input_copy if input_copy and input_method == "stdin" else Path(os.devnull)
         # After the copies, so that an extra file is only an output if the program changes it
         left_files = None if self.keep_input else LeftFiles(temp_dir, ignored=input_copy)
 
@@ -248,7 +253,7 @@ class TestExecutor:
             result = self._run_subprocess(command, stdin_file, temp_dir, timeout, input_config.get("Environment", {}))
         finally:
             # The input file is not an output, and the next inputs must not see it
-            if not self.keep_input:
+            if input_copy and not self.keep_input:
                 make_writable(temp_dir)
                 input_copy.unlink(missing_ok=True)
         result.left_files = left_files
@@ -257,25 +262,24 @@ class TestExecutor:
     def check_files(
         self,
         input_config: ChainMap[str, Any],
-        input_file: Path,
+        input_name: str,
         test_dir: Path,
         exec_paths: Iterable[Path | None],
     ) -> None:
-        """Check that an input can be run from each of *exec_paths*, unless it is disabled.
+        """Check that an input can be run from each of *exec_paths*.
 
         See :meth:`execute` for the other arguments.
 
         Raises:
             UsageError: If the executable, the input file or an extra file is missing, or two files have the same name
         """
-        if not input_config.get("Enabled", True):
-            return
-        _executable_name(input_config, input_file)
+        _executable_name(input_config, input_name)
         for exec_path in exec_paths:
-            self._resolve_executable(input_config, input_file, exec_path)
-        if not (test_dir / input_file).is_file():
+            self._resolve_executable(input_config, input_name, exec_path)
+        input_file = _input_file(input_config, input_name)
+        if input_file and not (test_dir / input_file).is_file():
             raise UsageError(f"Input file not found: {test_dir / input_file}")
-        _find_files(input_file, test_dir, input_config.get("ExtraFiles", []), _input_name(input_config, input_file))
+        _find_files(input_file, test_dir, input_config.get("ExtraFiles", []), _copy_name(input_config, input_name))
 
     # --------------------------------------------------------------------- #
     # Private helpers
@@ -284,7 +288,7 @@ class TestExecutor:
     @staticmethod
     def _resolve_executable(
         input_config: ChainMap[str, Any],
-        input_file: Path,
+        input_name: str,
         exec_path: Path | None,
     ) -> Path:
         """Validate and resolve the executable path.
@@ -293,7 +297,7 @@ class TestExecutor:
         instead of a missing build.
         """
 
-        executable_name = _executable_name(input_config, input_file)
+        executable_name = _executable_name(input_config, input_name)
         executable_path = Path(exec_path or "") / executable_name
 
         if not executable_path.is_file():
@@ -310,7 +314,7 @@ class TestExecutor:
 
     @staticmethod
     def _prepare_files(
-        input_file: Path, test_dir: Path, temp_dir: Path, extra_files: list[str], input_name: str
+        input_file: Path | None, test_dir: Path, temp_dir: Path, extra_files: list[str], copy_name: str | None
     ) -> PreparedFiles:
         """Copy input and extra files into the temporary directory.
 
@@ -318,7 +322,7 @@ class TestExecutor:
         directory is used by its file name. Directories are copied with
         their contents.
         """
-        files = _find_files(input_file, test_dir, extra_files, input_name)
+        files = _find_files(input_file, test_dir, extra_files, copy_name)
         make_writable(temp_dir)
         for name in files.directories:
             directory = temp_dir / name
@@ -339,7 +343,7 @@ class TestExecutor:
 
     @staticmethod
     def _build_command(
-        resolved_executable: Path, input_name: str, input_method: str, input_config: ChainMap[str, Any]
+        resolved_executable: Path, input_name: str | None, input_method: str, input_config: ChainMap[str, Any]
     ) -> list[str | Path]:
         """Build the command of the subprocess.
 
@@ -353,7 +357,7 @@ class TestExecutor:
         The ``MPIEXEC_NUMPROC_FLAG`` variable replaces the flag.
         """
         command: list[str | Path] = [resolved_executable, *map(_written_text, input_config.get("Arguments", []))]
-        if input_method == "argument":
+        if input_name and input_method == "argument":
             command.append(input_name)
 
         try:
@@ -380,6 +384,7 @@ class TestExecutor:
                 stdin_file.open("rb") as stdin,
                 (temp_dir / "stdout").open("wb") as stdout,
                 (temp_dir / "stderr").open("wb") as stderr,
+                _signals_postponed() as handle_signals,
             ):
                 # The process leads its own group, so that the processes it starts can be stopped with it
                 process = subprocess.Popen(
@@ -391,15 +396,16 @@ class TestExecutor:
                     stderr=stderr,
                     start_new_session=True,
                 )
-            try:
-                result.exit_code = process.wait(timeout)
-                logging.debug(f"Exit code: {result.exit_code}")
-            except subprocess.TimeoutExpired:
-                result.error = f"timed out after {timeout:.10g} s"
-            finally:
-                # Also when the run is interrupted from the keyboard
-                if process.returncode is None:
-                    _stop_group(process)
+                try:
+                    handle_signals()
+                    result.exit_code = process.wait(timeout)
+                    logging.debug(f"Exit code: {result.exit_code}")
+                except subprocess.TimeoutExpired:
+                    result.error = f"timed out after {timeout:.10g} s"
+                finally:
+                    # Also when the run is interrupted from the keyboard
+                    if process.returncode is None:
+                        _stop_group(process)
         except OSError as e:
             result.error = f"failed to run: {e}"
 
@@ -407,11 +413,11 @@ class TestExecutor:
         return result
 
 
-def _executable_name(input_config: Mapping[str, Any], input_file: Path) -> str:
+def _executable_name(input_config: Mapping[str, Any], input_name: str) -> str:
     """Return the name of the executable of an input."""
     name: str | None = input_config.get("Executable")
     if not name:
-        raise UsageError(f"No 'Executable' defined for input '{input_file}'")
+        raise UsageError(f"No 'Executable' defined for input '{input_name}'")
     return name
 
 
@@ -420,15 +426,26 @@ def _written_text(value: Any) -> str:
     return getattr(value, "text", str(value))
 
 
-def _input_name(input_config: Mapping[str, Any], input_file: Path) -> str:
-    """Return the name of the copy of the input file."""
-    return input_config["RenameTo"] if input_config.get("InputMethod") == "rename" else input_file.name
+def _input_file(input_config: Mapping[str, Any], input_name: str) -> Path | None:
+    """Return the input file, relative to the test directory, or None if the program does not have one."""
+    return None if input_config.get("InputMethod") == "none" else Path(input_config.get("File", input_name))
 
 
-def _find_files(input_file: Path, test_dir: Path, extra_files: list[str], input_name: str) -> PreparedFiles:
+def _copy_name(input_config: Mapping[str, Any], input_name: str) -> str | None:
+    """Return the name of the copy of the input file, if there is one."""
+    if input_config.get("InputMethod") == "rename":
+        return str(input_config["RenameTo"])
+    file = _input_file(input_config, input_name)
+    return file.name if file else None
+
+
+def _find_files(
+    input_file: Path | None, test_dir: Path, extra_files: list[str], copy_name: str | None
+) -> PreparedFiles:
     """Return the files to copy for an input, see :meth:`PreparedFiles.add` for the errors."""
-    files = PreparedFiles(input_name)
-    files.add(input_name, test_dir / input_file)
+    files = PreparedFiles(copy_name)
+    if input_file and copy_name:
+        files.add(copy_name, test_dir / input_file)
     for extra_file in extra_files:
         for source in _find_extra_files(test_dir, extra_file):
             if source.name in ("", ".."):
@@ -449,6 +466,33 @@ def _find_extra_files(test_dir: Path, name: str) -> list[Path]:
     if not found:
         raise UsageError(f"No extra file matches the pattern: {test_dir / name}")
     return found
+
+
+@contextmanager
+def _signals_postponed() -> Iterator[Callable[[], None]]:
+    """Postpone the signals until the yielded function is called, or until the end.
+
+    A signal handled while a process starts would leave it running, as its number is not known yet.
+    """
+    received: list[int] = []
+    handlers = {}
+    if threading.current_thread() is threading.main_thread():
+        numbers = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+        # The other ones end the command at once, or are ignored, also by the process
+        handlers = {number: signal.getsignal(number) for number in numbers if callable(signal.getsignal(number))}
+
+    def handle_signals() -> None:
+        while handlers:
+            signal.signal(*handlers.popitem())
+        while received:
+            signal.raise_signal(received.pop())
+
+    for number in handlers:
+        signal.signal(number, lambda number, _: received.append(number))
+    try:
+        yield handle_signals
+    finally:
+        handle_signals()
 
 
 def _stop_group(process: subprocess.Popen[bytes]) -> None:

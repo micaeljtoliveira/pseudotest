@@ -240,7 +240,7 @@ class TestExecutions:
         builds({}, {})
         result = ws.compare("-i", "[ab].in")
         assert result.rc == OK
-        assert "b.in: input disabled" in result.out
+        assert "b.in: Input disabled" in result.out
         assert "Total inputs       :     1" in result.out
 
         result = ws.compare("-i", "z*", "-i", "y")

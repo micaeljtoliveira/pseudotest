@@ -56,7 +56,7 @@ class ComputedNumber(str):
 
     precision: float
 
-    def __new__(cls, value: float, precision: float = 0.0) -> "ComputedNumber":
+    def __new__(cls, value: float | Decimal, precision: float = 0.0) -> "ComputedNumber":
         number = super().__new__(cls, value)
         number.precision = precision
         return number
@@ -103,7 +103,7 @@ def complex_part(text: str) -> str:
     return text if number_text(part) is None else part
 
 
-def _parse_decimal(value: Any) -> Decimal | None:
+def parse_decimal(value: Any) -> Decimal | None:
     """Parse *value* as a decimal number, which is exact, or return None if it is not a number."""
     text = number_text(value)
     try:
@@ -194,7 +194,7 @@ def absolute_tolerance(tolerance: float | None, relative: float | None, referenc
     >>> absolute_tolerance(1e-3, 0.1, 3)
     0.3
     """
-    number = _parse_decimal(reference)
+    number = parse_decimal(reference)
     if not relative or number is None or not number.is_finite():
         return tolerance
     return max(tolerance or 0.0, float(_DECIMAL.multiply(Decimal(repr(float(relative))), abs(number))))
@@ -221,13 +221,13 @@ def compare(calculated_value: str, reference_value: Any, tolerance: float | None
         same = BOOL_STRINGS.get(calculated_value.strip().lower()) is bool(reference_value)
         return Comparison(same, reason=None if same else "Values differ")
 
-    calculated = _parse_decimal(calculated_value)
-    reference = None if isinstance(reference_value, QUOTED_STRINGS) else _parse_decimal(reference_value)
+    calculated = parse_decimal(calculated_value)
+    reference = None if isinstance(reference_value, QUOTED_STRINGS) else parse_decimal(reference_value)
 
     if calculated is None or reference is None:
         if str(calculated_value) == str(reference_value):
             return Comparison(True)
-        if calculated is not None and _parse_decimal(reference_value) is not None:
+        if calculated is not None and parse_decimal(reference_value) is not None:
             return Comparison(False, reason=QUOTED_NUMBER)
         return Comparison(False, reason="Values differ")
 

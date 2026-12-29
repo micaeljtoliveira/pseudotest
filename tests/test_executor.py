@@ -1,6 +1,8 @@
 """Unit tests for pseudotest.executor."""
 
+import signal
 import stat
+import subprocess
 import time
 from collections import ChainMap
 from pathlib import Path
@@ -35,22 +37,22 @@ def program(tmp_path):
 class TestResolveExecutable:
     def test_missing_executable(self, tmp_path):
         with pytest.raises(UsageError, match="not available"):
-            TestExecutor._resolve_executable(ChainMap({"Executable": "does_not_exist.py"}), Path("a.inp"), tmp_path)
+            TestExecutor._resolve_executable(ChainMap({"Executable": "does_not_exist.py"}), "a.inp", tmp_path)
 
     def test_missing_executable_key(self, tmp_path):
         with pytest.raises(UsageError, match="No 'Executable'"):
-            TestExecutor._resolve_executable(ChainMap({}), Path("a.inp"), tmp_path)
+            TestExecutor._resolve_executable(ChainMap({}), "a.inp", tmp_path)
 
     def test_non_executable_file(self, tmp_path, program):
         program("").chmod(0o644)
         with pytest.raises(UsageError, match="not executable"):
-            TestExecutor._resolve_executable(ChainMap({"Executable": "prog"}), Path("a.inp"), tmp_path)
+            TestExecutor._resolve_executable(ChainMap({"Executable": "prog"}), "a.inp", tmp_path)
 
     def test_relative_directory(self, tmp_path, program, monkeypatch):
         """The command does not run in the current directory, so its path must be absolute."""
         path = program("")
         monkeypatch.chdir(tmp_path)
-        assert TestExecutor._resolve_executable(ChainMap({"Executable": "prog"}), Path("a.inp"), Path()) == path
+        assert TestExecutor._resolve_executable(ChainMap({"Executable": "prog"}), "a.inp", Path()) == path
 
     def test_directories_of_path(self, tmp_path, program, monkeypatch):
         """An installed program is not tested instead of a build that is missing."""
@@ -59,20 +61,20 @@ class TestResolveExecutable:
         monkeypatch.chdir(tmp_path / "empty")
         monkeypatch.setenv("PATH", "..")
         scope = ChainMap({"Executable": "prog"})
-        assert TestExecutor._resolve_executable(scope, Path("a.inp"), None).resolve() == path
+        assert TestExecutor._resolve_executable(scope, "a.inp", None).resolve() == path
         with pytest.raises(UsageError, match="'prog' not available at prog$"):
-            TestExecutor._resolve_executable(scope, Path("a.inp"), Path())
+            TestExecutor._resolve_executable(scope, "a.inp", Path())
         with pytest.raises(UsageError, match="'./prog' not available at prog$"):
-            TestExecutor._resolve_executable(ChainMap({"Executable": "./prog"}), Path("a.inp"), None)
+            TestExecutor._resolve_executable(ChainMap({"Executable": "./prog"}), "a.inp", None)
         path.unlink()
         with pytest.raises(UsageError, match="'prog' not available at prog nor in PATH$"):
-            TestExecutor._resolve_executable(scope, Path("a.inp"), None)
+            TestExecutor._resolve_executable(scope, "a.inp", None)
 
 
 class TestCheckFiles:
     def check(self, tmp_path, program, scope):
         program("")
-        TestExecutor().check_files(ChainMap({"Executable": "prog"}, scope), Path("input.txt"), tmp_path, [tmp_path])
+        TestExecutor().check_files(ChainMap({"Executable": "prog"}, scope), "input.txt", tmp_path, [tmp_path])
 
     def test_missing_input_file(self, tmp_path, program):
         with pytest.raises(UsageError, match="Input file not found"):
@@ -267,6 +269,20 @@ class TestRunSubprocess:
         result = self.run("/does/not/exist", work_dir)
         assert result.exit_code is None
         assert result.error.startswith("failed to run: [Errno 2]")
+
+    def test_interrupted_while_the_process_starts(self, program, work_dir, monkeypatch):
+        """The process is stopped, although the signal comes before its number is known."""
+        processes = []
+
+        def start(*args, _start=subprocess.Popen, **kwargs):
+            processes.append(_start(*args, **kwargs))
+            signal.raise_signal(signal.SIGINT)
+            return processes[0]
+
+        monkeypatch.setattr("subprocess.Popen", start)
+        with pytest.raises(KeyboardInterrupt):
+            self.run(program("exec sleep 30"), work_dir)
+        assert processes[0].returncode == -signal.SIGTERM
 
     @pytest.mark.parametrize("trap", ["", "trap '' TERM\n"], ids=["terminated", "killed"])
     def test_timeout_stops_the_started_processes(self, program, work_dir, monkeypatch, trap):

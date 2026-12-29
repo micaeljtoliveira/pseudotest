@@ -68,7 +68,7 @@ def extract_field_from_line(line: str, field_num: int) -> str | None:
 
     Args:
         line: Line content to extract field from
-        field_num: 1-indexed field position after splitting
+        field_num: 1-indexed field position after splitting, or from the last one when negative
 
     Returns:
         Content of the specified field as string (may be empty for consecutive
@@ -81,11 +81,14 @@ def extract_field_from_line(line: str, field_num: int) -> str | None:
         'second'
         >>> extract_field_from_line("a,,b", 2)
         ''
+        >>> extract_field_from_line("first second third", -1)
+        'third'
         >>> extract_field_from_line("first second third", 5) is None
         True
     """
     fields = split_fields(line)
-    return fields[field_num - 1] if field_num <= len(fields) else None
+    index = field_num - 1 if field_num > 0 else field_num
+    return fields[index] if -len(fields) <= index < len(fields) else None
 
 
 def extract_column_from_line(line: str, column_pos: int) -> str | None:

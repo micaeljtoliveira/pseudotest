@@ -95,8 +95,8 @@ def _with_counts(suite: ET.Element, elapsed: float = 0.0) -> ET.Element:
 
 def _add_input(suite: ET.Element, class_name: str, result: InputResult) -> None:
     """Add the test cases of an input: its execution and its matches."""
-    if not result.enabled:
-        _add_case(suite, class_name, "Execution", "skipped", "Input disabled")
+    if result.skip_reason:
+        _add_case(suite, class_name, "Execution", "skipped", result.skip_reason)
         return
     case = _add_case(
         suite, class_name, "Execution", None if result.passed_execution else "failure", result.execution_error

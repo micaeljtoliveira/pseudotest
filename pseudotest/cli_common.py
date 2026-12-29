@@ -174,7 +174,15 @@ def add_common_arguments(
         default=[],
         dest="inputs",
         metavar="PATTERN",
-        help="Only run the inputs whose name matches PATTERN, e.g. 'water_*' (can be repeated)",
+        help="Only run the inputs whose name matches PATTERN, e.g. 'water_*', and those they need (can be repeated)",
+    )
+    parser.add_argument(
+        "--label",
+        action="append",
+        default=[],
+        dest="labels",
+        metavar="LABEL",
+        help="Only run the test files that have LABEL in their 'Labels' (can be repeated, for any of the labels)",
     )
     if directory:
         parser.add_argument(

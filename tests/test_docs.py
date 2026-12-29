@@ -13,7 +13,7 @@ import pytest
 
 from pseudotest.config import yaml
 from pseudotest.matchers import reserved_keys
-from pseudotest.schema import TOP_LEVEL_KEYS
+from pseudotest.schema import INPUT_KEYS, TOP_LEVEL_KEYS
 
 ROOT = Path(__file__).resolve().parents[1]
 # The developer guide is left out, as its example of a new match type uses a key that is not registered
@@ -47,7 +47,7 @@ def _unknown_keys(node: Any) -> Iterator[str]:
                 continue
             if isinstance(value, Mapping):
                 yield from _unknown_keys(value)
-            elif key not in TOP_LEVEL_KEYS and key not in reserved_keys():
+            elif key not in TOP_LEVEL_KEYS | INPUT_KEYS and key not in reserved_keys():
                 yield key
 
 
