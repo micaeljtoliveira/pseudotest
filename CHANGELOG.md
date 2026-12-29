@@ -40,6 +40,7 @@ most cases, such a test was not checking what it seemed to check:
 - In a match type registered with `register_match_handler`, a parameter that is not one of its `keys` is an error, unless
   the type has none. ([#47])
 - `--timeout` must be a positive number, and accepts decimals. ([#48])
+- A test file given twice to `pseudotest` is run once. ([#57])
 - An input or extra file cannot be copied to `stdout` or `stderr`, which are overwritten by the output of the executable.
   ([#48])
 
@@ -84,8 +85,12 @@ Other changes:
 - `Timeout`, for an input, and an exit code as the value of `ExpectedFailure`. ([#40])
 - `ExtraFiles` accepts directories and patterns. ([#41])
 - `pseudotest-compare --streams` compares the standard output and error too. ([#42])
-- `pseudotest-compare` accepts several test files, and directories containing them, and `-j/--jobs N` runs several at
-  the same time.
+- `pseudotest`, `pseudotest-update` and `pseudotest-compare` accept several test files, and directories containing them,
+  and `-j/--jobs N` runs several at the same time. `--junit` works with all three. ([#57], [#60])
+- `pseudotest --check` only checks the test files, and that the files they use exist. ([#57])
+- `--timeout-factor` multiplies all the timeouts, including those of the inputs. ([#58])
+- `MPIEXEC_NUMPROC_FLAG`, an environment variable with the flag of the MPI launcher. ([#64])
+- Without `-D/--directory`, the executables are also looked up in the directories of `PATH`. ([#65])
 - `pseudotest-record`, which writes a record of the outputs of a baseline from the reports of `pseudotest-compare`, with
   one hash for each test file, and checks later reports against it.
 - `RunSummary.inputs` has an `InputResult` for each input, and `MatchResult.groups` the groups of a match. ([#34])
@@ -326,6 +331,11 @@ First release:
 [#52]: https://github.com/micaeljtoliveira/pseudotest/issues/52
 [#54]: https://github.com/micaeljtoliveira/pseudotest/issues/54
 [#55]: https://github.com/micaeljtoliveira/pseudotest/issues/55
+[#57]: https://github.com/micaeljtoliveira/pseudotest/issues/57
+[#58]: https://github.com/micaeljtoliveira/pseudotest/issues/58
+[#60]: https://github.com/micaeljtoliveira/pseudotest/issues/60
+[#64]: https://github.com/micaeljtoliveira/pseudotest/issues/64
+[#65]: https://github.com/micaeljtoliveira/pseudotest/issues/65
 
 [Unreleased]: https://github.com/micaeljtoliveira/pseudotest/compare/v1.1.0...HEAD
 [1.1.0]: https://github.com/micaeljtoliveira/pseudotest/compare/v1.0.0...v1.1.0

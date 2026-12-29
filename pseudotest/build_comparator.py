@@ -96,6 +96,7 @@ class InputComparison:
         exit_codes: Exit code with each build, ``None`` when it timed out or could not run
         differences: Differences between the output files
         outputs: SHA-256 of each file written with the baseline by this input, computed after masking
+        elapsed: Elapsed time of the two executions, in seconds
     """
 
     name: str
@@ -103,6 +104,7 @@ class InputComparison:
     exit_codes: dict[str, int | None]
     differences: list[FileDifference] = field(default_factory=list)
     outputs: dict[str, str] = field(default_factory=dict)
+    elapsed: float = 0.0
 
     @property
     def same_execution(self) -> bool:
@@ -120,6 +122,16 @@ class InputComparison:
         """Whether both builds ended in the same way, but not as the test expects."""
         exit_code = self.exit_codes["baseline"]
         return self.same_execution and exit_code is not None and not is_expected_exit(exit_code, self.expected_failure)
+
+    def details(self) -> list[str]:
+        """Return the lines explaining why the builds can be told apart, if they can."""
+        details = []
+        if not self.same_execution:
+            codes = ", ".join(f"{side} {_execution_text(self.exit_codes[side])}" for side in SIDES)
+            details.append(f"Execution: {codes}")
+        for difference in self.differences:
+            details += difference.details()
+        return details
 
 
 @dataclass
@@ -143,9 +155,18 @@ class ComparisonSummary:
         return to_succeed and not any(result.outputs or result.differences for result in self.inputs)
 
     @property
+    def problem(self) -> str | None:
+        """Why the comparison shows nothing, if so."""
+        if self.nothing_ran:
+            return "No input ran successfully with the baseline: the comparison fails, as it shows nothing"
+        if self.nothing_compared:
+            return "No input wrote anything that is compared: the comparison fails, as it shows nothing"
+        return None
+
+    @property
     def passed(self) -> bool:
         """Whether the two builds give the same outputs."""
-        return not self.nothing_ran and not self.nothing_compared and all(result.passed for result in self.inputs)
+        return self.problem is None and all(result.passed for result in self.inputs)
 
     @property
     def exit_code(self) -> int:
@@ -277,11 +298,12 @@ class BuildComparator:
 
     Args:
         colors: Terminal colour helper (default: auto-detect TTY).
+        timeout_factor: Factor multiplying all the timeouts
     """
 
-    def __init__(self, colors: Colors | None = None):
+    def __init__(self, colors: Colors | None = None, timeout_factor: float = 1):
         self.colors = colors or Colors()
-        self.executor = TestExecutor(keep_input=True)
+        self.executor = TestExecutor(keep_input=True, timeout_factor=timeout_factor)
         self.masks: list[Mask] = []
         self.streams = False
         # Digests of the files left by the previous input with each build, by path
@@ -364,6 +386,7 @@ class BuildComparator:
                     scope, Path(input_name), test_config.directory, builds[side], work_dir, timeout
                 )
                 result.exit_codes[side] = execution.exit_code
+                result.elapsed += execution.elapsed
                 if execution.error:
                     print(f"{indent(1)}{input_name}: {side} {execution.error}")
                 work_dir.rename(root / side)
@@ -416,13 +439,7 @@ class BuildComparator:
     def _display(self, result: InputComparison) -> None:
         """Print the outcome of an input and, when the builds differ, why."""
         display_match_status(result.name, result.passed, indent_level=1, colors=self.colors)
-        details = []
-        if not result.same_execution:
-            codes = ", ".join(f"{side} {_execution_text(result.exit_codes[side])}" for side in SIDES)
-            details.append(f"Execution: {codes}")
-        for difference in result.differences:
-            details += difference.details()
-        if details:
+        if details := result.details():
             display_failure_details(details, indent_level=1)
         if result.unexpected:
             outcome = (
@@ -437,10 +454,8 @@ class BuildComparator:
         print(f"{indent(1)}Total inputs       : {len(summary.inputs):-5}")
         print(f"{indent(1)}Different inputs   : {sum(not result.passed for result in summary.inputs):-5}")
         print(f"{indent(1)}Unexpected outcomes: {sum(result.unexpected for result in summary.inputs):-5}")
-        if summary.nothing_ran:
-            print("No input ran successfully with the baseline: the comparison fails, as it shows nothing")
-        elif summary.nothing_compared:
-            print("No input wrote anything that is compared: the comparison fails, as it shows nothing")
+        if summary.problem:
+            print(summary.problem)
 
 
 def _check_executables(test_config: TestConfig) -> None:

@@ -6,8 +6,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from pseudotest.build_comparator import ComparisonSummary
 from pseudotest.config import write_file
-from pseudotest.exceptions import ExitCode
 from pseudotest.results import InputResult, RunSummary
 
 # Characters that XML does not allow, even escaped
@@ -16,13 +16,14 @@ _INVALID = re.compile("[^\t\n\r\u0020-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]"
 
 @dataclass
 class TestFileResult:
-    """Outcome of the run of one of the test files given to the command.
+    """Outcome of the run of one of the test files given to a command.
 
     Attributes:
-        path: Test file, as given on the command line
+        path: Test file, as given on the command line or found in a directory
         exit_code: Exit code of its run
-        summary: Summary of the run, or None if it was stopped by an error or no input was selected
+        inputs: Number of inputs of the run, or None if it was stopped by an error or no input was selected
         error: Message of this error
+        suite: Its test suite in the JUnit report, if there is one, see :func:`suite_xml`
     """
 
     # Not a test class, although its name matches pytest's discovery pattern
@@ -30,47 +31,65 @@ class TestFileResult:
 
     path: str
     exit_code: int
-    summary: RunSummary | None = None
+    inputs: int | None = None
     error: str | None = None
+    suite: str | None = None
+
+    @property
+    def unselected(self) -> bool:
+        """Whether the ``--input`` option selects no input of the test file."""
+        return self.inputs is None and self.error is None
 
 
-def write_junit(file: Path, results: Iterable[TestFileResult]) -> int:
+def write_junit(file: Path, results: Iterable[TestFileResult]) -> None:
     """Write the report of several test files, replacing the file.
 
-    Each test file is a test suite, in which each execution and each match is a test case.
-
-    Returns:
-        The exit code ``OK``
+    Each test file is a test suite, in which each execution and each match is a test case, or each input for a
+    comparison of two builds.
 
     Raises:
         CliError: If the file cannot be written
     """
     root = ET.Element("testsuites")
     for result in results:
-        root.append(_suite(result))
+        if result.suite:
+            root.append(ET.fromstring(result.suite))
+            continue
+        suite = ET.Element("testsuite", name=_clean(result.path))
+        outcome, message = ("error", result.error) if result.error is not None else ("skipped", "No input selected")
+        _add_case(suite, result.path, "pseudotest", outcome, message)
+        root.append(_with_counts(suite))
     ET.indent(root)
     write_file(file, f'<?xml version="1.0" encoding="utf-8"?>\n{ET.tostring(root, encoding="unicode")}\n')
-    return ExitCode.OK
 
 
-def _suite(result: TestFileResult) -> ET.Element:
-    """Return the test suite of a test file."""
-    suite = ET.Element("testsuite", name=_clean(result.path))
-    summary = result.summary
-    if result.error is not None:
-        _add_case(suite, result.path, "pseudotest", "error", result.error)
-    elif summary is None:
-        _add_case(suite, result.path, "pseudotest", "skipped", "No input selected")
-    elif not summary.enabled:
-        _add_case(suite, result.path, summary.name, "skipped", "Test disabled")
+def suite_xml(path: str, summary: RunSummary | ComparisonSummary) -> str:
+    """Return the test suite of a test file that was run."""
+    suite = ET.Element("testsuite", name=_clean(path))
+    if not summary.enabled:
+        _add_case(suite, path, summary.name, "skipped", "Test disabled")
+    elif isinstance(summary, ComparisonSummary):
+        for comparison in summary.inputs:
+            details = comparison.details()
+            outcome, message = ("failure", details[0]) if details else (None, None)
+            case = _add_case(suite, f"{path}.{comparison.name}", "Comparison", outcome, message)
+            if details:
+                case[0].text = _clean("\n".join(details))
+            case.set("time", f"{comparison.elapsed:.3f}")
+        if summary.problem:
+            _add_case(suite, path, summary.name, "failure", summary.problem)
     else:
-        for input_result in summary.inputs:
-            _add_input(suite, f"{result.path}.{input_result.name}", input_result)
+        for result in summary.inputs:
+            _add_input(suite, f"{path}.{result.name}", result)
+    return ET.tostring(_with_counts(suite, sum(result.elapsed for result in summary.inputs)), encoding="unicode")
 
+
+def _with_counts(suite: ET.Element, elapsed: float = 0.0) -> ET.Element:
+    """Return a test suite with the time and the numbers of its test cases."""
     suite.set("tests", str(len(suite)))
     for attribute, tag in [("failures", "failure"), ("errors", "error"), ("skipped", "skipped")]:
         suite.set(attribute, str(len(suite.findall(f"testcase/{tag}"))))
-    suite.set("time", f"{sum(i.elapsed for i in summary.inputs) if summary else 0:.3f}")
+    suite.set("time", f"{elapsed:.3f}")
     return suite
 
 

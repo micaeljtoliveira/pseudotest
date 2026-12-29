@@ -18,14 +18,14 @@ an error where a bool is expected.
 | `Enabled` | both | bool | `true` | `false` skips the whole test file, which then passes, or only an input. It is not a default for the inputs: they cannot enable a disabled test file |
 | `Plugins` | top | list of strings | `[]` | Python files, relative to the directory of the test file, that register new match types, see [Match types of your own](user-guide.md#match-types-of-your-own) |
 | `Inputs` | top | mapping | required | Input files, relative to the directory of the test file, at least one, each with its parameters (which may be empty). They run in the order they are listed |
-| `Executable` | both | string | required | Executable looked up in the `-D/--directory` directory; an absolute path is used as is |
+| `Executable` | both | string | required | Executable looked up in the `-D/--directory` directory, or without the option in the current directory and in those of `PATH`; an absolute path is used as is |
 | `Arguments` | both | list of strings or ints | `[]` | Arguments of the executable, as written, always before the input file |
 | `Environment` | both | mapping of strings or ints | `{}` | Environment variables of the executable, added to those of the command |
 | `InputMethod` | both | `argument`, `stdin` or `rename` | `argument` | How the executable receives the input file, see [Input methods](#input-methods) |
 | `RenameTo` | both | string | — | Name the input file is copied to, without a directory; required with `InputMethod: rename`, and an error without it |
 | `ExtraFiles` | both | list of strings | `[]` | Files, directories, or patterns such as `basis/*.gbs`, relative to the directory of the test file, copied into the working directory before the input runs. Directories are copied with their contents, including the targets of symbolic links. Two different files cannot have the same name there, nor be called `stdout` or `stderr`. In a pattern, `*` does not match the files starting with a dot, and `**` is the same as `*`. The files are copied again before each input |
 | `Processors` | both | int | `1` | Number of MPI processes; used only when `MPIEXEC` is set, although the report always gives it |
-| `Timeout` | both | number | `--timeout` | Timeout of the execution, in seconds; it always overrides the option |
+| `Timeout` | both | number | `--timeout` | Timeout of the execution, in seconds; it always overrides the option. `--timeout-factor` multiplies both |
 | `ExpectedFailure` | both | bool or int | `false` | `true` when the executable must fail, i.e. end with a non-zero exit code, or the exact exit code that it must have, which is minus the number of the signal after a crash, e.g. `-11` for a segmentation fault. A successful run is then a failure, and so are a timeout and an executable that cannot be started |
 | `Matches` | both | mapping | none | Checks of the outputs, see [Match parameters](#match-parameters). The `Matches` of an input replace the top-level ones as a whole |
 
@@ -164,18 +164,22 @@ the match fail; `-vv` shows its traceback. An exception in the predicate is a us
 ### `pseudotest`
 
 ```bash
-pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [-p] [-t TIMEOUT] [-r FILE] [--junit FILE] [-v | -vv]
+pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [-p] [-t TIMEOUT] [--timeout-factor FACTOR] [-j N] [--check]
+           [-r FILE] [--junit FILE] [-v | -vv]
 ```
 
 `python -m pseudotest` runs the same command.
 
 | Option | Default | Description |
 |---|---|---|
-| `TEST_FILE` | — | YAML test files to run, one after the other |
-| `-D, --directory DIRECTORY` | `.` | Directory containing the executables |
+| `TEST_FILE` | — | YAML test files to run, or directories, of which every `.yaml` and `.yml` file is run, including those of the subdirectories. A file given twice is run once |
+| `-D, --directory DIRECTORY` | — | Directory containing the executables. Without it, they are looked up in the current directory, and then in those of `PATH` |
 | `-i, --input PATTERN` | all | Only run the inputs whose name matches `PATTERN`, in which `*`, `?` and `[abc]` have their usual meaning; the exact name of an input only matches this input. It can be repeated. It is an error if no input of any test file matches, whether or not other test files are disabled |
 | `-p, --preserve` | off | Keep the working directory after the run |
 | `-t, --timeout TIMEOUT` | `600` | Timeout of each input without its own `Timeout`, in seconds: a positive number |
+| `--timeout-factor FACTOR` | `1` | Multiply all the timeouts by a positive number, including the `Timeout` of the inputs |
+| `-j, --jobs N` | `1` | Number of test files run at the same time, or `0` for one per processor that the command can use. The messages and the reports are in the order of the test files |
+| `--check` | off | Only check the test files, and that the input, extra and reference files of the selected inputs exist, without running anything. The executables can be missing. It cannot be used with `-r` or `--junit` |
 | `-r, --report FILE` | — | Append a YAML report of the run to `FILE` |
 | `--junit FILE` | — | Write a [JUnit XML report](#junit-xml-report) of all the test files to `FILE`, replacing it |
 | `-v`, `-vv` | — | Show INFO or DEBUG messages; `-vv` also shows the full output of failed executions and the traceback of errors |
@@ -184,22 +188,24 @@ pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [-p] [-t TIMEOUT] [-r FILE] 
 ### `pseudotest-update`
 
 ```bash
-pseudotest-update TEST_FILE (-t | -r | -R) [-D DIRECTORY] [-i PATTERN] [-o FILE] [-p] [--timeout TIMEOUT]
-                  [--report FILE] [-v | -vv]
+pseudotest-update TEST_FILE... (-t | -r | -R) [-D DIRECTORY] [-i PATTERN] [-o FILE] [-p] [--timeout TIMEOUT]
+                  [--timeout-factor FACTOR] [-j N] [--report FILE] [--junit FILE] [-v | -vv]
 ```
 
 | Option | Default | Description |
 |---|---|---|
-| `TEST_FILE` | — | YAML test file to run and update |
+| `TEST_FILE` | — | YAML test files to run and update, or directories, as for `pseudotest` |
 | `-t, --tolerance` | — | Set the tolerances of failing numeric matches so that they pass |
 | `-r, --reference` | — | Replace the reference values of failing matches with the calculated values |
 | `-R, --reference-all` | — | Replace the reference values of all matches, passing or failing, with the calculated values |
-| `-D, --directory DIRECTORY` | `.` | Directory containing the executables |
+| `-D, --directory DIRECTORY` | — | As for `pseudotest` |
 | `-i, --input PATTERN` | all | As for `pseudotest` |
-| `-o, --output FILE` | — | Write the updated test file to `FILE` instead of overwriting `TEST_FILE` |
+| `-o, --output FILE` | — | Write the updated test file to `FILE` instead of overwriting `TEST_FILE`, which must then be a single file |
 | `-p, --preserve` | off | Keep the working directory after the run |
 | `--timeout TIMEOUT` | `600` | Timeout of each input without its own `Timeout`, in seconds: a positive number |
+| `--timeout-factor FACTOR`, `-j, --jobs N` | `1` | As for `pseudotest` |
 | `--report FILE` | — | Append a YAML report of the run to `FILE` |
+| `--junit FILE` | — | As for `pseudotest` |
 | `-v`, `-vv`, `-V` | — | As for `pseudotest` |
 
 Exactly one of `-t`, `-r` and `-R` must be given. As they select the update mode, the timeout and the report only have
@@ -208,8 +214,8 @@ long options, `--timeout` and `--report`, which are `-t` and `-r` for `pseudotes
 ### `pseudotest-compare`
 
 ```bash
-pseudotest-compare TEST_FILE... -b DIR -c DIR [-m FILE] [-s] [-j N] [-i PATTERN] [-p] [-t TIMEOUT] [-r FILE]
-                   [-v | -vv]
+pseudotest-compare TEST_FILE... -b DIR -c DIR [-m FILE] [-s] [-j N] [-i PATTERN] [-p] [-t TIMEOUT]
+                   [--timeout-factor FACTOR] [-r FILE] [--junit FILE] [-v | -vv]
 ```
 
 | Option | Default | Description |
@@ -223,7 +229,9 @@ pseudotest-compare TEST_FILE... -b DIR -c DIR [-m FILE] [-s] [-j N] [-i PATTERN]
 | `-i, --input PATTERN` | all | As for `pseudotest` |
 | `-p, --preserve` | off | Keep the working directories, `baseline` and `candidate`, after the run |
 | `-t, --timeout TIMEOUT` | `600` | Timeout of each execution of an input without its own `Timeout`, in seconds: a positive number |
+| `--timeout-factor FACTOR` | `1` | As for `pseudotest` |
 | `-r, --report FILE` | — | Append a YAML report of the comparison to `FILE` |
+| `--junit FILE` | — | As for `pseudotest` |
 | `-v`, `-vv`, `-V` | — | As for `pseudotest` |
 
 Every file that the inputs leave in the working directory is compared, except `stdout` and `stderr` without `--streams`,
@@ -270,9 +278,10 @@ expected, is a difference for `check`, and `write` then writes nothing. Both exi
 | Variable | Description |
 |---|---|
 | `MPIEXEC` | MPI launcher prefixed to every command, with the number of processes set by `Processors`. It can include options of the launcher, e.g. `mpirun --oversubscribe` |
+| `MPIEXEC_NUMPROC_FLAG` | Flag of the launcher giving the number of processes, e.g. `-n`, instead of the one of the table below |
 | `TMPDIR` | Directory in which the working directories are created |
 
-The flag giving the number of processes depends on the launcher:
+Without `MPIEXEC_NUMPROC_FLAG`, the flag giving the number of processes depends on the launcher:
 
 | Launcher | Flag |
 |---|---|
@@ -348,10 +357,13 @@ tests/solver.yaml:
 
 ### JUnit XML report
 
-With `pseudotest --junit FILE`, `FILE` has a `testsuite` for each test file. Each input has a `testcase` called
+With `--junit FILE`, `FILE` has a `testsuite` for each test file. Each input has a `testcase` called
 `Execution`, with its time, and one for each match, called after its groups, e.g. `results > energy`. Its `classname` is
 the test file followed by the input. A failed case has a `failure` with the reason, a disabled test or input, and a test
 file without any selected input, a `skipped`, and a test file that could not be run an `error`.
+
+With `pseudotest-compare`, each enabled input has a single `testcase` called `Comparison`, with the time of both
+executions, whose `failure` has the differences. A comparison that shows nothing has another one, called after the test.
 
 ### Report of a comparison
 
@@ -430,13 +442,14 @@ from pseudotest import PseudoTestRunner
 runner = PseudoTestRunner()
 summary = runner.run(
     test_file_path="test.yaml",
-    executable_directory="./bin",
+    executable_directory="./bin",  # or None for the current directory and those of PATH
     preserve_workdir=False,
     timeout=600,
     report_file="report.yaml",  # optional
     update_mode=None,  # None, or an UpdateMode, e.g. UpdateMode.TOLERANCE, or its value, e.g. "tolerance"
     update_output=None,  # optional path for the updated test file
     inputs=["case_*"],  # optional names or patterns of the inputs to run
+    check_only=False,  # True to check the test file without running it
 )
 
 print(summary.failed_matches, "of", summary.total_matches, "matches failed")

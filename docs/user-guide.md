@@ -688,23 +688,39 @@ Inputs:
 pseudotest test.yaml -D ./bin
 ```
 
-The main options are `-D` for the directory of the executables, `-t` for the timeout of each input (600 seconds by
+The main options are `-D` for the directory of the executables, which are otherwise looked up in the current directory
+and in those of `PATH`, `-t` for the timeout of each input (600 seconds by
 default), `-r` for a report, `-p` to keep the working directory, and `-v`/`-vv` for more messages. See
 [Command line](reference.md#pseudotest) for all of them.
 
 ### Running several test files, or some inputs
 
 ```bash
-pseudotest tests/*.yaml -D ./bin --junit results.xml
+pseudotest tests/ -D ./bin --jobs 4 --junit results.xml
 pseudotest test.yaml -D ./bin -i 'water_*' -i methane.in
 ```
 
-Several test files run one after the other, and are listed with their outcomes at the end. `--junit` writes a report
-that GitLab, Jenkins and other continuous integration systems can display.
+Several test files are listed with their outcomes at the end. Every `.yaml` and `.yml` file of a directory, and of its
+subdirectories, is taken for a test file: if some are not, give the test files one by one, e.g. with
+`tests/*/test.yaml`. `--junit` writes a report that GitLab, Jenkins and other continuous integration systems can
+display.
+
+The test files run one after the other, or several at the same time with `--jobs`, one per processor with `0`. The
+messages of each test file are kept together. Set the number of threads or processes of the program so that all the
+jobs fit on the machine.
 
 `-i` only runs the inputs whose names match a pattern. To always skip an input, add `Enabled: false` to it. At the top
 of the test file, `Enabled: false` skips the whole file, and an input cannot change that. As the inputs share the
 working directory, one that reads the files of a previous input needs it to run too.
+
+### Checking test files without running them
+
+```bash
+pseudotest tests/ --check
+```
+
+`--check` finds the mistakes in the test files, and the input, extra and reference files that are missing. The program
+does not have to be built.
 
 ### Inspecting failures
 
@@ -762,8 +778,9 @@ quotes and indentation are preserved in both cases, except that:
 The exit code is that of the test before the update, so it is `1` when a match failed, even if the update fixed it. Run
 `pseudotest` again to check the updated file.
 
-`pseudotest-update` also accepts the options of `pseudotest`: `-D`, `-p`, `-v`, and `--timeout` and `--report`,
-which only have long options, as `-t` and `-r` select the update mode.
+`pseudotest-update` also accepts several test files or directories, except with `--output`, and the options of
+`pseudotest`, except `--check`. `--timeout` and `--report` only have long options, as `-t` and `-r` select the update
+mode.
 
 ### What is never updated
 
@@ -867,17 +884,15 @@ A line that the expression does not match is compared as it is. Without `line`, 
 
 ### Comparing a whole test suite
 
-`pseudotest-compare` accepts several test files, and directories, in which it takes every `.yaml` and `.yml` file. With
-`--jobs`, several test files run at the same time, one per processor with `0`:
+Like `pseudotest`, `pseudotest-compare` accepts several test files and directories, and has the options `--jobs` and
+`--junit`:
 
 ```bash
 OMP_NUM_THREADS=1 pseudotest-compare tests/ -b ./bin-old -c ./bin-new -m masks.yaml --jobs 0 --report report.yaml
 ```
 
-The messages of each test file are kept together, and a summary lists the files that differ. Set the number of threads
-or processes of the program so that all the jobs fit on the machine. Every YAML file of a directory is taken
-for a test file: if some are masks, reports, or inputs and extra files of the tests, give the test files one by one
-instead, e.g. with `tests/*/test.yaml`.
+A summary lists the files that differ. The masks and the report must not be in a directory given as an argument, where
+every YAML file is taken for a test file.
 
 ### Keeping a record of the outputs
 
@@ -926,7 +941,8 @@ The launcher is prefixed to the command, with the number of processes given by `
 mpiexec -np 4 solver.x case_01.in
 ```
 
-`MPIEXEC` can include options of the launcher, e.g. `MPIEXEC="mpirun --oversubscribe"`.
+`MPIEXEC` can include options of the launcher, e.g. `MPIEXEC="mpirun --oversubscribe"`. For a launcher or a wrapper with
+another flag than `-np`, set `MPIEXEC_NUMPROC_FLAG`; those of the common launchers are known.
 
 Different inputs can use different numbers of processes:
 
@@ -972,7 +988,8 @@ Add `-vv` to see the traceback.
 ### Executable not found
 
 - Check that `Executable` matches the file name of the executable.
-- Check that the directory given to `-D` contains it.
+- Check that the directory given to `-D` contains it. The directories of `PATH` are only searched without `-D`, so that
+  an installed program is not tested instead of a build that is missing.
 - Check that it is executable (`chmod +x`).
 
 ### A value cannot be extracted
@@ -984,7 +1001,8 @@ out of range. Add `-p` to keep the working directory, and open the file there to
 
 A timeout is reported as `=== case_01.in: timed out after 600 s ===`.
 
-- Increase `--timeout`, or the `Timeout` of the input.
+- Increase `--timeout`, or the `Timeout` of the input. On a slow machine or with a debug build, multiply all of them with
+  `--timeout-factor`.
 - Add `-vv` to see the full output of the executable.
 - The executable and the processes it started are asked to stop, and killed after 5 seconds.
 - Check the MPI settings, and that the launcher is available.

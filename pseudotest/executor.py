@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 import time
 from collections import ChainMap
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,6 +40,9 @@ _MPI_NP_FLAG: dict[str, str] = {
 }
 
 _DEFAULT_NP_FLAG = "-np"
+
+# Environment variable with the flag of any other launcher, as it is called by CMake
+_NP_FLAG_VARIABLE = "MPIEXEC_NUMPROC_FLAG"
 
 # Files of the working directory with the standard output and error of the executable
 STREAMS = ("stdout", "stderr")
@@ -175,13 +178,15 @@ class TestExecutor:
     Args:
         keep_input: Whether to leave the copy of the input in the working directory, for the caller to remove. The
             caller then finds the outputs by itself, so ``left_files`` is not set in the results.
+        timeout_factor: Factor multiplying all the timeouts
     """
 
     # Not a test class, although its name matches pytest's discovery pattern
     __test__ = False
 
-    def __init__(self, keep_input: bool = False):
+    def __init__(self, keep_input: bool = False, timeout_factor: float = 1):
         self.keep_input = keep_input
+        self.timeout_factor = timeout_factor
         # Files copied for the last input
         self.files = PreparedFiles("")
 
@@ -194,7 +199,7 @@ class TestExecutor:
         input_config: ChainMap[str, Any],
         input_file: Path,
         test_dir: Path,
-        exec_path: Path,
+        exec_path: Path | None,
         temp_dir: Path,
         timeout: float,
     ) -> ExecutionResult:
@@ -204,9 +209,9 @@ class TestExecutor:
             input_config: Configuration scope for this specific input
             input_file: Input file to process
             test_dir: Directory containing test files
-            exec_path: Directory containing executables
+            exec_path: Directory containing executables, or None for the current directory and then those of ``PATH``
             temp_dir: Temporary working directory for execution
-            timeout: Execution timeout in seconds, unless the input has its own
+            timeout: Execution timeout in seconds, unless the input has its own. The factor applies to both
         """
 
         resolved_executable = self._resolve_executable(input_config, input_file, exec_path)
@@ -222,9 +227,8 @@ class TestExecutor:
         left_files = None if self.keep_input else LeftFiles(temp_dir, ignored=input_copy)
 
         try:
-            result = self._run_subprocess(
-                command, stdin_file, temp_dir, input_config.get("Timeout", timeout), input_config.get("Environment", {})
-            )
+            timeout = input_config.get("Timeout", timeout) * self.timeout_factor
+            result = self._run_subprocess(command, stdin_file, temp_dir, timeout, input_config.get("Environment", {}))
         finally:
             # The input file is not an output, and the next inputs must not see it
             if not self.keep_input:
@@ -233,15 +237,25 @@ class TestExecutor:
         result.left_files = left_files
         return result
 
-    def check_files(self, input_config: ChainMap[str, Any], input_file: Path, test_dir: Path, exec_path: Path) -> None:
-        """Check that an input can be run, unless it is disabled, see :meth:`execute` for the arguments.
+    def check_files(
+        self,
+        input_config: ChainMap[str, Any],
+        input_file: Path,
+        test_dir: Path,
+        exec_paths: Iterable[Path | None],
+    ) -> None:
+        """Check that an input can be run from each of *exec_paths*, unless it is disabled.
+
+        See :meth:`execute` for the other arguments.
 
         Raises:
             UsageError: If the executable, the input file or an extra file is missing, or two files have the same name
         """
         if not input_config.get("Enabled", True):
             return
-        self._resolve_executable(input_config, input_file, exec_path)
+        _executable_name(input_config, input_file)
+        for exec_path in exec_paths:
+            self._resolve_executable(input_config, input_file, exec_path)
         if not (test_dir / input_file).is_file():
             raise UsageError(f"Input file not found: {test_dir / input_file}")
         _find_files(input_file, test_dir, input_config.get("ExtraFiles", []), _input_name(input_config, input_file))
@@ -254,17 +268,24 @@ class TestExecutor:
     def _resolve_executable(
         input_config: ChainMap[str, Any],
         input_file: Path,
-        exec_path: Path,
+        exec_path: Path | None,
     ) -> Path:
-        """Validate and resolve the executable path."""
+        """Validate and resolve the executable path.
 
-        executable_name = input_config.get("Executable")
-        if not executable_name:
-            raise UsageError(f"No 'Executable' defined for input '{input_file}'")
-        executable_path = Path(exec_path) / executable_name
+        The directories of ``PATH`` are only searched without *exec_path*, as an installed program must not be tested
+        instead of a missing build.
+        """
+
+        executable_name = _executable_name(input_config, input_file)
+        executable_path = Path(exec_path or "") / executable_name
 
         if not executable_path.is_file():
-            raise UsageError(f"Executable '{executable_name}' not available at {executable_path}")
+            # A name with a directory is not looked up in PATH, as in a shell
+            in_path = exec_path is None and os.sep not in executable_name
+            if in_path and (found := shutil.which(executable_name)):
+                return Path.cwd() / found
+            where = f"at {executable_path}" + (" nor in PATH" if in_path else "")
+            raise UsageError(f"Executable '{executable_name}' not available {where}")
         if not (executable_path.stat().st_mode & 0o111):
             raise UsageError(f"Executable '{executable_name}' is not executable")
 
@@ -312,6 +333,7 @@ class TestExecutor:
         :data:`_MPI_NP_FLAG`; unrecognised launchers default to ``-np``.
         ``MPIEXEC`` can include options of the launcher, e.g.
         ``mpirun --oversubscribe``, and is split like a shell command.
+        The ``MPIEXEC_NUMPROC_FLAG`` variable replaces the flag.
         """
         command: list[str | Path] = [resolved_executable, *map(_written_text, input_config.get("Arguments", []))]
         if input_method == "argument":
@@ -322,7 +344,7 @@ class TestExecutor:
         except ValueError as e:
             raise UsageError(f"Invalid MPIEXEC environment variable: {e}") from e
         if launcher:
-            np_flag = _MPI_NP_FLAG.get(Path(launcher[0]).name, _DEFAULT_NP_FLAG)
+            np_flag = os.environ.get(_NP_FLAG_VARIABLE) or _MPI_NP_FLAG.get(Path(launcher[0]).name, _DEFAULT_NP_FLAG)
             command = [*launcher, np_flag, str(input_config.get("Processors", 1)), *command]
         return command
 
@@ -356,7 +378,7 @@ class TestExecutor:
                 result.exit_code = process.wait(timeout)
                 logging.debug(f"Exit code: {result.exit_code}")
             except subprocess.TimeoutExpired:
-                result.error = f"timed out after {timeout} s"
+                result.error = f"timed out after {timeout:.10g} s"
             finally:
                 # Also when the run is interrupted from the keyboard
                 if process.returncode is None:
@@ -366,6 +388,14 @@ class TestExecutor:
 
         result.elapsed = time.perf_counter() - start_time
         return result
+
+
+def _executable_name(input_config: Mapping[str, Any], input_file: Path) -> str:
+    """Return the name of the executable of an input."""
+    name: str | None = input_config.get("Executable")
+    if not name:
+        raise UsageError(f"No 'Executable' defined for input '{input_file}'")
+    return name
 
 
 def _written_text(value: Any) -> str:
