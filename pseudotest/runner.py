@@ -193,7 +193,9 @@ class PseudoTestRunner:
             with load_plugins(test_directory / name for name in test_config.data.get("Plugins", [])):
                 matches = {name: self._parse_matches(test_config, name) for name in test_config.data["Inputs"]}
                 # Those that every input replaces must be valid too
-                parse_matches(test_config.data.get("Matches") or {}, "Matches")
+                shared_matches = parse_matches(test_config.data.get("Matches") or {}, "Matches")
+                if self.updater:
+                    self.updater.register([*matches.values(), shared_matches])
                 selected = test_config.select_inputs(inputs)
                 for name in selected:
                     input_scope = test_config.input_scope(name)

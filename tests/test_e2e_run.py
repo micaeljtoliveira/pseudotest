@@ -707,6 +707,7 @@ class TestComputedValues:
             ("3.0 4.0", 5, "0.01", ExitCode.TEST_FAILURE),
             # The magnitude has many digits, but the parts only one decimal
             ("2.2 2.2", 3.111269837220809, "1e-6", ExitCode.TEST_FAILURE),
+            ("inf 1.0", ".inf", "1e-3", ExitCode.OK),
             ("2.2000000 2.20", 3.111269837220809, "0.01", ExitCode.OK),
         ],
     )

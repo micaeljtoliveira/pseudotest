@@ -104,7 +104,9 @@ Other changes:
     - accepts a list for `protected`;
     - writes a list when the elements of a broadcast match share a reference but have different values, instead of the
       value of the last one ([#46]);
-    - accepts extremely small and large differences ([#46]);
+    - does not make the test file invalid when matches with different numbers of elements share their parameters through
+      an anchor ([#46]);
+    - does not stop at extremely small or large differences ([#46]);
     - updates the test file even if the report cannot be written.
 - The report has the calculated values with all their digits, and the inherited parameters in a fixed order. ([#27])
 - `pseudotest-compare` does not report unchanged `ExtraFiles` as outputs. ([#28])

@@ -6,8 +6,7 @@ import re
 import shutil
 import tempfile
 from collections import ChainMap
-from collections.abc import Mapping, Sequence
-from contextlib import suppress
+from collections.abc import Iterator, Mapping, Sequence
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
@@ -87,6 +86,15 @@ def broadcast_params(params: ChainMap[str, Any]) -> list[ChainMap[str, Any]]:
 def own_keys(mapping: Mapping[str, Any]) -> list[str]:
     """Return the keys written in a mapping, without those merged from an anchor, which are inherited"""
     return [key for key, _ in mapping.non_merged_items()] if isinstance(mapping, CommentedMap) else list(mapping)
+
+
+def merged_mappings(mapping: Mapping[str, Any]) -> Iterator[Mapping[str, Any]]:
+    """Yield the mappings merged into another one with ``<<``, at any depth"""
+    for merged in getattr(mapping, "merge", ()):
+        # Older versions of ruamel.yaml also give the position of the merge key
+        source = merged[1] if isinstance(merged, tuple) else merged
+        yield source
+        yield from merged_mappings(source)
 
 
 class TestConfig:
@@ -214,11 +222,14 @@ def check_writable(file: Path) -> None:
     Raises:
         CliError: If it is a directory, if its directory is missing, or without the permission
     """
-    problems = {
-        "Is a directory": file.is_dir(),
-        "No such file or directory": not file.parent.is_dir(),
-        "Permission denied": not os.access(file if file.exists() else file.parent, os.W_OK),
-    }
+    try:
+        problems = {
+            "Is a directory": file.is_dir(),
+            "No such file or directory": not file.parent.is_dir(),
+            "Permission denied": not os.access(file if file.exists() else file.parent, os.W_OK),
+        }
+    except OSError as e:
+        raise CliError(f"Cannot write {file}: {e.strerror}") from e
     for problem, found in problems.items():
         if found:
             raise CliError(f"Cannot write {file}: {problem}")
@@ -245,20 +256,20 @@ def _is_replaceable(file: Path) -> bool:
     if not file.is_file():
         return False
     status = file.stat()
-    # The other names of the file would keep the old content, and its owner would change
-    is_simple = status.st_nlink == 1 and status.st_uid == os.geteuid()
+    # The other names of the file would keep the old content, and its owner or its group would change
+    can_keep_group = os.geteuid() == 0 or status.st_gid in {os.getegid(), *os.getgroups()}
+    is_simple = status.st_nlink == 1 and status.st_uid == os.geteuid() and can_keep_group
     return is_simple and all(os.access(path, os.W_OK) for path in (file, file.resolve().parent))
 
 
 def _replace_file(file: Path, text: str) -> None:
     """Replace the content of a file at once, so that an interruption leaves either the old or the new one"""
-    descriptor, name = tempfile.mkstemp(prefix=f".{file.name}.", dir=file.parent)
+    descriptor, name = tempfile.mkstemp(prefix=".pseudotest_", dir=file.parent)
     temporary = Path(name)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as f:
             f.write(text)
-        with suppress(OSError):
-            os.chown(temporary, -1, file.stat().st_gid)
+        os.chown(temporary, -1, file.stat().st_gid)
         shutil.copymode(file, temporary)
         temporary.replace(file)
     finally:

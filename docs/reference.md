@@ -80,7 +80,8 @@ A match has only one reference parameter, `value`, `count`, `size`, `reference_f
 
 The parameters of a match replace the inherited ones that do the same thing: `file` and `directory` replace each other,
 `grep` and `regex` too, and so do `field`, `column`, `field_re` with `field_im`, and a `regex` with a group. In such a
-group, use `(?:...)` for the parentheses that do not contain the value.
+group, use `(?:...)` for the parentheses that do not contain the value. This does not apply to the parameters of a
+nested group, only to those of a match.
 
 A parameter written in the match itself, and not inherited, must have an effect: `field` is an error with `count`, and
 `tol` with `file_is_present` or when `value` is not a number.
@@ -130,7 +131,9 @@ gives the reason.
 `pseudotest-update` never changes a match that is `protected` (also when inherited from a group), a match whose value
 could not be extracted, or a numeric reference that the calculated value would replace with `nan` or with text, such as
 a Fortran overflow `***`. With `-r` and `-R`, it does not change a reference inherited from a group either. When the
-elements of a broadcast match share a reference or a tolerance and need different ones, it becomes a list.
+elements of a broadcast match share a reference or a tolerance and need different ones, it becomes a list. If another
+match with a different number of elements uses the same parameters through a YAML anchor, `-t` writes a single tolerance
+that suits them all, and `-r` and `-R` do not change the reference.
 
 ### Match types of plugins
 
@@ -138,7 +141,7 @@ The files of `Plugins` register match types with this function, which `pseudotes
 
 ```python
 register_match_handler(
-    predicate, handler, keys=None, reference_keys=None, internal_keys=None, non_updatable_keys=None
+    predicate, handler, *, keys=None, reference_keys=None, internal_keys=None, non_updatable_keys=None
 )
 ```
 

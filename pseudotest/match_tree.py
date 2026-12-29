@@ -5,7 +5,7 @@ inherited by its children. Any other match is a leaf, which must only contain ma
 """
 
 from collections import ChainMap
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Iterator, Mapping, MutableMapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -40,9 +40,16 @@ class MatchLeaf:
 
 @dataclass
 class MatchGroup:
-    """A group of matches."""
+    """A group of matches.
+
+    Attributes:
+        name: Name of the group
+        definition: Its mapping in the test file, without the inherited parameters
+        children: Groups and matches that it contains
+    """
 
     name: str
+    definition: MutableMapping[str, Any]
     children: list["MatchGroup | MatchLeaf"]
 
     @property
@@ -85,6 +92,17 @@ def parse_matches(scope: Mapping[str, Any], path: str) -> list[MatchGroup | Matc
     return nodes
 
 
+def leaves(
+    nodes: list[MatchGroup | MatchLeaf], scopes: tuple[Mapping[str, Any], ...] = ()
+) -> Iterator[tuple[MatchLeaf, tuple[Mapping[str, Any], ...]]]:
+    """Yield every match of a tree, with the mappings holding its parameters: its own one and those of its groups."""
+    for node in nodes:
+        if isinstance(node, MatchGroup):
+            yield from leaves(node.children, (node.definition, *scopes))
+        else:
+            yield node, (node.definition, *scopes)
+
+
 def _find_duplicate(nodes: list[MatchGroup | MatchLeaf]) -> str | None:
     """Return a name that appears several times in the report, if any."""
     names = [name for node in nodes for name in node.report_names]
@@ -102,7 +120,7 @@ def _parse_match(name: str, definition: Any, inherited: dict[str, Any], scope_pa
     combined = ChainMap(definition, inherited)
     parameter_names = reserved_keys()
     if any(key not in parameter_names and isinstance(value, Mapping) for key, value in definition.items()):
-        return MatchGroup(name, parse_matches(combined, path))
+        return MatchGroup(name, definition, parse_matches(combined, path))
 
     unknown_keys = [key for key in definition if key not in parameter_names]
     if unknown_keys:

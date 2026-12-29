@@ -66,6 +66,7 @@ def _is_environment(value: Any) -> bool:
 BOOLEAN = Kind("true or false ('yes' and 'no' are text in YAML 1.2)", is_boolean)
 TEXT = Kind("a string (write a number in quotes)", _is_text)
 PATH = Kind("the name of a file (write a number in quotes)", lambda v: _is_system_text(v) and v != "")
+DIRECTORY = Kind("the name of a directory (write a number in quotes)", _is_system_text)
 FILE_NAME = Kind(
     "a file name, without a directory", lambda v: _is_system_text(v) and v == Path(v).name and v not in ("", "..")
 )
@@ -117,7 +118,7 @@ TOP_LEVEL_KEYS = {"Name": VALUE, "Plugins": FILE_NAMES, "Inputs": INPUTS, **INPU
 # Parameters of the built-in match types
 MATCH_PARAMETERS = {
     "file": PATH,
-    "directory": PATH,
+    "directory": DIRECTORY,
     "reference_file": PATH,
     "grep": TEXT,
     "regex": REGEX,

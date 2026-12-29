@@ -186,3 +186,19 @@ def test_permission_is_checked(tmp_path, monkeypatch, problem):
     monkeypatch.setattr("os.access", lambda *args: problem is None)
     with pytest.raises(CliError, match=problem) if problem else nullcontext():
         check_writable(tmp_path / "file")
+
+
+def test_path_that_cannot_be_checked(tmp_path, monkeypatch):
+    def fail(path):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "is_dir", fail)
+    with pytest.raises(CliError, match="Cannot write .*: Permission denied"):
+        check_writable(tmp_path / "file")
+
+
+def test_long_name(tmp_path):
+    file = tmp_path / ("a" * 250)
+    file.write_text("old")
+    write_file(file, "new")
+    assert file.read_text() == "new"

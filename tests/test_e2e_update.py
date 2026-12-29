@@ -277,7 +277,7 @@ def test_matches_shared_by_inputs(ws, mode, first):
         "Inputs:\n  a:\n  b:\n"
     )
     result = ws.update(mode)
-    assert "The inputs sharing the match 'energy' give different values" in result.log
+    assert "The matches sharing the reference of 'energy' give different values" in result.log
     assert ws.load_config()["Matches"]["energy"]["value"] == float(first)
 
 
@@ -398,6 +398,65 @@ class TestSharedReference:
         ws.update("-r")
         matches = ws.load_matches()
         assert (matches["e"]["value"], matches["f"]["value"]) == ([2.0, 4.0], 2.0)
+        assert ws.run().rc == OK
+
+
+class TestSharedParameters:
+    """A list must not change the other matches using the same mapping, nor make the file invalid."""
+
+    FILES = {"a": "E 1.0\n", "b": "E 2.0\n", "c": "E 3.0\n", "d": "E 1.0\n"}
+    MERGED = """\
+        m1: &m {file: [a, b], line: 1, field: 2, value: 1.0}
+        m2: {<<: *m, file: FILE}
+        """
+    ALIASED = """\
+        g1: {file: [a, b], m: &m {line: 1, field: 2, value: 1.0}}
+        g2: {file: FILE, m: *m}
+        """
+    GROUP = """\
+        m1: &m {file: [a, b], line: 1, field: 2, value: 1.0}
+        g2: {<<: *m, file: FILE, x: {protected: false}}
+        """
+
+    @pytest.mark.parametrize("matches", [MERGED, ALIASED, GROUP], ids=["merged", "aliased", "group"])
+    @pytest.mark.parametrize("file", ["a", "[a, d, a]"])
+    def test_other_number_of_elements(self, ws, matches, file):
+        ws.mock(files=self.FILES)
+        ws.matches(matches.replace("FILE", file))
+        text = ws.test_file.read_text()
+        for mode in ("-r", "-R"):
+            result = ws.update(mode)
+            assert "a list would change another match sharing its parameters" in result.log
+            assert "value: [" not in ws.test_file.read_text()
+            if mode == "-r":
+                assert ws.test_file.read_text().rstrip() == text.rstrip()
+        assert "Failed matches    :     1" in ws.run().out
+
+        ws.update("-t")
+        assert "tol: 1.1}" in ws.test_file.read_text()
+        assert ws.run().rc == OK
+
+    @pytest.mark.parametrize("matches", [MERGED, ALIASED], ids=["merged", "aliased"])
+    def test_same_number_of_elements(self, ws, matches):
+        ws.mock(files=self.FILES)
+        ws.matches(matches.replace("FILE", "[d, b]"))
+        ws.update("-r")
+        assert "value: [1.0, 2.0]" in ws.test_file.read_text()
+        assert ws.run().rc == OK
+
+    def test_other_match_with_its_own_reference(self, ws):
+        ws.mock(files=self.FILES)
+        ws.matches("m1: &m {file: [a, b], line: 1, field: 2, value: 1.0}\nm2: {<<: *m, file: c, value: 3.0}")
+        ws.update("-r")
+        assert "value: [1.0, 2.0]" in ws.test_file.read_text()
+        assert ws.run().rc == OK
+
+    def test_same_values(self, ws):
+        """A single value suits all the elements."""
+        ws.mock(files=self.FILES)
+        ws.matches(self.ALIASED.replace("[a, b]", "[a, d]").replace("FILE", "a").replace("1.0", "5.0"))
+        ws.update("-r")
+        assert "value: 1.0}" in ws.test_file.read_text()
         assert ws.run().rc == OK
 
 

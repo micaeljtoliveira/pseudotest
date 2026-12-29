@@ -368,6 +368,7 @@ class TestPlugins:
             ("-42.5", -42.50001, 1e-4, -42.5),
             ("6", 6, 1e-4, 6),
             ("Fraction(1, 2)", 0.5, 1e-9, 0.5),
+            ("Decimal('0.5')", 0.5, 1e-9, 0.5),
             ("None or True", "true", 0, True),
         ],
     )
@@ -375,7 +376,7 @@ class TestPlugins:
         """A number of few digits, e.g. read from a binary file, does not have a low precision."""
         ws.mock()
         plugin = PLUGIN.replace("    return str(", f"    return {returned}, 'line_count'\n    return str(")
-        (ws.root / "plug.py").write_text(f"from fractions import Fraction\n{plugin}")
+        (ws.root / "plug.py").write_text(f"from decimal import Decimal\nfrom fractions import Fraction\n{plugin}")
         ws.config(self.WITH_PLUGIN + f"      lines: {{file: results.txt, line_count: {value}, tol: {tol}}}\n")
         assert ws.run("-r", str(ws.report)).rc == ExitCode.OK
         assert ws.load_report()["Inputs"]["input.txt"]["Matches"]["lines"]["line_count"] == report

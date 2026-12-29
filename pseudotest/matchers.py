@@ -14,6 +14,7 @@ from collections import ChainMap
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from decimal import Decimal
 from functools import lru_cache, partial
 from numbers import Integral, Real
 from pathlib import Path
@@ -349,7 +350,8 @@ def handle_content_matches(lines: list[str], params: ChainMap[str, Any]) -> tupl
         raise ExtractionError(f"'{real_field}' and '{imag_field}' are not both numbers", "value")
     # Unlike the square root of the sum of the squares, hypot does not overflow
     precision = max(get_precision(complex_part(real_field)), get_precision(complex_part(imag_field)))
-    return ComputedNumber(math.hypot(real_part, imag_part), precision), "value"
+    magnitude = math.hypot(real_part, imag_part)
+    return ComputedNumber(magnitude, precision if math.isfinite(magnitude) else 0.0), "value"
 
 
 def _read_lines(path: Path, errors: str = "replace") -> list[str]:
@@ -558,7 +560,7 @@ def _failed_match(name: str, params: ChainMap[str, Any], reason: str, reference_
 
 def _calculated_text(value: Any) -> str:
     """Return the value extracted by a handler as text. That of a number is exact, as the program did not print it."""
-    if isinstance(value, Real) and not isinstance(value, bool):
+    if isinstance(value, Real | Decimal) and not isinstance(value, bool):
         # The types of numpy are written in another way
         return ComputedNumber(int(value) if isinstance(value, Integral) else float(value))
     return value if isinstance(value, str) else str(value)

@@ -258,3 +258,9 @@ class TestParametersWithoutEffect:
         assert f"cannot be copied to '{name}'" in ws.run().log
         ws.config(f"Name: T\nExecutable: mock.py\nInputs:\n  {name}:\n")
         assert f"cannot be copied to '{name}'" in ws.run().log
+
+    def test_empty_directory(self, ws):
+        """It is the working directory."""
+        ws.mock()
+        ws.matches("a: {directory: '', file_is_present: results.txt}")
+        assert ws.run().rc == ExitCode.OK
