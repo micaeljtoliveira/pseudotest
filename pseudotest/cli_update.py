@@ -15,7 +15,8 @@ The updated config is written back to the original file unless
 
 import argparse
 
-from pseudotest.cli_run import add_common_arguments, run_tests
+from pseudotest.cli_common import add_common_arguments
+from pseudotest.cli_run import run_tests
 from pseudotest.config_updater import UpdateMode
 
 

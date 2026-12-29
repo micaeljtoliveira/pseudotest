@@ -6,6 +6,7 @@ The actual value extraction and comparison live in dedicated modules.
 New match types can be added by registering a handler function via ``register_match_handler()``.
 """
 
+import inspect
 import logging
 import math
 import re
@@ -15,7 +16,7 @@ from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
-from functools import lru_cache, partial
+from functools import cached_property, lru_cache, partial
 from numbers import Integral, Real
 from pathlib import Path
 from typing import Any
@@ -48,7 +49,8 @@ from pseudotest.value_extractors import (
 
 MatchPredicate = Callable[[ChainMap[str, Any]], bool]
 # (work_dir, params) -> (calculated_value, reference_key), raising ExtractionError when no value can be extracted
-MatchHandler = Callable[[Path, ChainMap[str, Any]], tuple[Any, str]]
+# If it has a parameter called 'test_dir', it is also given the directory of the test file
+MatchHandler = Callable[..., tuple[Any, str]]
 
 
 @dataclass(frozen=True, eq=False)
@@ -72,6 +74,15 @@ class MatchType:
     internal_keys: frozenset[str] = frozenset()
     non_updatable_keys: frozenset[str] = frozenset()
     module: str | None = None
+
+    @cached_property
+    def needs_test_dir(self) -> bool:
+        """Whether the handler has a parameter called ``test_dir``, for the directory of the test file."""
+        try:
+            return "test_dir" in inspect.signature(self.handler).parameters
+        except (TypeError, ValueError):
+            # Some functions written in C have no signature
+            return False
 
     @property
     def origin(self) -> str:
@@ -144,7 +155,9 @@ def register_match_handler(
                  working directory, and returns it with the parameter
                  holding the reference value. The value is the text printed
                  by the program, whose digits give its precision, or a
-                 number, which is exact. The handler raises
+                 number, which is exact. If the handler has a parameter
+                 called ``test_dir``, it is given the directory of the
+                 test file. The handler raises
                  :class:`~pseudotest.exceptions.ExtractionError` when no
                  value can be extracted.
         keys: Parameter keys used by this handler, including those of the
@@ -589,9 +602,7 @@ def match(
         UsageError: If no handler accepts the parameters
     """
     match_type = find_match_type(name, params)
-    handler = match_type.handler
-    if handler is handle_table_matches:
-        handler = partial(handle_table_matches, test_dir=test_dir)
+    handler = partial(match_type.handler, test_dir=test_dir) if match_type.needs_test_dir else match_type.handler
     try:
         if left_files and _is_left_over(params, work_dir, left_files):
             raise ExtractionError(

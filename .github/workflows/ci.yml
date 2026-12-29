@@ -42,10 +42,14 @@ jobs:
 
   build:
     needs: formatting
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       matrix:
+        os: [ubuntu-latest]
         python-version: ['3.11', '3.12', '3.13', '3.14']
+        include:
+          - os: macos-latest
+            python-version: '3.13'
 
     steps:
     - uses: actions/checkout@v4
@@ -66,7 +70,7 @@ jobs:
         mypy
     - name: Test with pytest
       run: |
-        python -m pytest
+        python -m pytest --cov-fail-under=100
     - name: Upload coverage reports to Codecov with GitHub Action
       uses: codecov/codecov-action@v5
       with:

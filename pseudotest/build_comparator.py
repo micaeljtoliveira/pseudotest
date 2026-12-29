@@ -9,21 +9,27 @@ import hashlib
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from itertools import islice, zip_longest
+from os.path import commonprefix
 from pathlib import Path
 from typing import Any
 
-from pseudotest.config import TestConfig, check_writable
+from pseudotest.config import TestConfig
 from pseudotest.exceptions import ExitCode, UsageError
-from pseudotest.executor import STREAMS, TestExecutor, is_expected_exit, working_directory
+from pseudotest.executor import STREAMS, TestExecutor, is_expected_exit, make_writable, working_directory
 from pseudotest.formatting import Colors, display_failure_details, display_match_status, indent
 from pseudotest.masks import Mask, load_masks, mask_text
+from pseudotest.preparation import open_test, select_inputs
 from pseudotest.report import append_report
 
 SIDES = ("baseline", "candidate")
 
 # Longest line displayed; the report has the whole line
 _DISPLAY_WIDTH = 160
+
+# Largest product of the numbers of lines, between the first and the last difference, whose moved lines are looked for
+_LARGEST_DIFF = 10**7
 
 # Number of bytes of the binary files compared at once
 _CHUNK = 65536
@@ -37,7 +43,7 @@ class FileDifference:
         file: Path of the file, relative to the working directory
         kind: ``"text"``, ``"binary"``, ``"only in baseline"`` or ``"only in candidate"``
         position: 1-based number of the first line, or byte for a binary file, that differs
-        count: Number of lines, or bytes, that differ
+        count: Number of lines that were changed, added or removed, or of bytes that differ
         baseline: The first line that differs as written by the baseline, ``None`` if there is no such line
         candidate: The same for the candidate
     """
@@ -164,11 +170,32 @@ def compare_contents(path: str, baseline: bytes, candidate: bytes, masks: list[M
 
     texts = [_decode(content) for content in (baseline, candidate)]
     masked = [mask_text(path, text, masks).split("\n") for text in texts]
-    numbers = [i for i, (a, b) in enumerate(zip_longest(*masked)) if a != b]
-    if not numbers:
+    if masked[0] == masked[1]:
         return None
-    first = [next(islice(text.split("\n"), numbers[0], None), None) for text in texts]
-    return FileDifference(path, "text", numbers[0] + 1, len(numbers), first[0], first[1])
+    first = next(i for i, (a, b) in enumerate(zip_longest(*masked)) if a != b)
+    lines = [next(islice(text.split("\n"), first, None), None) for text in texts]
+    return FileDifference(path, "text", first + 1, _count_differences(*masked), lines[0], lines[1])
+
+
+def _count_differences(baseline: list[str], candidate: list[str]) -> int:
+    """Return the number of lines that were changed, added or removed.
+
+    An added line does not make all those that follow it different. When too many lines differ, looking for those that
+    moved takes too long, so they are compared by position.
+    """
+    # Few lines differ in most files
+    start = len(commonprefix([baseline, candidate]))
+    baseline, candidate = baseline[start:], candidate[start:]
+    end = len(commonprefix([baseline[::-1], candidate[::-1]]))
+    baseline, candidate = baseline[: len(baseline) - end], candidate[: len(candidate) - end]
+
+    by_position = sum(a != b for a, b in zip_longest(baseline, candidate))
+    if len(baseline) * len(candidate) > _LARGEST_DIFF:
+        return by_position
+    changes = SequenceMatcher(None, baseline, candidate).get_opcodes()
+    # A changed line is a removed one replaced by an added one
+    aligned = sum(max(i2 - i1, j2 - j1) for tag, i1, i2, j1, j2 in changes if tag != "equal")
+    return min(aligned, by_position)
 
 
 def _compare_binaries(path: str, baseline: bytes, candidate: bytes) -> FileDifference:
@@ -262,15 +289,11 @@ class BuildComparator:
         Returns:
             The summary of the comparison, whose ``exit_code`` is the exit code of the command
         """
-        test_config = TestConfig()
-        test_config.load(Path(test_file_path))
-        if report_file:
-            check_writable(Path(report_file))
+        test_config = open_test(Path(test_file_path), [report_file], self.colors)
         self.masks = load_masks(Path(masks_file)) if masks_file else []
         self.streams = streams
         self._previous = {}
-        summary = ComparisonSummary(test_config.data["Name"], enabled=test_config.data.get("Enabled", True))
-        print(f"{self.colors.BLUE}***** {summary.name} *****{self.colors.RESET}")
+        summary = ComparisonSummary(test_config.name, enabled=test_config.enabled)
 
         if summary.enabled:
             test_config.validate()
@@ -278,13 +301,9 @@ class BuildComparator:
             builds = {"baseline": Path(baseline_directory), "candidate": Path(candidate_directory)}
             if builds["baseline"].resolve() == builds["candidate"].resolve():
                 raise UsageError(f"The baseline and the candidate are the same directory: {baseline_directory}")
-            names = test_config.select_inputs(inputs)
-            test_directory = Path(test_file_path).resolve().parent
-            for name in names:
-                for build in builds.values():
-                    self.executor.check_files(test_config.input_scope(name), Path(name), test_directory, build)
+            names = select_inputs(test_config, inputs, self.executor, builds.values())
             with working_directory(preserve_workdir) as root:
-                self._run_inputs(test_config, names, test_directory, builds, root, timeout, summary)
+                self._run_inputs(test_config, names, builds, root, timeout, summary)
             self._print_summary(summary)
         else:
             print("Test disabled: skipping test")
@@ -297,7 +316,6 @@ class BuildComparator:
         self,
         test_config: TestConfig,
         names: list[str],
-        test_directory: Path,
         builds: dict[str, Path],
         root: Path,
         timeout: float,
@@ -317,7 +335,7 @@ class BuildComparator:
                 # Both builds run in the same place, as some programs write the path of their working directory
                 work_dir = (root / side).rename(root / "run")
                 execution = self.executor.execute(
-                    scope, Path(input_name), test_directory, builds[side], work_dir, timeout
+                    scope, Path(input_name), test_config.directory, builds[side], work_dir, timeout
                 )
                 result.exit_codes[side] = execution.exit_code
                 if execution.error:
@@ -364,6 +382,7 @@ class BuildComparator:
                 result.differences.append(difference)
         # The next inputs must not see the copy of this one
         for side in SIDES:
+            make_writable(root / side)
             (root / side / files.input_name).unlink(missing_ok=True)
         current.pop(files.input_name, None)
         self._previous = current

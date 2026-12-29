@@ -5,6 +5,7 @@ import hashlib
 import pytest
 
 from pseudotest import compare_main
+from pseudotest.build_comparator import compare_contents
 from pseudotest.exceptions import ExitCode
 
 OK = ExitCode.OK
@@ -440,3 +441,20 @@ def test_both_builds_are_required(ws, missing):
     with pytest.raises(SystemExit) as exit_info:
         ws._call(compare_main, ["test.yaml", given, "bin"])
     assert exit_info.value.code == USAGE
+
+
+@pytest.mark.parametrize(
+    ("baseline", "candidate", "count"),
+    [
+        ("abcdef", "Xabcdef", 1),
+        ("abcdef", "acdef", 1),
+        ("abcdef", "abXdeY", 2),
+        ("abcdef", "bcdefa", 2),
+        ("abcdef", "Xabcde", 2),
+        # Too many lines to look for those that moved
+        ("ab" * 2000, "ba" * 2000, 4000),
+    ],
+)
+def test_number_of_different_lines(baseline, candidate, count):
+    contents = ("\n".join(text).encode() for text in (baseline, candidate))
+    assert compare_contents("f", *contents, []).count == count

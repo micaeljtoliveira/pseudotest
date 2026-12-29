@@ -33,7 +33,7 @@ coverage at 100%.
 ## Code
 
 ```
-CLI (cli_run.py / cli_update.py)        argument parsing, logging, error handling (handle_errors)
+CLI (cli_run.py / cli_update.py)        argument parsing; logging and error handling in cli_common.py (handle_errors)
   └─> PseudoTestRunner.run()            runner.py: one working directory shared by the inputs, run in order
         ├─> TestConfig                  config.py: YAML loading, validation and writing, scopes, broadcast
         │     └─> schema.py             keys, match parameters and the values they accept

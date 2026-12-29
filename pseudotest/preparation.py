@@ -1,0 +1,51 @@
+"""What is done with a test file before its inputs run, with one build or two."""
+
+from collections.abc import Iterable, Sequence
+from pathlib import Path
+
+from pseudotest.config import TestConfig, check_writable
+from pseudotest.executor import TestExecutor
+from pseudotest.formatting import Colors
+
+
+def open_test(test_file: Path, written_files: Iterable[str | Path | None], colors: Colors) -> TestConfig:
+    """Load a test file and print its name.
+
+    Args:
+        test_file: Test file
+        written_files: Files written at the end, which must be writable, as the results of a long run would otherwise
+            be lost. None is ignored
+        colors: Terminal colour helper
+
+    Raises:
+        UsageError: If the test file, or one of its top-level keys, is not valid
+        CliError: If a file cannot be written
+    """
+    test_config = TestConfig()
+    test_config.load(test_file)
+    for file in written_files:
+        if file:
+            check_writable(Path(file))
+    print(f"{colors.BLUE}***** {test_config.name} *****{colors.RESET}")
+    return test_config
+
+
+def select_inputs(
+    test_config: TestConfig, patterns: Sequence[str], executor: TestExecutor, executable_directories: Iterable[Path]
+) -> list[str]:
+    """Return the names of the inputs to run, after checking that the files they need exist.
+
+    Args:
+        test_config: Test, whose inputs are valid
+        patterns: Names of the inputs, or patterns, see :meth:`~pseudotest.config.TestConfig.select_inputs`
+        executor: Executor of the inputs
+        executable_directories: Directories where each input is run from
+
+    Raises:
+        UsageError: If a file is missing, or no input is selected
+    """
+    names = test_config.select_inputs(patterns)
+    for directory in executable_directories:
+        for name in names:
+            executor.check_files(test_config.input_scope(name), Path(name), test_config.directory, directory)
+    return names
