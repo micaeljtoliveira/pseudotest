@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from pseudotest.exceptions import Interrupted, UsageError
-from pseudotest.matchers import REGISTERING_MODULES, preserve_registry
+from pseudotest.matchers import PLUGIN_PREFIX, preserve_registry, registering_modules
 
 
 @contextmanager
@@ -33,7 +33,7 @@ def load_plugins(files: Iterable[Path]) -> Iterator[None]:
 
 def _run_file(file: Path) -> None:
     """Import the Python file *file* as a module, whatever its directory."""
-    name = f"pseudotest_plugin_{file.stem}"
+    name = f"{PLUGIN_PREFIX}{file.stem}"
     if not file.is_file():
         raise UsageError(f"Plugin not found: {file}")
     spec = importlib.util.spec_from_file_location(name, file)
@@ -66,7 +66,7 @@ def _forget_modules(known: set[str], directories: set[Path]) -> None:
         directories: Directories of the plugins
     """
     imported = set(sys.modules) - known
-    packages = {name.partition(".")[0] for name in REGISTERING_MODULES}
+    packages = {name.partition(".")[0] for name in registering_modules()}
     for name in imported:
         file = Path(getattr(sys.modules[name], "__file__", None) or "")
         # A package is known by its directory

@@ -36,7 +36,7 @@ def test_same(lines, options):
             "2 values differ, by up to 0.5. The first one is in line 1, field 2: 1.02 instead of 1.00 "
             "(Difference larger than the tolerance)",
         ),
-        (["0.0 1.00", "1.0 ****", "2.0 4.00"], {}, "1 value differs, by up to 0. The first one is in line 2, field 2"),
+        (["0.0 1.00", "1.0 ****", "2.0 4.00"], {}, "1 value differs. The first one is in line 2, field 2"),
         (["0.0 1.01", "1 2", "2 4"], {"tolerance": 1e-4}, "Tolerance smaller than the precision"),
     ],
 )

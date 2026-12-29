@@ -141,3 +141,26 @@ def test_public_api():
     ]:
         assert name in pseudotest.__all__
         assert hasattr(pseudotest, name)
+
+
+class TestInterruption:
+    def test_one_line(self, caplog):
+        def interrupt():
+            raise KeyboardInterrupt
+
+        with pytest.raises(SystemExit) as exit_info:
+            handle_errors(interrupt, 0)
+        assert exit_info.value.code == 130
+        assert [record.message for record in caplog.records] == ["Interrupted"]
+
+    def test_unexpected_exit(self, caplog):
+        """Nothing else calls sys.exit, except for the predicate of a plugin."""
+        assert handle_errors(lambda: sys.exit(0), 0) == ExitCode.INTERNAL
+        assert "unexpected exit with code 0" in caplog.text
+
+
+def test_junit_path_is_checked_first(tmp_path, caplog):
+    with patch.object(pseudotest.cli_run, "PseudoTestRunner") as runner_class:
+        assert pseudotest.main(["test.yaml", "--junit", str(tmp_path)]) == ExitCode.RUNTIME
+    runner_class.assert_not_called()
+    assert "Is a directory" in caplog.text

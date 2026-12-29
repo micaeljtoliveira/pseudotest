@@ -190,3 +190,77 @@ class TestInstalledScripts:
         assert result.returncode == ExitCode.USAGE
         assert result.stderr == "ERROR: Unknown match parameter 'fiel' in 'Inputs > input.txt > Matches > energy'\n"
         assert list(ws.work_root.iterdir()) == []
+
+
+class TestParametersWithoutEffect:
+    @pytest.mark.parametrize(
+        ("match", "message"),
+        [
+            ("{directory: output_dir, file_is_present: data_a.txt, tol: 1}", "'tol' has no effect"),
+            ("{file: results.txt, line: 3, field: 2, value: converged, rtol: 0.1}", "'rtol' has no effect"),
+            ("{file: results.txt, line: 3, field: 3, value: true, tol: 0.1}", "'tol' has no effect"),
+            ("{file: results.txt, line: 1, field: 2, value: '-42.5', tol: 0.1}", "one in quotes is a text"),
+            ("{directory: output_dir, count_files: 2, from_previous: true}", "'from_previous' has no effect"),
+        ],
+    )
+    def test_error(self, ws, match, message):
+        ws.mock()
+        ws.matches(f"a: {match}")
+        result = ws.run()
+        assert result.rc == ExitCode.USAGE
+        assert "Match 'Inputs > input.txt > Matches > a'" in result.log
+        assert message in result.log
+
+    @pytest.mark.parametrize(
+        "match",
+        [
+            "{file: results.txt, line: 3, field: 2, value: converged, tol: null}",
+            # The tolerance is used by the second element
+            "{file: results.txt, line: [3, 1], field: 2, value: [converged, -42.5], tol: 0.1}",
+            "{file: results.txt, grep: WARNING, count: 3, tol: 1}",
+        ],
+    )
+    def test_accepted(self, ws, match):
+        ws.mock()
+        ws.matches(f"a: {match}")
+        assert ws.run().rc == ExitCode.OK
+
+    @pytest.mark.parametrize(
+        ("text", "message"),
+        [
+            ("RenameTo: a\nInputs:\n  input.txt:\n", "'RenameTo' has no effect, as no input uses"),
+            ("Inputs:\n  input.txt: {RenameTo: a}\n", "'RenameTo' of input 'input.txt' has no effect"),
+            ("Matches: {a: {file: out}}\nInputs:\n  input.txt: {Matches: {}}\n", "Match 'Matches > a': a reference"),
+            ("Inputs:\n  input.txt: {Executable: null}\n", "'Executable' of input 'input.txt'"),
+            ('Inputs:\n  "a\\0b":\n', "has a null character"),
+            ('Arguments: ["a\\0b"]\nInputs:\n  input.txt:\n', "must be a list of strings or integers"),
+        ],
+    )
+    def test_inputs(self, ws, text, message):
+        ws.mock()
+        ws.config(f"Name: T\nExecutable: mock.py\n{text}")
+        result = ws.run()
+        assert result.rc == ExitCode.USAGE
+        assert message in result.log
+
+    def test_location_of_the_other_errors(self, ws):
+        ws.config("Name: T\nInputs:\n  input.txt:\n")
+        assert "No 'Executable' defined for input 'input.txt'" in ws.run().log
+        ws.mock()
+        ws.matches("a: {file: [x, y], line: 1, field: 1, value: [1, 2, 3]}")
+        assert "Match 'Inputs > input.txt > Matches > a': " in ws.run().log
+
+    @pytest.mark.parametrize("name", ["stdout", "stderr"])
+    def test_names_of_the_streams(self, ws, name):
+        ws.mock()
+        ws.input(name)
+        ws.config(f"Name: T\nExecutable: mock.py\nInputs:\n  input.txt: {{ExtraFiles: [{name}]}}\n")
+        assert f"cannot be copied to '{name}'" in ws.run().log
+        ws.config(f"Name: T\nExecutable: mock.py\nInputs:\n  {name}:\n")
+        assert f"cannot be copied to '{name}'" in ws.run().log
+
+    def test_empty_directory(self, ws):
+        """It is the working directory."""
+        ws.mock()
+        ws.matches("a: {directory: '', file_is_present: results.txt}")
+        assert ws.run().rc == ExitCode.OK

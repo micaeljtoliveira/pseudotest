@@ -22,8 +22,8 @@ an error where a bool is expected.
 | `Arguments` | both | list of strings or ints | `[]` | Arguments of the executable, as written, always before the input file |
 | `Environment` | both | mapping of strings or ints | `{}` | Environment variables of the executable, added to those of the command |
 | `InputMethod` | both | `argument`, `stdin` or `rename` | `argument` | How the executable receives the input file, see [Input methods](#input-methods) |
-| `RenameTo` | both | string | — | Name the input file is copied to, without a directory; required with `InputMethod: rename` |
-| `ExtraFiles` | both | list of strings | `[]` | Files, directories, or patterns such as `basis/*.gbs`, relative to the directory of the test file, copied into the working directory before the input runs. Directories are copied with their contents, including the targets of symbolic links. Two different files cannot have the same name there |
+| `RenameTo` | both | string | — | Name the input file is copied to, without a directory; required with `InputMethod: rename`, and an error without it |
+| `ExtraFiles` | both | list of strings | `[]` | Files, directories, or patterns such as `basis/*.gbs`, relative to the directory of the test file, copied into the working directory before the input runs. Directories are copied with their contents, including the targets of symbolic links. Two different files cannot have the same name there, nor be called `stdout` or `stderr`. In a pattern, `*` does not match the files starting with a dot, and `**` is the same as `*`. The files are copied again before each input |
 | `Processors` | both | int | `1` | Number of MPI processes; used only when `MPIEXEC` is set, although the report always gives it |
 | `Timeout` | both | number | `--timeout` | Timeout of the execution, in seconds; it always overrides the option |
 | `ExpectedFailure` | both | bool or int | `false` | `true` when the executable must fail, i.e. end with a non-zero exit code, or the exact exit code that it must have, which is minus the number of the signal after a crash, e.g. `-11` for a segmentation fault. A successful run is then a failure, and so are a timeout and an executable that cannot be started |
@@ -78,11 +78,13 @@ A match has only one reference parameter, `value`, `count`, `size`, `reference_f
 `file_is_present`, including the inherited ones, and `value` needs exactly one of `field`, `column`, or `field_re` with
 `field_im`, unless `regex` has a group.
 
-The parameters of a match replace the inherited ones that do the same thing: `grep` and `regex` replace each other, and
-so do `field`, `column`, `field_re` with `field_im`, and a `regex` with a group. In such a group, use `(?:...)` for the
-parentheses that do not contain the value.
+The parameters of a match replace the inherited ones that do the same thing: `file` and `directory` replace each other,
+`grep` and `regex` too, and so do `field`, `column`, `field_re` with `field_im`, and a `regex` with a group. In such a
+group, use `(?:...)` for the parentheses that do not contain the value. This does not apply to the parameters of a
+nested group, only to those of a match.
 
-A parameter written in the match itself, and not inherited, must have an effect: `field` is an error with `count`.
+A parameter written in the match itself, and not inherited, must have an effect: `field` is an error with `count`, and
+`tol` with `file_is_present` or when `value` is not a number.
 
 ### How a match is evaluated
 
@@ -110,7 +112,8 @@ gives the reason.
 - Without `tol` or `rtol`, numbers must be equal. With them, the tolerance must not be smaller than the precision of the
   calculated value as printed (`0.01` for `1.23`, `1e-6` for `1.234567E+00`), otherwise the match fails as an
   unreliable comparison. A zero printed in scientific notation, `inf`, `nan`, and an integer compared with an integer
-  are exact. Differences are computed in decimal arithmetic: `1.1` and `1.0` match with `tol: 0.1`.
+  are exact. The precision of a complex magnitude is the coarser one of its two parts. Differences are computed in
+  decimal arithmetic: `1.1` and `1.0` match with `tol: 0.1`.
 - In a table match, equal numbers match even if the tolerance is smaller than their precision.
 - Otherwise, the values are compared as strings.
 
@@ -127,7 +130,34 @@ gives the reason.
 
 `pseudotest-update` never changes a match that is `protected` (also when inherited from a group), a match whose value
 could not be extracted, or a numeric reference that the calculated value would replace with `nan` or with text, such as
-a Fortran overflow `***`. With `-r` and `-R`, it does not change a reference inherited from a group either.
+a Fortran overflow `***`. With `-r` and `-R`, it does not change a reference inherited from a group either. When the
+elements of a broadcast match share a reference or a tolerance and need different ones, it becomes a list. If another
+match with a different number of elements uses the same parameters through a YAML anchor, `-t` writes a single tolerance
+that suits them all, and `-r` and `-R` do not change the reference.
+
+### Match types of plugins
+
+The files of `Plugins` register match types with this function, which `pseudotest` exports:
+
+```python
+register_match_handler(
+    predicate, handler, *, keys=None, reference_keys=None, internal_keys=None, non_updatable_keys=None
+)
+```
+
+| Argument | Description |
+|---|---|
+| `predicate` | Function called with the parameters of a match, which returns whether it is of this type. The types of the plugins are tried before the built-in ones |
+| `handler` | Function called with the working directory, a `pathlib.Path`, and the parameters of a match, a mapping. It returns the calculated value and the name of the parameter holding the reference |
+| `keys` | Parameters that the handler uses, which cannot be names of matches. Any other parameter of the match is an error, except `file`, `directory`, `tol`, `rtol`, `protected`, `from_previous` and `match`. Without any key here or below, the parameters are not checked |
+| `reference_keys` | Parameters that can hold a reference |
+| `internal_keys` | Parameters left out of the reports |
+| `non_updatable_keys` | Reference parameters that `pseudotest-update` does not change |
+
+The calculated value is either a text, whose digits give its precision as if the program had printed it, or a number,
+which is exact. When there is no value, the handler raises `ExtractionError(reason, reference_key)`, in which the name
+of the parameter holding the reference is optional, and the match fails with this reason. Any other exception also makes
+the match fail; `-vv` shows its traceback. An exception in the predicate is a usage error.
 
 ## Command line
 
@@ -145,7 +175,7 @@ pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [-p] [-t TIMEOUT] [-r FILE] 
 | `-D, --directory DIRECTORY` | `.` | Directory containing the executables |
 | `-i, --input PATTERN` | all | Only run the inputs whose name matches `PATTERN`, in which `*`, `?` and `[abc]` have their usual meaning; the exact name of an input only matches this input. It can be repeated. It is an error if no input of any test file matches, whether or not other test files are disabled |
 | `-p, --preserve` | off | Keep the working directory after the run |
-| `-t, --timeout TIMEOUT` | `600` | Timeout of each input without its own `Timeout`, in seconds |
+| `-t, --timeout TIMEOUT` | `600` | Timeout of each input without its own `Timeout`, in seconds: a positive number |
 | `-r, --report FILE` | — | Append a YAML report of the run to `FILE` |
 | `--junit FILE` | — | Write a [JUnit XML report](#junit-xml-report) of all the test files to `FILE`, replacing it |
 | `-v`, `-vv` | — | Show INFO or DEBUG messages; `-vv` also shows the full output of failed executions and the traceback of errors |
@@ -168,7 +198,7 @@ pseudotest-update TEST_FILE (-t | -r | -R) [-D DIRECTORY] [-i PATTERN] [-o FILE]
 | `-i, --input PATTERN` | all | As for `pseudotest` |
 | `-o, --output FILE` | — | Write the updated test file to `FILE` instead of overwriting `TEST_FILE` |
 | `-p, --preserve` | off | Keep the working directory after the run |
-| `--timeout TIMEOUT` | `600` | Timeout of each input without its own `Timeout`, in seconds |
+| `--timeout TIMEOUT` | `600` | Timeout of each input without its own `Timeout`, in seconds: a positive number |
 | `--report FILE` | — | Append a YAML report of the run to `FILE` |
 | `-v`, `-vv`, `-V` | — | As for `pseudotest` |
 
@@ -192,7 +222,7 @@ pseudotest-compare TEST_FILE... -b DIR -c DIR [-m FILE] [-s] [-j N] [-i PATTERN]
 | `-j, --jobs N` | `1` | Number of test files run at the same time, or `0` for one per processor that the command can use. The messages and the reports are in the order of the test files |
 | `-i, --input PATTERN` | all | As for `pseudotest` |
 | `-p, --preserve` | off | Keep the working directories, `baseline` and `candidate`, after the run |
-| `-t, --timeout TIMEOUT` | `600` | Timeout of each execution of an input without its own `Timeout`, in seconds |
+| `-t, --timeout TIMEOUT` | `600` | Timeout of each execution of an input without its own `Timeout`, in seconds: a positive number |
 | `-r, --report FILE` | — | Append a YAML report of the comparison to `FILE` |
 | `-v`, `-vv`, `-V` | — | As for `pseudotest` |
 
@@ -259,7 +289,7 @@ The flag giving the number of processes depends on the launcher:
 | `1` | At least one execution or match failed, the two builds compared differ, the reports differ from the record, or a record is not written because the baseline failed |
 | `2` | Usage error: invalid command line, test file, masks file, record or report of a comparison missing or invalid, executable, input or extra file missing |
 | `3` | A report, a record or an updated test file cannot be written |
-| `128` + *n* | The command was asked to end by the signal *n*, e.g. `143` for `SIGTERM`; the executable is stopped too |
+| `128` + *n* | The command was asked to end by the signal *n*, e.g. `143` for `SIGTERM` and `130` for Ctrl-C; the executable is stopped too |
 | `99` | Internal error, i.e. a bug in pseudotest; use `-vv` to see the traceback |
 
 With several test files, the exit code is the largest one. An error in a file does not stop the others, and its
@@ -306,7 +336,7 @@ tests/solver.yaml:
 
 - The document is keyed by the test file as given on the command line, without a leading `./`.
 - `Execution` is `pass` or `fail`, after taking `ExpectedFailure` into account. `Matches` is absent when the
-  execution failed.
+  execution failed, and the reason is only in the output and in the JUnit report.
 - Each match lists its parameters, in their order with the inherited ones first. The reference parameter (`value` above)
   holds the calculated value with all its digits, empty when none could be extracted, and `reference` the reference
   value. Then come the `status` of the match, `pass` or `fail`, and the `reason` of a failure. Groups are nested
@@ -314,6 +344,7 @@ tests/solver.yaml:
   names, the elements are nested under the names of the matches.
 - A disabled test has `Enabled: false` and no inputs. A disabled input only has `Enabled: false`, and the inputs that
   are not selected with `--input` are absent.
+- A test file stopped by an error, e.g. a mistake in it, has no document.
 
 ### JUnit XML report
 

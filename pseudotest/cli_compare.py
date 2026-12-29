@@ -16,7 +16,7 @@ from pathlib import Path
 
 from pseudotest.build_comparator import BuildComparator
 from pseudotest.cli_run import add_common_arguments, handle_errors, print_suite_summary, setup_logging
-from pseudotest.config import find_test_files, write_file
+from pseudotest.config import check_writable, find_test_files, write_file
 from pseudotest.exceptions import ExitCode, NoInputError
 from pseudotest.formatting import Colors
 from pseudotest.workers import run_commands
@@ -143,7 +143,7 @@ def _compare_files(args: argparse.Namespace) -> int:
     test_files = find_test_files(args.test_files)
     if args.report:
         # The results of a long run would otherwise be lost
-        write_file(Path(args.report), "", "a")
+        check_writable(Path(args.report))
     colors = Colors()
     several = len(test_files) > 1
     if args.jobs > 1 and several:

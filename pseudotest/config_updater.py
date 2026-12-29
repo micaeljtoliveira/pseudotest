@@ -17,10 +17,11 @@ Updates are applied directly to the in-memory YAML data structure
 import logging
 import math
 import re
-from collections.abc import MutableMapping
+from collections.abc import Iterable, Mapping, MutableMapping
 from copy import deepcopy
-from decimal import Decimal
+from decimal import ROUND_CEILING, Context, Decimal
 from enum import StrEnum
+from itertools import chain
 from typing import Any
 
 from ruamel.yaml.comments import CommentedSeq
@@ -36,8 +37,9 @@ from pseudotest.comparator import (
     number_text,
     parse_number,
 )
-from pseudotest.config import yaml
-from pseudotest.matchers import NON_UPDATABLE_KEYS
+from pseudotest.config import merged_mappings, own_keys, yaml
+from pseudotest.match_tree import MatchGroup, MatchLeaf, leaves
+from pseudotest.matchers import non_updatable_keys, reference_keys
 from pseudotest.results import MatchResult
 
 # ---------------------------------------------------------------------------
@@ -49,7 +51,8 @@ def compute_tolerance(difference: float) -> float:
     """Return a tolerance that covers *difference* with a 10 % safety margin.
 
     The result is rounded **up** to two significant figures so the YAML
-    value stays compact and human-readable.
+    value stays compact and human-readable. It is infinite if it would
+    be too large for a number.
 
     >>> compute_tolerance(0.0034)
     0.0038
@@ -58,14 +61,10 @@ def compute_tolerance(difference: float) -> float:
     """
     if difference == 0:
         return 0.0
-    padded = difference * 1.1
-    magnitude = math.floor(math.log10(padded))
-    factor = 10 ** (magnitude - 1)
     # Rounding drops the noise of the floating-point operations before rounding up: -42.5050 - -42.5000 is
     # 0.005000000000002558, which would otherwise give 0.0056 instead of 0.0055
-    raw = math.ceil(round(padded / factor, 9)) * factor
-    ndigits = -(magnitude - 1)
-    return round(raw, ndigits)
+    padded = Context(prec=12).multiply(Decimal(repr(float(difference))), Decimal("1.1"))
+    return float(Context(prec=2, rounding=ROUND_CEILING).plus(padded))
 
 
 # ---------------------------------------------------------------------------
@@ -84,6 +83,8 @@ def cast_like(value_str: str | None, reference: Any) -> Any:
     """
     if value_str is None:
         return None
+    # YAML cannot write the subclasses of the texts
+    value_str = str(value_str)
     if is_boolean(reference):
         return BOOL_STRINGS.get(value_str.strip().lower(), value_str)
     if isinstance(reference, QUOTED_STRINGS):
@@ -180,6 +181,25 @@ class MatchUpdater:
         self._ranges: dict[tuple[int, int], tuple[float, float]] = {}
         # Lists that belong to a single match, by the identity of the match and the parameter
         self._own_lists: set[tuple[int, str]] = set()
+        # Matches using the parameters of a mapping, by its identity: their mapping and their number of elements
+        self._users: dict[int, list[tuple[Mapping[str, Any], int]]] = {}
+
+    def register(self, trees: Iterable[list[MatchGroup | MatchLeaf]]) -> None:
+        """Find which matches share their parameters, through YAML anchors, in all the match trees of a test file."""
+        for leaf, scopes in chain.from_iterable(leaves(tree) for tree in trees):
+            for scope in scopes:
+                for source in (scope, *merged_mappings(scope)):
+                    self._users.setdefault(id(source), []).append((leaf.definition, len(leaf.elements)))
+
+    def _needs_scalar(self, match_def: MutableMapping[str, Any], key: str, size: int) -> bool:
+        """Whether a parameter must have a single value, as a list would change another match using it.
+
+        A list would give this match its number of elements, or have another length than its other lists.
+        """
+        return not isinstance(match_def.get(key), list) and any(
+            count != size and (user is match_def or key not in own_keys(user))
+            for user, count in self._users.get(id(match_def), [])
+        )
 
     def apply(self, match_def: MutableMapping[str, Any], results: list[MatchResult]) -> None:
         """Update a match.
@@ -188,21 +208,25 @@ class MatchUpdater:
             match_def: The raw YAML dict for this match entry (modified in-place)
             results: Result of each broadcast element, in order
         """
+        fixed_keys = non_updatable_keys()
+        shared = {key for key in reference_keys() if key in match_def and not isinstance(match_def[key], list)}
         for index, result in enumerate(results):
             # Skip protected matches, extraction failures and non-updatable references
-            if (
-                result.params.get("protected")
-                or result.calculated is None
-                or result.reference_key in NON_UPDATABLE_KEYS
-            ):
+            if result.params.get("protected") or result.calculated is None or result.reference_key in fixed_keys:
                 continue
             if self.mode is UpdateMode.TOLERANCE:
                 self.modified |= self._update_tolerance(match_def, index, results)
             elif not result.passed or self.mode is UpdateMode.REFERENCE_ALL:
-                self.modified |= self._update_reference(match_def, index, result)
+                self.modified |= self._update_reference(match_def, index, results)
             else:
                 # Another input sharing the match must not change a reference that suits this one
-                self._references.setdefault((id(match_def), index), result.reference)
+                slot = 0 if self._needs_scalar(match_def, result.reference_key or "", len(results)) else index
+                self._references.setdefault((id(match_def), slot), result.reference)
+        for key in shared:
+            values = match_def[key]
+            if isinstance(values, list) and all(value == values[0] for value in values):
+                match_def[key] = values[0]
+                self._own_lists.discard((id(match_def), key))
 
     def _own_list(self, match_def: MutableMapping[str, Any], key: str) -> list[Any]:
         """Return a list of the match, after copying it once, as other matches can share it through an anchor."""
@@ -213,8 +237,9 @@ class MatchUpdater:
                 match_def[key].anchor.value = None
         return match_def[key]
 
-    def _update_reference(self, match_def: MutableMapping[str, Any], index: int, result: MatchResult) -> bool:
-        """Replace a reference value with the calculated one."""
+    def _update_reference(self, match_def: MutableMapping[str, Any], index: int, results: list[MatchResult]) -> bool:
+        """Replace the reference value of the element *index* of a match with the calculated one."""
+        result = results[index]
         key = result.reference_key
         if key is None or key not in match_def:
             logging.warning(f"Not updating the reference of '{result.name}', which is inherited from a group")
@@ -232,11 +257,23 @@ class MatchUpdater:
             return False
 
         new_reference = _new_reference(result, result.reference)
-        if self._references.setdefault((id(match_def), index), new_reference) != new_reference:
+        needs_scalar = self._needs_scalar(match_def, key, len(results))
+        if needs_scalar and len({other.calculated for other in results}) > 1:
             logging.warning(
-                f"The inputs sharing the match '{result.name}' give different values: keeping that of the first one"
+                f"Not updating the reference of '{result.name}': its elements have different values, but a list would "
+                "change another match sharing its parameters"
             )
             return False
+        if self._references.setdefault((id(match_def), 0 if needs_scalar else index), new_reference) != new_reference:
+            logging.warning(
+                f"The matches sharing the reference of '{result.name}' give different values: "
+                "keeping that of the first one"
+            )
+            return False
+        if len(results) > 1 and not needs_scalar and not isinstance(match_def[key], list):
+            # The elements share a reference, which cannot have several values
+            match_def[key] = [match_def[key]] * len(results)
+            self._own_lists.add((id(match_def), key))
         if isinstance(match_def[key], list):
             self._own_list(match_def, key)[index] = new_reference
         else:
@@ -251,7 +288,7 @@ class MatchUpdater:
             if result.reason == QUOTED_NUMBER:
                 logging.warning(f"Not updating the tolerance of '{result.name}', whose reference is in quotes")
             return False
-        if not math.isfinite(result.difference):
+        if not math.isfinite(compute_tolerance(result.difference)):
             if not result.passed:
                 logging.warning(
                     f"No tolerance can cover the difference between {result.calculated} and {result.reference}"
@@ -259,10 +296,12 @@ class MatchUpdater:
             return False
 
         # The tolerance must also suit the previous inputs sharing the match
-        difference, precision = self._ranges.get((id(match_def), index), (0.0, 0.0))
+        needs_scalar = self._needs_scalar(match_def, "tol", len(results))
+        slot = id(match_def), 0 if needs_scalar else index
+        difference, precision = self._ranges.get(slot, (0.0, 0.0))
         difference = max(difference, result.difference)
         precision = max(precision, _effective_precision(result))
-        self._ranges[id(match_def), index] = difference, precision
+        self._ranges[slot] = difference, precision
         if result.passed:
             return False
 
@@ -272,7 +311,10 @@ class MatchUpdater:
         new_tol = 0.0
         if difference or result.params.get("rtol"):
             new_tol = max(compute_tolerance(difference), precision)
-        if len(results) > 1 or isinstance(match_def.get("tol"), list):
+        if needs_scalar:
+            # A larger tolerance also suits the other elements, which can inherit one
+            match_def["tol"] = max(new_tol, *(other.params.get("tol") or 0 for other in results))
+        elif len(results) > 1 or isinstance(match_def.get("tol"), list):
             # Broadcast: ensure tol is a list, in which the other elements keep their tolerances
             if not isinstance(match_def.get("tol"), list):
                 match_def["tol"] = [other.params.get("tol") or 0 for other in results]
@@ -284,7 +326,7 @@ class MatchUpdater:
 
 def _effective_precision(result: MatchResult) -> float:
     """Return the precision of the calculated value, which is exact when an integer is compared with an integer."""
-    calculated = str(result.calculated).strip()
-    if isinstance(result.reference, int) and calculated.lstrip("+-").isdigit():
+    calculated = result.calculated or ""
+    if isinstance(result.reference, int) and calculated.strip().lstrip("+-").isdigit():
         return 0.0
     return get_precision(calculated)

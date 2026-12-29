@@ -162,7 +162,7 @@ class OutputFormatter:
         for output_file, output_name in [(stdout_file, "STDOUT"), (stderr_file, "STDERR")]:
             if output_file.exists():
                 try:
-                    content = output_file.read_text(errors="replace")
+                    content = output_file.read_text(encoding="utf-8", errors="replace")
                     if content.strip():  # Show content if there's actual content
                         lines = content.splitlines()
 

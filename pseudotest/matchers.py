@@ -6,19 +6,30 @@ The actual value extraction and comparison live in dedicated modules.
 New match types can be added by registering a handler function via ``register_match_handler()``.
 """
 
+import logging
 import math
 import re
 import sys
 from collections import ChainMap
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
+from decimal import Decimal
 from functools import lru_cache, partial
-from itertools import chain
+from numbers import Integral, Real
 from pathlib import Path
 from typing import Any
 
-from pseudotest.comparator import absolute_tolerance, compare, complex_part, parse_number
-from pseudotest.exceptions import ExtractionError, UsageError
+from pseudotest.comparator import (
+    ComputedNumber,
+    absolute_tolerance,
+    compare,
+    complex_part,
+    get_precision,
+    is_number,
+    parse_number,
+)
+from pseudotest.exceptions import CliError, ExtractionError, Interrupted, UsageError
 from pseudotest.left_files import LeftFiles
 from pseudotest.results import MatchResult
 from pseudotest.schema import check_match_parameters, drop_overridden
@@ -37,38 +48,77 @@ from pseudotest.value_extractors import (
 
 MatchPredicate = Callable[[ChainMap[str, Any]], bool]
 # (work_dir, params) -> (calculated_value, reference_key), raising ExtractionError when no value can be extracted
-MatchHandler = Callable[[Path, ChainMap[str, Any]], tuple[str, str]]
-
-# Handlers registered by users, which are evaluated before the built-in ones
-_MATCH_HANDLERS: list[tuple[MatchPredicate, MatchHandler]] = []
-_BUILTIN_MATCH_HANDLERS: list[tuple[MatchPredicate, MatchHandler]] = []
-
-# Names of the modules that registered handlers
-REGISTERING_MODULES: set[str] = set()
-
-# Accumulated key sets. These are populated by register_match_handler()
-RESERVED_KEYS: set[str] = set()
-REFERENCE_KEYS: set[str] = set()
-INTERNAL_KEYS: set[str] = set()
-NON_UPDATABLE_KEYS: set[str] = set()
+MatchHandler = Callable[[Path, ChainMap[str, Any]], tuple[Any, str]]
 
 
-def _register_keys(
-    keys: set[str] | None = None,
-    reference_keys: set[str] | None = None,
-    internal_keys: set[str] | None = None,
-    non_updatable_keys: set[str] | None = None,
-) -> None:
-    """Add the keys of a match handler to the key sets, see :func:`register_match_handler`."""
-    if keys:
-        RESERVED_KEYS.update(keys)
-    if reference_keys:
-        REFERENCE_KEYS.update(reference_keys)
-    if internal_keys:
-        INTERNAL_KEYS.update(internal_keys)
-        RESERVED_KEYS.update(internal_keys)
-    if non_updatable_keys:
-        NON_UPDATABLE_KEYS.update(non_updatable_keys)
+@dataclass(frozen=True, eq=False)
+class MatchType:
+    """A way to check the outputs, see :func:`register_match_handler`.
+
+    Attributes:
+        predicate: Function telling whether a match is of this type
+        handler: Function extracting the calculated value
+        keys: Parameters used by the handler, including those of the other sets
+        reference_keys: Parameters that can hold the reference value
+        internal_keys: Parameters left out of the reports
+        non_updatable_keys: Reference parameters that ``pseudotest-update`` does not change
+        module: Name of the module that registered the type, or None for a built-in one
+    """
+
+    predicate: MatchPredicate
+    handler: MatchHandler
+    keys: frozenset[str] = frozenset()
+    reference_keys: frozenset[str] = frozenset()
+    internal_keys: frozenset[str] = frozenset()
+    non_updatable_keys: frozenset[str] = frozenset()
+    module: str | None = None
+
+    @property
+    def origin(self) -> str:
+        """Name of the plugin or module that registered the type, for the messages."""
+        return (self.module or "").removeprefix(PLUGIN_PREFIX)
+
+
+# Start of the names of the modules made from the files of 'Plugins'
+PLUGIN_PREFIX = "pseudotest_plugin_"
+
+# Types registered by users, which are evaluated before the built-in ones
+_REGISTERED_TYPES: list[MatchType] = []
+_BUILTIN_TYPES: list[MatchType] = []
+
+# Parameters of all the types, of which the last one is internal
+_COMMON_KEYS = frozenset({"tol", "rtol", "protected", "from_previous", "match"})
+_COMMON_INTERNAL_KEYS = frozenset({"match"})
+
+
+def _all_types() -> list[MatchType]:
+    """Return the match types, in the order of their evaluation."""
+    return [*_REGISTERED_TYPES, *_BUILTIN_TYPES]
+
+
+def reserved_keys() -> frozenset[str]:
+    """Return all the match parameters, which cannot be names of matches."""
+    return _COMMON_KEYS.union(*(match_type.keys for match_type in _all_types()))
+
+
+def reference_keys() -> frozenset[str]:
+    """Return the parameters that can hold a reference value."""
+    return frozenset().union(*(match_type.reference_keys for match_type in _all_types()))
+
+
+def internal_keys() -> frozenset[str]:
+    """Return the parameters left out of the reports."""
+    return _COMMON_INTERNAL_KEYS.union(*(match_type.internal_keys for match_type in _all_types()))
+
+
+def non_updatable_keys() -> frozenset[str]:
+    """Return the reference parameters that ``pseudotest-update`` does not change."""
+    return frozenset().union(*(match_type.non_updatable_keys for match_type in _all_types()))
+
+
+def registering_modules() -> set[str]:
+    """Return the names of the modules that registered match types."""
+    return {match_type.module for match_type in _REGISTERED_TYPES if match_type.module}
 
 
 def register_match_handler(
@@ -92,43 +142,42 @@ def register_match_handler(
         handler: A callable ``(work_dir, params) -> (calculated, reference_key)``
                  that extracts the calculated value from the files of the
                  working directory, and returns it with the parameter
-                 holding the reference value. It raises
+                 holding the reference value. The value is the text printed
+                 by the program, whose digits give its precision, or a
+                 number, which is exact. The handler raises
                  :class:`~pseudotest.exceptions.ExtractionError` when no
                  value can be extracted.
-        keys: Parameter keys recognised by this handler
-              (added to :data:`RESERVED_KEYS`).
-        reference_keys: Subset of *keys* that hold a reference value
-                        (added to :data:`REFERENCE_KEYS`).
+        keys: Parameter keys used by this handler, including those of the
+              built-in match types, such as ``field``. Any other one is an
+              error in a match of this type, except ``file``, ``directory``
+              and the parameters of all the types, such as ``tol``.
+        reference_keys: Subset of *keys* that hold a reference value.
         internal_keys: Subset of *keys* that are internal and should not
-                       appear in reports (added to :data:`INTERNAL_KEYS`).
+                       appear in reports.
         non_updatable_keys: Subset of *reference_keys* whose values should
-                            never be modified by ``pseudotest-update``
-                            (added to :data:`NON_UPDATABLE_KEYS`).
+                            never be modified by ``pseudotest-update``.
     """
-    _MATCH_HANDLERS.append((predicate, handler))
-    REGISTERING_MODULES.add(sys._getframe(1).f_globals.get("__name__", ""))
-    _register_keys(keys, reference_keys, internal_keys, non_updatable_keys)
+    _REGISTERED_TYPES.append(
+        MatchType(
+            predicate,
+            handler,
+            keys=frozenset().union(keys or (), reference_keys or (), internal_keys or (), non_updatable_keys or ()),
+            reference_keys=frozenset(reference_keys or ()),
+            internal_keys=frozenset(internal_keys or ()),
+            non_updatable_keys=frozenset(non_updatable_keys or ()),
+            module=sys._getframe(1).f_globals.get("__name__", "unknown"),
+        )
+    )
 
 
 @contextmanager
 def preserve_registry() -> Iterator[None]:
-    """Forget, at the end, the match handlers, their modules and the keys registered inside this context."""
-    handlers = list(_MATCH_HANDLERS)
-    # Restored in place, as other modules hold references to them
-    key_sets = [REGISTERING_MODULES, RESERVED_KEYS, REFERENCE_KEYS, INTERNAL_KEYS, NON_UPDATABLE_KEYS]
-    saved = [set(key_set) for key_set in key_sets]
+    """Forget, at the end, the match types registered inside this context."""
+    saved = list(_REGISTERED_TYPES)
     try:
         yield
     finally:
-        _MATCH_HANDLERS[:] = handlers
-        for key_set, keys in zip(key_sets, saved, strict=True):
-            key_set.intersection_update(keys)
-
-
-def _register_builtin_handler(predicate: MatchPredicate, handler: MatchHandler, **key_sets: set[str]) -> None:
-    """Register a built-in match handler, evaluated after those registered with :func:`register_match_handler`."""
-    _BUILTIN_MATCH_HANDLERS.append((predicate, handler))
-    _register_keys(**key_sets)
+        _REGISTERED_TYPES[:] = saved
 
 
 # =============================================================================
@@ -300,7 +349,9 @@ def handle_content_matches(lines: list[str], params: ChainMap[str, Any]) -> tupl
     if real_part is None or imag_part is None:
         raise ExtractionError(f"'{real_field}' and '{imag_field}' are not both numbers", "value")
     # Unlike the square root of the sum of the squares, hypot does not overflow
-    return str(math.hypot(real_part, imag_part)), "value"
+    precision = max(get_precision(complex_part(real_field)), get_precision(complex_part(imag_field)))
+    magnitude = math.hypot(real_part, imag_part)
+    return ComputedNumber(magnitude, precision if math.isfinite(magnitude) else 0.0), "value"
 
 
 def _read_lines(path: Path, errors: str = "replace") -> list[str]:
@@ -320,7 +371,7 @@ def _read_version(path: Path, errors: str, *_version: int) -> list[str]:
 
     A program can set the date of the content, but not that of the change of the inode.
     """
-    with path.open("r", errors=errors) as f:
+    with path.open("r", encoding="utf-8", errors=errors) as f:
         return f.readlines()
 
 
@@ -373,35 +424,39 @@ def handle_table_matches(work_dir: Path, params: ChainMap[str, Any], test_dir: P
 # Register built-in handlers
 # ---------------------------------------------------------------------------
 
-# Shared keys used across all handlers
-_register_keys(keys={"tol", "rtol", "protected", "from_previous"}, internal_keys={"match"})
-
-_register_builtin_handler(
-    predicate=lambda params: "directory" in params,
-    handler=handle_directory_matches,
-    keys={"directory", "count_files", "file_is_present"},
-    reference_keys={"count_files", "file_is_present"},
-    non_updatable_keys={"file_is_present"},
-)
-_register_builtin_handler(
-    predicate=lambda params: "file" in params and "size" in params,
-    handler=handle_file_matches,
-    keys={"file", "size"},
-    reference_keys={"size"},
-)
-_register_builtin_handler(
-    predicate=lambda params: "file" in params and "reference_file" in params,
-    handler=handle_table_matches,
-    keys={"reference_file"},
-    reference_keys={"reference_file"},
-    non_updatable_keys={"reference_file"},
-)
-_register_builtin_handler(
-    predicate=lambda params: "file" in params,
-    handler=_handle_content_from_file,
-    keys={"file", "grep", "regex", "occurrence", "field", "column", "line", "field_re", "field_im", "value", "count"},
-    reference_keys={"value", "count"},
-)
+_BUILTIN_TYPES += [
+    MatchType(
+        predicate=lambda params: "directory" in params,
+        handler=handle_directory_matches,
+        keys=frozenset({"directory", "count_files", "file_is_present"}),
+        reference_keys=frozenset({"count_files", "file_is_present"}),
+        non_updatable_keys=frozenset({"file_is_present"}),
+    ),
+    MatchType(
+        predicate=lambda params: "file" in params and "size" in params,
+        handler=handle_file_matches,
+        keys=frozenset({"file", "size"}),
+        reference_keys=frozenset({"size"}),
+    ),
+    MatchType(
+        predicate=lambda params: "file" in params and "reference_file" in params,
+        handler=handle_table_matches,
+        keys=frozenset({"file", "field", "reference_file"}),
+        reference_keys=frozenset({"reference_file"}),
+        non_updatable_keys=frozenset({"reference_file"}),
+    ),
+    MatchType(
+        predicate=lambda params: "file" in params,
+        handler=_handle_content_from_file,
+        keys=frozenset(
+            {
+                *("file", "grep", "regex", "occurrence", "line"),
+                *("field", "column", "field_re", "field_im", "value", "count"),
+            }
+        ),
+        reference_keys=frozenset({"value", "count"}),
+    ),
+]
 
 
 # =============================================================================
@@ -409,22 +464,27 @@ _register_builtin_handler(
 # =============================================================================
 
 
-def find_handler(name: str, params: ChainMap[str, Any]) -> MatchHandler:
-    """Return the first registered handler whose predicate accepts the parameters.
+def find_match_type(name: str, params: ChainMap[str, Any]) -> MatchType:
+    """Return the first match type whose predicate accepts the parameters.
 
     Raises:
-        UsageError: If no handler accepts the parameters
+        UsageError: If there is none, or if a registered predicate raises an exception
     """
-    for predicate, handler in chain(_MATCH_HANDLERS, _BUILTIN_MATCH_HANDLERS):
-        if predicate(params):
-            return handler
+    for match_type in _all_types():
+        try:
+            if match_type.predicate(params):
+                return match_type
+        except Exception as e:
+            raise UsageError(
+                f"Match '{name}': a predicate registered by '{match_type.origin}' raised {type(e).__name__}: {e}"
+            ) from e
     raise UsageError(f"Match '{name}' requires a 'file' or 'directory' parameter")
 
 
 def check_parameters(params: ChainMap[str, Any], path: str, own_keys: Collection[str] = ()) -> ChainMap[str, Any]:
     """Check the parameters of a match, before anything is run, and return those to use.
 
-    Only the parameters of the built-in match types are known, so a registered handler checks its own.
+    A registered match type checks the values of its parameters itself, but those it does not use are errors.
 
     Args:
         params: Parameters of the match, including the inherited ones
@@ -435,13 +495,48 @@ def check_parameters(params: ChainMap[str, Any], path: str, own_keys: Collection
         The parameters without the inherited ones that the match itself replaces, e.g. 'grep' if it has a 'regex'
 
     Raises:
-        UsageError: If no handler accepts the parameters, or they are invalid
+        UsageError: If no match type accepts the parameters, or they are invalid
     """
-    handler = find_handler(path, params)
-    if any(handler is builtin for _, builtin in _BUILTIN_MATCH_HANDLERS):
+    match_type = find_match_type(path, params)
+    if match_type.module is None:
         params = drop_overridden(params, own_keys)
+        # A 'file' instead of an inherited 'directory' changes the type
+        find_match_type(path, params)
         check_match_parameters(params, path, own_keys)
+    elif match_type.keys:
+        for key in own_keys:
+            if key not in match_type.keys | _COMMON_KEYS | {"file", "directory"}:
+                raise UsageError(
+                    f"Match '{path}': '{key}' has no effect, as it is not one of the 'keys' of the match type "
+                    f"registered by '{match_type.origin}'"
+                )
     return params
+
+
+def check_tolerances(elements: Collection[ChainMap[str, Any]], path: str, own_keys: Collection[str]) -> None:
+    """Check that the tolerances written in a match apply to at least one of its *elements*.
+
+    Args:
+        elements: Parameters of each element, as returned by :func:`check_parameters`
+        path: Location of the match in the test file, for the error messages
+        own_keys: Parameters written in the match itself
+
+    Raises:
+        UsageError: If a tolerance has no effect
+    """
+    for key in ("tol", "rtol"):
+        users = [params for params in elements if params.get(key) is not None]
+        if key in own_keys and users and not any(_has_tolerance(params, path) for params in users):
+            raise UsageError(
+                f"Match '{path}': '{key}' has no effect, as the reference is not a number (one in quotes is a text)"
+            )
+
+
+def _has_tolerance(params: ChainMap[str, Any], path: str) -> bool:
+    """Whether the reference of a match is a number, or that of a registered type, which is not known."""
+    if find_match_type(path, params).module is not None:
+        return True
+    return "file_is_present" not in params and ("value" not in params or is_number(params["value"]))
 
 
 def _is_left_over(params: ChainMap[str, Any], work_dir: Path, left_files: LeftFiles) -> bool:
@@ -453,6 +548,22 @@ def _is_left_over(params: ChainMap[str, Any], work_dir: Path, left_files: LeftFi
     else:
         path = work_dir / params.get("file", "")
     return path in left_files
+
+
+def _failed_match(name: str, params: ChainMap[str, Any], reason: str, reference_key: str | None = None) -> MatchResult:
+    """Return the result of a match from which no value could be extracted."""
+    key = reference_key or next((key for key in params if key in reference_keys()), None)
+    return MatchResult(
+        name, params, False, reference=params.get(key) if key else None, reference_key=key, reason=reason
+    )
+
+
+def _calculated_text(value: Any) -> str:
+    """Return the value extracted by a handler as text. That of a number is exact, as the program did not print it."""
+    if isinstance(value, Real | Decimal) and not isinstance(value, bool):
+        # The types of numpy are written in another way
+        return ComputedNumber(int(value) if isinstance(value, Integral) else float(value))
+    return value if isinstance(value, str) else str(value)
 
 
 def match(
@@ -477,22 +588,30 @@ def match(
     Raises:
         UsageError: If no handler accepts the parameters
     """
-    handler = find_handler(name, params)
+    match_type = find_match_type(name, params)
+    handler = match_type.handler
     if handler is handle_table_matches:
         handler = partial(handle_table_matches, test_dir=test_dir)
     try:
         if left_files and _is_left_over(params, work_dir, left_files):
             raise ExtractionError(
                 "The file was not written by this input, but by a previous one or copied from 'ExtraFiles': "
-                "use 'from_previous: true' if this is intended",
-                next((key for key in params if key in REFERENCE_KEYS), None),
+                "use 'from_previous: true' if this is intended"
             )
-        calculated_value, reference_key = handler(work_dir, params)
+        calculated, reference_key = handler(work_dir, params)
+        reference_value = params[reference_key]
     except ExtractionError as e:
-        reference = params.get(e.reference_key) if e.reference_key else None
-        return MatchResult(name, params, False, reference=reference, reference_key=e.reference_key, reason=str(e))
+        return _failed_match(name, params, str(e), e.reference_key)
+    except (CliError, Interrupted):
+        raise
+    except (Exception, SystemExit) as e:
+        if match_type.module is None:
+            raise
+        logging.debug(f"Error in a handler registered by '{match_type.origin}'", exc_info=True)
+        reason = f"Error in the handler registered by '{match_type.origin}': {type(e).__name__}: {e}"
+        return _failed_match(name, params, reason)
 
-    reference_value = params[reference_key]
+    calculated_value = _calculated_text(calculated)
     tolerance = absolute_tolerance(params.get("tol"), params.get("rtol"), reference_value)
     comparison = compare(calculated_value, reference_value, tolerance)
     return MatchResult(

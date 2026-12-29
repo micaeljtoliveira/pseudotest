@@ -1,14 +1,16 @@
 """End-to-end tests of the selection of inputs, of the runs of several test files, of plugins and of JUnit reports."""
 
+import logging
 import signal
 import sys
 import xml.etree.ElementTree as ET
+from contextlib import nullcontext
 
 import pytest
 
 from pseudotest import PseudoTestRunner, UsageError, main
 from pseudotest.exceptions import ExitCode
-from pseudotest.matchers import RESERVED_KEYS
+from pseudotest.matchers import reserved_keys
 
 THREE_INPUTS = """
     Name: Three inputs
@@ -236,7 +238,7 @@ class TestPlugins:
         assert ws.run().rc == ExitCode.OK
 
         # The match types of a test file are not those of the next ones
-        assert "line_count" not in RESERVED_KEYS
+        assert "line_count" not in reserved_keys()
         ws.config(text.replace("PLUGINS", ""))
         assert "Unknown match parameter 'line_count'" in ws.run().log
 
@@ -295,16 +297,7 @@ class TestPlugins:
         assert ws._call(main, [*files, "-D", str(ws.bin)]).rc == ExitCode.OK
         assert sys.path == path
 
-    def test_handler_that_exits(self, ws):
-        ws.mock()
-        (ws.root / "plug.py").write_text(PLUGIN.replace("    return str(", "    raise SystemExit(0)\n    return str("))
-        match = "lines: {file: results.txt, line_count: 6}"
-        ws.config(
-            f"Name: T\nExecutable: mock.py\nPlugins: [plug.py]\nInputs:\n  input.txt:\n    Matches: {{{match}}}\n"
-        )
-        result = ws.run()
-        assert result.rc == ExitCode.INTERNAL
-        assert "unexpected exit with code 0" in result.log
+    WITH_PLUGIN = "Name: T\nExecutable: mock.py\nPlugins: [plug.py]\nInputs:\n  input.txt:\n    Matches:\n"
 
     def test_interrupted(self, ws):
         """A request to end the command is not an error of the plugin."""
@@ -314,3 +307,76 @@ class TestPlugins:
         with pytest.raises(SystemExit) as exit_info:
             ws.run()
         assert exit_info.value.code == 128 + signal.SIGTERM
+
+    @pytest.mark.parametrize(
+        ("body", "reason"),
+        [
+            ("raise SystemExit(0)", "SystemExit: 0"),
+            ("raise KeyError('nokey')", "KeyError: 'nokey'"),
+            ("return None", "TypeError: "),
+            ("return 1, 'unknown'", "KeyError: 'unknown'"),
+        ],
+    )
+    def test_error_in_a_handler(self, ws, caplog, body, reason):
+        """The other matches are evaluated."""
+        caplog.set_level(logging.DEBUG)
+        ws.mock()
+        (ws.root / "plug.py").write_text(PLUGIN.replace("    return str(", f"    {body}\n    return str("))
+        ws.config(
+            self.WITH_PLUGIN
+            + "      lines: {file: results.txt, line_count: 6}\n      ok: {file: results.txt, size: 1}\n"
+        )
+        result = ws.run("-r", str(ws.report))
+        assert result.rc == ExitCode.TEST_FAILURE
+        assert "Total matches     :     2" in result.out
+        lines = ws.load_report()["Inputs"]["input.txt"]["Matches"]["lines"]
+        assert lines["reference"] == 6
+        assert lines["reason"].startswith(f"Error in the handler registered by 'plug': {reason}")
+        assert "Traceback" in result.log
+
+    @pytest.mark.parametrize("error", ["CliError('m')", "Interrupted(143)"])
+    def test_errors_that_end_the_command(self, ws, error):
+        ws.mock()
+        imports = "    from pseudotest.exceptions import CliError, Interrupted\n"
+        (ws.root / "plug.py").write_text(
+            PLUGIN.replace("    return str(", f"{imports}    raise {error}\n    return str(")
+        )
+        ws.config(self.WITH_PLUGIN + "      lines: {file: results.txt, line_count: 6}\n")
+        with pytest.raises(SystemExit) if "Interrupted" in error else nullcontext():
+            assert ws.run().rc == ExitCode.RUNTIME
+
+    def test_error_in_a_predicate(self, ws):
+        ws.mock()
+        (ws.root / "plug.py").write_text(PLUGIN.replace('"line_count" in params', "1 / 0"))
+        ws.config(self.WITH_PLUGIN + "      lines: {file: results.txt, line_count: 6}\n")
+        result = ws.run()
+        assert result.rc == ExitCode.USAGE
+        assert "a predicate registered by 'plug' raised ZeroDivisionError: division by zero" in result.log
+
+    @pytest.mark.parametrize(("parameter", "rc"), [("field: 3", ExitCode.USAGE), ("tol: 1", ExitCode.TEST_FAILURE)])
+    def test_parameter_that_the_plugin_does_not_use(self, ws, parameter, rc):
+        ws.mock()
+        (ws.root / "plug.py").write_text(PLUGIN)
+        ws.config(self.WITH_PLUGIN + f"      lines: {{file: results.txt, line_count: 1, {parameter}}}\n")
+        result = ws.run()
+        assert result.rc == rc
+        assert ("'field' has no effect, as it is not one of the 'keys'" in result.log) is (rc == ExitCode.USAGE)
+
+    @pytest.mark.parametrize(
+        ("returned", "value", "tol", "report"),
+        [
+            ("-42.5", -42.50001, 1e-4, -42.5),
+            ("6", 6, 1e-4, 6),
+            ("Fraction(1, 2)", 0.5, 1e-9, 0.5),
+            ("Decimal('0.5')", 0.5, 1e-9, 0.5),
+            ("None or True", "true", 0, True),
+        ],
+    )
+    def test_numbers_are_exact(self, ws, returned, value, tol, report):
+        """A number of few digits, e.g. read from a binary file, does not have a low precision."""
+        ws.mock()
+        plugin = PLUGIN.replace("    return str(", f"    return {returned}, 'line_count'\n    return str(")
+        (ws.root / "plug.py").write_text(f"from decimal import Decimal\nfrom fractions import Fraction\n{plugin}")
+        ws.config(self.WITH_PLUGIN + f"      lines: {{file: results.txt, line_count: {value}, tol: {tol}}}\n")
+        assert ws.run("-r", str(ws.report)).rc == ExitCode.OK
+        assert ws.load_report()["Inputs"]["input.txt"]["Matches"]["lines"]["line_count"] == report

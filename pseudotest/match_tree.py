@@ -5,16 +5,14 @@ inherited by its children. Any other match is a leaf, which must only contain ma
 """
 
 from collections import ChainMap
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Iterator, Mapping, MutableMapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ruamel.yaml.comments import CommentedMap
-
-from pseudotest.config import broadcast_params
+from pseudotest.config import broadcast_params, own_keys
 from pseudotest.exceptions import UsageError
-from pseudotest.matchers import RESERVED_KEYS, check_parameters, read_table
+from pseudotest.matchers import check_parameters, check_tolerances, read_table, reserved_keys
 from pseudotest.tables import has_values
 
 
@@ -42,9 +40,16 @@ class MatchLeaf:
 
 @dataclass
 class MatchGroup:
-    """A group of matches."""
+    """A group of matches.
+
+    Attributes:
+        name: Name of the group
+        definition: Its mapping in the test file, without the inherited parameters
+        children: Groups and matches that it contains
+    """
 
     name: str
+    definition: MutableMapping[str, Any]
     children: list["MatchGroup | MatchLeaf"]
 
     @property
@@ -63,7 +68,8 @@ def parse_matches(scope: Mapping[str, Any], path: str) -> list[MatchGroup | Matc
     Raises:
         UsageError: If a match is not valid, or if there are parameters but no match to use them
     """
-    params = {key: value for key, value in scope.items() if key in RESERVED_KEYS}
+    parameter_names = reserved_keys()
+    params = {key: value for key, value in scope.items() if key in parameter_names}
     for key, value in params.items():
         if isinstance(value, Mapping):
             raise UsageError(f"Match '{path} > {key}' is named after a match parameter; choose another name")
@@ -71,7 +77,7 @@ def parse_matches(scope: Mapping[str, Any], path: str) -> list[MatchGroup | Matc
     nodes = [
         _parse_match(str(name), definition, params, path)
         for name, definition in scope.items()
-        if name not in RESERVED_KEYS
+        if name not in parameter_names
     ]
     if params and not nodes:
         raise UsageError(f"'{path}' has match parameters, e.g. '{next(iter(params))}', but no named match")
@@ -84,6 +90,17 @@ def parse_matches(scope: Mapping[str, Any], path: str) -> list[MatchGroup | Matc
     if duplicate := _find_duplicate(nodes):
         raise UsageError(f"Several matches of '{path}' are named '{duplicate}'")
     return nodes
+
+
+def leaves(
+    nodes: list[MatchGroup | MatchLeaf], scopes: tuple[Mapping[str, Any], ...] = ()
+) -> Iterator[tuple[MatchLeaf, tuple[Mapping[str, Any], ...]]]:
+    """Yield every match of a tree, with the mappings holding its parameters: its own one and those of its groups."""
+    for node in nodes:
+        if isinstance(node, MatchGroup):
+            yield from leaves(node.children, (node.definition, *scopes))
+        else:
+            yield node, (node.definition, *scopes)
 
 
 def _find_duplicate(nodes: list[MatchGroup | MatchLeaf]) -> str | None:
@@ -101,26 +118,30 @@ def _parse_match(name: str, definition: Any, inherited: dict[str, Any], scope_pa
         raise UsageError(f"Unknown match parameter '{name}' in '{scope_path}'")
 
     combined = ChainMap(definition, inherited)
-    if any(key not in RESERVED_KEYS and isinstance(value, Mapping) for key, value in definition.items()):
-        return MatchGroup(name, parse_matches(combined, path))
+    parameter_names = reserved_keys()
+    if any(key not in parameter_names and isinstance(value, Mapping) for key, value in definition.items()):
+        return MatchGroup(name, definition, parse_matches(combined, path))
 
-    unknown_keys = [key for key in definition if key not in RESERVED_KEYS]
+    unknown_keys = [key for key in definition if key not in parameter_names]
     if unknown_keys:
         raise UsageError(f"Unknown match parameter '{unknown_keys[0]}' in '{path}'")
     if "match" in combined and not isinstance(combined["match"], list):
         raise UsageError(f"Match '{path}': 'match' must be the list of the names of the elements")
 
-    # The keys merged from an anchor are inherited too
-    own_keys = [key for key, _ in definition.non_merged_items()] if isinstance(definition, CommentedMap) else definition
+    names = own_keys(definition)
     elements: list[tuple[str, ChainMap[str, Any]]] = []
-    param_sets = broadcast_params(combined)
+    try:
+        param_sets = broadcast_params(combined)
+    except UsageError as e:
+        raise UsageError(f"Match '{path}': {e}") from e
     for i, all_params in enumerate(param_sets):
-        params = check_parameters(all_params, path, own_keys)
+        params = check_parameters(all_params, path, names)
         # Elements are named by the 'match' list, or by their index if there are several
         element_name = str(params["match"]) if "match" in params else name if len(param_sets) == 1 else f"{name}[{i}]"
         if any(element_name == other for other, _ in elements):
             raise UsageError(f"Several elements of the match '{path}' are named '{element_name}'")
         elements.append((element_name, params))
+    check_tolerances([params for _, params in elements], path, names)
     return MatchLeaf(name, definition, elements)
 
 

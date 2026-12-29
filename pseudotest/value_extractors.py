@@ -117,7 +117,7 @@ def extract_column_from_line(line: str, column_pos: int) -> str | None:
         >>> extract_column_from_line("   ", 1)
         ''
     """
-    if column_pos > len(line):
+    if column_pos > len(line.rstrip("\n")):
         return None
     return _SEPARATOR.split(line[column_pos - 1 :].lstrip())[0]
 

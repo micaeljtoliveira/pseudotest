@@ -177,11 +177,11 @@ Any key of the input shadows the same top-level key, and missing keys fall throu
 
 `match_tree.parse_matches(scope, path)` turns a `Matches` mapping into a tree of `MatchGroup` and `MatchLeaf`:
 
-- Keys in `RESERVED_KEYS` are parameters of the current scope, inherited by its matches. A reserved key holding a
+- Keys in `reserved_keys()` are parameters of the current scope, inherited by its matches. A reserved key holding a
   mapping is an error: a match cannot be named after a parameter.
 - A match is a **group** if it contains a mapping under a key that is not a parameter. Its parameters are chained in
   front of the inherited ones and `parse_matches` recurses into it.
-- Otherwise it is a **leaf**: all its keys must be in `RESERVED_KEYS`. It holds the name and the parameters of each of
+- Otherwise it is a **leaf**: all its keys must be in `reserved_keys()`. It holds the name and the parameters of each of
   its elements, of which there are several for a broadcast match.
 
 `PseudoTestRunner.run_matches` evaluates the tree. It is built twice: for all the inputs before the first one runs, to
@@ -207,35 +207,36 @@ result = broadcast_params(params)
 
 ## Match system internals
 
-`pseudotest.matchers` maintains a registry of `(predicate, handler)` pairs: `_MATCH_HANDLERS` for the handlers
-registered with `register_match_handler()`, and `_BUILTIN_MATCH_HANDLERS` for the built-in ones. `match(name, params,
-work_dir)` calls the first handler whose predicate returns `True` for the parameters, trying the registered handlers
-before the built-in ones. The handler extracts the calculated value, which `match()` compares with the reference
-value using `comparator.compare`. `match()` returns a `MatchResult` (see [Match results](#match-results)), and does
-not display anything.
+`pseudotest.matchers` maintains two lists of `MatchType` records, `_REGISTERED_TYPES` for the types registered with
+`register_match_handler()`, and `_BUILTIN_TYPES` for the built-in ones. Each one has a predicate, a handler and its
+keys. `match(name, params, work_dir)` calls the handler of the first type whose predicate returns `True` for the
+parameters, trying the registered types before the built-in ones. The handler extracts the calculated value, which
+`match()` compares with the reference value using `comparator.compare`. `match()` returns a `MatchResult` (see [Match
+results](#match-results)), and does not display anything.
 
 ### Key sets
 
-Four sets are accumulated by `register_match_handler()`:
+These functions join the keys of all the match types:
 
-| Set | Purpose |
+| Function | Purpose |
 |---|---|
-| `RESERVED_KEYS` | All match parameters; tells parameters from match names, and rejects unknown parameters |
-| `REFERENCE_KEYS` | Keys that hold a reference value (`value`, `count`, `size`, `count_files`, `file_is_present`); used to report a match whose handler is not called |
-| `INTERNAL_KEYS` | Keys excluded from reports (`match`) |
-| `NON_UPDATABLE_KEYS` | Reference keys that `pseudotest-update` must never modify (`file_is_present`) |
+| `reserved_keys()` | All match parameters; tells parameters from match names, and rejects unknown parameters |
+| `reference_keys()` | Keys that hold a reference value (`value`, `count`, `size`, `reference_file`, `count_files`, `file_is_present`); used to report a match whose handler is not called |
+| `internal_keys()` | Keys excluded from reports (`match`) |
+| `non_updatable_keys()` | Reference keys that `pseudotest-update` must never modify (`reference_file`, `file_is_present`) |
 
 ### Adding a new match type
 
 Implement a handler with the signature:
 
 ```python
-def my_handler(work_dir: Path, params: ChainMap[str, Any]) -> tuple[str, str]:
+def my_handler(work_dir: Path, params: ChainMap[str, Any]) -> tuple[str | float, str]:
     """Return (calculated_value, reference_key).
 
     The calculated value is extracted from the files of the working directory, and the reference key is the parameter
-    holding the reference value. Raise ExtractionError(reason, reference_key) when no value can be extracted, e.g.
-    because a file or a pattern is missing: the match then fails with that reason.
+    holding the reference value. A text has the precision of its digits, and a number is exact. Raise
+    ExtractionError(reason, reference_key) when no value can be extracted, e.g. because a file or a pattern is missing:
+    the match then fails with that reason.
     """
     ...
 ```
@@ -248,15 +249,15 @@ from pseudotest import register_match_handler
 register_match_handler(
     predicate=lambda params: "my_key" in params,
     handler=my_handler,
-    keys={"my_key", "my_ref"},  # all recognised keys for this handler
+    keys={"my_key", "my_ref"},  # all the keys used by this handler, including built-in ones such as "field"
     reference_keys={"my_ref"},  # key(s) holding the expected value
     internal_keys=set(),  # keys excluded from reports
     non_updatable_keys=set(),  # reference keys that must not be auto-updated
 )
 ```
 
-Every key of the new match type must be registered: a key that is not in `RESERVED_KEYS` is rejected as an unknown
-match parameter.
+Every key of the new match type must be registered: a key that is not in `reserved_keys()` is rejected as an unknown
+match parameter, and one of another match type as a parameter without effect.
 
 Complete example — a handler that checks a file's line count:
 
@@ -268,12 +269,12 @@ from typing import Any
 from pseudotest import ExtractionError, register_match_handler
 
 
-def handle_line_count(work_dir: Path, params: ChainMap[str, Any]) -> tuple[str, str]:
+def handle_line_count(work_dir: Path, params: ChainMap[str, Any]) -> tuple[int, str]:
     try:
         lines = (work_dir / params["file"]).read_text().splitlines()
     except OSError as e:
         raise ExtractionError(f"'{params['file']}' cannot be read: {e.strerror}", "line_count") from e
-    return str(len(lines)), "line_count"
+    return len(lines), "line_count"
 
 
 register_match_handler(
@@ -372,11 +373,12 @@ difference, precision, reason), and dispatches on the type of the reference and 
 - **String**, also for a quoted reference: `str(calculated) == str(reference)`.
 
 When `tol` is set and the precision implied by the string format of the calculated value
-(`get_precision_from_string_format`) is coarser than `tol`, the match is **unconditionally failed**. For example, a
+(`get_precision`) is coarser than `tol`, the match is **unconditionally failed**. For example, a
 value printed as `1.234` has precision `0.001`; setting `tol: 1e-6` fails because the output cannot distinguish
 differences smaller than `0.001`. The failure details show the tolerance and the effective precision instead of the
 usual calculated/reference/difference lines, and suggest a minimum tolerance. Failure details are printed by
-`formatting.display_match_result`.
+`formatting.display_match_result`. A `ComputedNumber`, which is a text that the program did not print, such as a complex
+magnitude or a number returned by a plugin, has its own precision.
 
 A zero written in scientific notation (e.g. `0.00000000E+000`) has precision `0.0`: every non-zero value is written
 with its own exponent, so the zero is exact and any tolerance is accepted for it. Without this, a match that is

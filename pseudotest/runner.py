@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from pseudotest.config import TestConfig
+from pseudotest.config import TestConfig, check_writable
 from pseudotest.config_updater import MatchUpdater, UpdateMode
 from pseudotest.executor import TestExecutor, working_directory
 from pseudotest.formatting import Colors, OutputFormatter, display_match_result, display_match_status, indent
@@ -98,7 +98,7 @@ class PseudoTestRunner:
         test_directory: Path,
         executable_directory: Path,
         work_dir: Path,
-        timeout: int,
+        timeout: float,
     ) -> dict[str, Any]:
         """Execute one input in *work_dir*, evaluate its matches, and return its report entry."""
         print(f"{indent(1)}{input_filename}:")
@@ -149,7 +149,7 @@ class PseudoTestRunner:
         test_file_path: str,
         executable_directory: str,
         preserve_workdir: bool,
-        timeout: int,
+        timeout: float,
         report_file: str | None = None,
         update_mode: UpdateMode | str | None = None,
         update_output: str | None = None,
@@ -172,12 +172,16 @@ class PseudoTestRunner:
 
         Raises:
             UsageError: If something is wrong in the test file or in the files it uses, or if no input is selected
+            CliError: If the report or the updated test file cannot be written
         """
         self.updater = MatchUpdater(update_mode) if update_mode else None
 
         test_config_file = Path(test_file_path)
         test_config = TestConfig()
         test_config.load(test_config_file)
+        for file in (report_file, (update_output or test_config_file) if update_mode else None):
+            if file:
+                check_writable(Path(file))
         self.summary = RunSummary(test_config.data["Name"], enabled=test_config.data.get("Enabled", True))
 
         print(f"{self.colors.BLUE}***** {test_config.data['Name']} *****{self.colors.RESET}")
@@ -188,6 +192,10 @@ class PseudoTestRunner:
             test_directory = test_config_file.resolve().parent
             with load_plugins(test_directory / name for name in test_config.data.get("Plugins", [])):
                 matches = {name: self._parse_matches(test_config, name) for name in test_config.data["Inputs"]}
+                # Those that every input replaces must be valid too
+                shared_matches = parse_matches(test_config.data.get("Matches") or {}, "Matches")
+                if self.updater:
+                    self.updater.register([*matches.values(), shared_matches])
                 selected = test_config.select_inputs(inputs)
                 for name in selected:
                     input_scope = test_config.input_scope(name)
