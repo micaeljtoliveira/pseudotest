@@ -614,7 +614,7 @@ def _has_tolerance(params: ChainMap[str, Any], path: str) -> bool:
     return "value" not in params or is_number(params["value"])
 
 
-def _is_left_over(params: ChainMap[str, Any], work_dir: Path, left_files: LeftFiles) -> bool:
+def is_left_over(params: ChainMap[str, Any], work_dir: Path, left_files: LeftFiles) -> bool:
     """Whether the match checks a file that the input did not write, without saying so with 'from_previous'."""
     if params.get("from_previous"):
         return False
@@ -666,7 +666,7 @@ def match(
     match_type = find_match_type(name, params)
     handler = partial(match_type.handler, test_dir=test_dir) if match_type.needs_test_dir else match_type.handler
     try:
-        if left_files and _is_left_over(params, work_dir, left_files):
+        if left_files and is_left_over(params, work_dir, left_files):
             raise ExtractionError(
                 "The file was not written by this input, but by a previous one or copied from 'ExtraFiles': "
                 "use 'from_previous: true' if this is intended"

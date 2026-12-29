@@ -96,7 +96,7 @@ class PseudoTestRunner:
                 self.summary.match_results += results
                 if self.updater and self._updating:
                     self.updater.apply(node.definition, results)
-                    self.updater.apply_tables(results, work_dir, test_dir)
+                    self.updater.apply_tables(results, work_dir, test_dir, left_files)
                 entries = {result.name: ReportWriter.build_match_entry(result) for result in results}
                 report.update({node.name: entries} if node.nested else entries)
         return report
@@ -258,9 +258,11 @@ class PseudoTestRunner:
             changes = [test_config.changes(path)] if updater.modified else []
             if not output:
                 changes += [text_changes(file, *texts) for file, texts in updater.tables.items()]
-            for text in changes:
-                self.console.show(text.encode("utf-8", "surrogateescape").decode("utf-8", "replace"))
-            if not changes:
+            for text in filter(None, changes):
+                # A change of line endings must be visible
+                text = text.replace("\r", "\\r").encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+                self.console.show(text)
+            if not any(changes):
                 self.console.show("Nothing to update")
             return
         if updater.modified or output:

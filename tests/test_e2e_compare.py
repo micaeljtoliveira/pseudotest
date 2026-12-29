@@ -2,12 +2,14 @@
 
 import hashlib
 import sys
+import time
 
 import pytest
 
 from pseudotest import compare_main
 from pseudotest.build_comparator import compare_contents
 from pseudotest.exceptions import ExitCode
+from pseudotest.masks import hide_numbers
 
 OK = ExitCode.OK
 FAIL = ExitCode.TEST_FAILURE
@@ -406,6 +408,8 @@ class TestMasks:
             ("tol: 0.1", "1.0", "nan", FAIL),
             ("rtol: 1e-3", "-1.0D+02, 2", "-1.0001e2, 2", OK),
             ("rtol: 1e-3", "1.000-100", "1.002-100", FAIL),
+            ("tol: 0.3", "1.0", "1.3", OK),
+            ("rtol: 0.03", "10", "10.3", OK),
             ("tol: 1", "10-200", "10-300", FAIL),
             ("tol: 1", "1e9999999999999999999", "2e9999999999999999999", FAIL),
             ("tol: 1, rtol: 1e-3", "10000 1", "10010 2", OK),
@@ -422,12 +426,23 @@ class TestMasks:
         out = self.compare(ws, builds, {"f": old}, {"f": new}, masks).out
         assert "f:3: first of 1 different lines" in out
 
+    def test_mask_and_tolerance(self, ws, builds):
+        """A masked text is not a number."""
+        masks = "[{file: f, mask: 'time (.\\..+)'}, {file: f, tol: 0.1}]"
+        assert self.compare(ws, builds, {"f": "time 9.99"}, {"f": "time 10.01"}, masks).rc == FAIL
+
+    def test_long_numbers(self):
+        """The time does not depend on the square of their length."""
+        start = time.perf_counter()
+        hide_numbers("1" * 50_000 + "a")
+        assert time.perf_counter() - start < 1
+
     def test_digest_with_a_tolerance(self, ws, builds):
         """It does not depend on the numbers, so that it is the same for a run with others."""
         masks = "- {file: f, tol: 0.1}"
         self.compare(ws, builds, {"f": "E = 1.0"}, {"f": "E = 1.0"}, masks)
         digest = ws.load_report()["Inputs"]["input.txt"]["Outputs"]["f"]
-        assert digest == hashlib.sha256(b"E = \0").hexdigest()
+        assert digest == hashlib.sha256(b"E =\0#").hexdigest()
 
     def test_missing_masks_file(self, ws, builds):
         result = ws.compare("--masks", "missing.yaml")

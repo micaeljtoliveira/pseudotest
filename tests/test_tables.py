@@ -2,7 +2,7 @@
 
 import pytest
 
-from pseudotest.exceptions import ExitCode
+from pseudotest.exceptions import CliError, ExitCode
 from pseudotest.tables import find_table_difference
 
 REFERENCE = ["# x  y\n", "0.0  1.00\n", "\n", "1.0  2.00\n", "2.0  4.00\n"]
@@ -108,6 +108,14 @@ def test_table_format(ws):
     assert "The first one is in line 2, field 1: ! instead of #1" in ws.run().out
 
 
+def test_inherited_field_tolerances(ws):
+    """They do not replace the tolerance of a match with a single field."""
+    ws.mock({"out": "1 2.5\n"})
+    ws.input("ref", "1 2.0\n")
+    ws.matches("g: {file: out, reference_file: ref, field_tol: {2: 1, 5: 1}, a: {field: 2, tol: 1e-6}}")
+    assert "2.5 instead of 2.0" in ws.run().out
+
+
 @pytest.mark.parametrize(
     ("keys", "problem"),
     [
@@ -141,7 +149,7 @@ class TestUpdate:
     def files(self, ws):
         ws.mock({"out": "# x\r\n1 1.5\n"})
         ws.input("ref", "1 1.0\n")
-        ws.matches(self.MATCHES)
+        ws.matches(f"{self.MATCHES}\n")
 
     def reference(self, ws):
         return (ws.root / "ref").read_bytes()
@@ -170,6 +178,8 @@ class TestUpdate:
             ("-r", "", "# 1\n"),
             ("-r", "", "1 nan\n"),
             ("-r", "", "1 **\n"),
+            ("-r", "", "1 1.0\n2 nan\n"),
+            ("-r", "", "1 1.0 ***\n"),
             ("-r", "", None),
         ],
     )
@@ -180,7 +190,13 @@ class TestUpdate:
         assert result.rc == ExitCode.TEST_FAILURE
         assert "Updated" not in result.out
         assert self.reference(ws) == b"1 1.0\n"
-        warnings = {"# 1\n": "has no values", "1 nan\n": "has 'nan' instead of a number", "1 **\n": "has '**' instead"}
+        warnings = {
+            "# 1\n": "has no values",
+            "1 nan\n": "has 'nan' instead of a number",
+            "1 **\n": "has '**' instead",
+            "1 1.0\n2 nan\n": "has 'nan' instead",
+            "1 1.0 ***\n": "has '***' instead",
+        }
         assert warnings.get(table, "") in result.log
 
     def test_other_output(self, ws):
@@ -192,6 +208,7 @@ class TestUpdate:
         ws.input("1", "")
         ws.input("2", "")
         ws.input("ref", "0 1")
+        (ws.root / "new").mkdir()
         ws.config("""
             Name: T
             Executable: cp.sh
@@ -199,14 +216,71 @@ class TestUpdate:
               "1": {}
               "2": {}
             Matches:
-              table: {file: out, reference_file: ref}
+              table: {file: out, reference_file: [ref, ./new/../ref]}
             """)
         script = ws.bin / "cp.sh"
         script.write_text('#!/bin/sh\necho "$1 1" > out\n')
         script.chmod(0o755)
         result = ws.update("-r")
-        assert "'ref' give different files: keeping that of the first one" in result.log
+        assert "ref for 'table[0]', as another match uses it for a different file" in result.log
         assert self.reference(ws) == b"1 1\n"
+
+    @pytest.mark.parametrize("from_previous", [False, True])
+    def test_file_of_another_input(self, ws, from_previous):
+        """Only a file that the input wrote, or that it uses on purpose, is a new reference."""
+        ws.input("copied/out", "7 7\n")
+        ws.mock({})
+        ws.config(f"""
+            Name: T
+            Executable: mock.py
+            ExtraFiles: [copied/out]
+            Inputs:
+              input.txt:
+                Matches: {{t: {{file: out, reference_file: ref, from_previous: {str(from_previous).lower()}}}}}
+            """)
+        ws.update("-r")
+        assert self.reference(ws) == (b"7 7\n" if from_previous else b"1 1.0\n")
+
+    @pytest.mark.parametrize("matches", ["a: {F, field: 1}\nb: {F, field: 2}", "a: {F, field: [1, 2]}"])
+    def test_fields_of_the_same_file(self, ws, matches):
+        """A match that passes does not prevent the update that another one needs."""
+        ws.mock({"out": "1 1.5\n"})
+        ws.matches(matches.replace("F", "file: out, reference_file: ref"))
+        result = ws.update("-r")
+        assert self.reference(ws) == b"1 1.5\n"
+        assert result.log == ""
+
+    def test_file_that_suits_another_match(self, ws):
+        ws.mock({"out": "1 1.5\n", "same": "1 1.00\n"})
+        ws.matches("a: {file: same, reference_file: ref}\nb: {file: out, reference_file: ref}")
+        assert "as another match uses it for a different file" in ws.update("-r").log
+        assert self.reference(ws) == b"1 1.0\n"
+
+    def test_protected_by_another_match(self, ws):
+        matches = "a: {file: out, reference_file: ref, field: 1, protected: true}"
+        ws.matches(f"{matches}\nb: {{file: out, reference_file: ./ref}}")
+        assert "as a protected match uses it" in ws.update("-r").log
+        assert self.reference(ws) == b"1 1.0\n"
+        ws.mock({"out": "1 1.0\n"})
+        assert ws.update("-R").log == ""
+
+    def test_reference_file_that_cannot_be_written(self, ws, monkeypatch):
+        def fail(file):
+            raise CliError(f"Cannot write {file}: Permission denied")
+
+        monkeypatch.setattr("pseudotest.config_updater.check_writable", fail)
+        result = ws.update("-r", "--report", str(ws.report))
+        assert result.rc == ExitCode.TEST_FAILURE
+        assert "Permission denied" in result.log
+        assert "Updated reference values" in result.out
+        assert ws.report.exists()
+
+    def test_dry_run_with_other_line_endings(self, ws):
+        ws.mock({"out": "1 1.0\r\n2 2"})
+        ws.input("ref", "1 1.0\n2 2\n")
+        ws.matches("table: {file: out, reference_file: ref}")
+        out = ws.update("-R", "--dry-run").out
+        assert "-1 1.0\n-2 2\n+1 1.0\\r\n+2 2\n\\ No newline at end of file\n" in out
 
     def test_dry_run(self, ws):
         ws.mock({"out": "1 1.5\n\u00e9 1.5\n"})
@@ -226,6 +300,6 @@ class TestUpdate:
 
     def test_dry_run_without_changes(self, ws):
         ws.mock({"out": "1 1.0\n"})
-        result = ws.update("-r", "--dry-run")
+        result = ws.update("-R", "--dry-run")
         assert result.rc == ExitCode.OK
         assert "Nothing to update" in result.out

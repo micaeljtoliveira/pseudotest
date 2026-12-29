@@ -19,6 +19,7 @@ import math
 import re
 from collections.abc import Iterable, Mapping, MutableMapping
 from copy import deepcopy
+from dataclasses import dataclass
 from decimal import ROUND_CEILING, Context, Decimal
 from enum import StrEnum
 from itertools import chain
@@ -38,9 +39,11 @@ from pseudotest.comparator import (
     number_text,
     parse_number,
 )
-from pseudotest.config import merged_mappings, own_keys, yaml
+from pseudotest.config import check_writable, merged_mappings, own_keys, yaml
+from pseudotest.exceptions import CliError
+from pseudotest.left_files import LeftFiles
 from pseudotest.match_tree import MatchGroup, MatchLeaf, leaves
-from pseudotest.matchers import is_table_match, non_updatable_keys, reference_keys
+from pseudotest.matchers import is_left_over, is_table_match, non_updatable_keys, reference_keys
 from pseudotest.results import MatchResult
 from pseudotest.tables import TableFormat, find_lost_number, has_values
 
@@ -166,6 +169,21 @@ class UpdateMode(StrEnum):
         }[self]
 
 
+@dataclass
+class _Table:
+    """New content of a reference file.
+
+    Attributes:
+        file: Path of the reference file
+        new: Text of the file compared with it by the first of its matches
+        is_needed: Whether one of the matches with this text needs it
+    """
+
+    file: Path
+    new: str
+    is_needed: bool
+
+
 class MatchUpdater:
     """Updates the matches of a test file, in memory.
 
@@ -185,12 +203,17 @@ class MatchUpdater:
         self._own_lists: set[tuple[int, str]] = set()
         # Matches using the parameters of a mapping, by its identity: their mapping and their number of elements
         self._users: dict[int, list[tuple[Mapping[str, Any], int]]] = {}
-        # Reference files, with the text that their matches need
-        self._tables: dict[Path, str] = {}
+        # Reference files, by their path without symbolic links, and those of the protected matches as they are written
+        self._tables: dict[Path, _Table] = {}
+        self._protected: set[str] = set()
+        self._warnings: set[str] = set()
 
     def register(self, trees: Iterable[list[MatchGroup | MatchLeaf]]) -> None:
-        """Find which matches share their parameters, through YAML anchors, in all the match trees of a test file."""
+        """Find the matches of a test file, in all its trees, sharing parameters through YAML anchors or protected."""
         for leaf, scopes in chain.from_iterable(leaves(tree) for tree in trees):
+            for name, params in leaf.elements:
+                if params.get("protected") and is_table_match(name, params):
+                    self._protected.add(params["reference_file"])
             for scope in scopes:
                 for source in (scope, *merged_mappings(scope)):
                     self._users.setdefault(id(source), []).append((leaf.definition, len(leaf.elements)))
@@ -232,37 +255,64 @@ class MatchUpdater:
                 match_def[key] = values[0]
                 self._own_lists.discard((id(match_def), key))
 
-    def apply_tables(self, results: list[MatchResult], work_dir: Path, test_dir: Path) -> None:
+    def apply_tables(
+        self, results: list[MatchResult], work_dir: Path, test_dir: Path, left_files: LeftFiles | None = None
+    ) -> None:
         """Keep the files that differ from their reference files, before another input changes them.
 
         Args:
             results: Results of matches
             work_dir: Working directory, containing the files
             test_dir: Directory of the test file, containing the reference files
+            left_files: Files that were in the working directory before the input ran
         """
         for result in results:
-            # A file that this input did not write has no reference key
-            is_table = result.reference_key == "reference_file" and is_table_match(result.name, result.params)
-            if self.mode is UpdateMode.TOLERANCE or not is_table or result.params.get("protected"):
+            params = result.params
+            if self.mode is UpdateMode.TOLERANCE or not is_table_match(result.name, params) or params.get("protected"):
                 continue
-            file, reference = (Path(result.params[key]) for key in ("file", "reference_file"))
-            if not (work_dir / file).is_file():
+            file, reference = work_dir / params["file"], test_dir / params["reference_file"]
+            if not file.is_file() or (left_files and is_left_over(params, work_dir, left_files)):
                 continue
-            old, new = _read_text(test_dir / reference), _read_text(work_dir / file)
-            if result.passed and self.mode is UpdateMode.REFERENCE:
-                self._tables.setdefault(test_dir / reference, old)
-            elif problem := _table_problem(new, old, TableFormat.of(result.params)):
-                logging.warning(f"Not replacing the reference file '{reference}' with '{file}', which {problem}")
-            elif self._tables.setdefault(test_dir / reference, new) != new:
-                logging.warning(
-                    f"The matches sharing the reference file '{reference}' give different files: "
-                    "keeping that of the first one"
-                )
+            new = _read_text(file)
+            is_needed = not result.passed or self.mode is UpdateMode.REFERENCE_ALL
+            problem = self._table_problem(new, reference, params, test_dir) if is_needed else None
+            table = self._tables.get(reference.resolve())
+            if problem is None and table and is_needed and table.new != new:
+                problem = "as another match uses it for a different file"
+            if problem:
+                self._warn(f"Not replacing the reference file {reference} for '{result.name}', {problem}")
+            elif table is None:
+                self._tables[reference.resolve()] = _Table(reference, new, is_needed)
+            elif table.new == new:
+                table.is_needed |= is_needed
+
+    def _table_problem(self, new: str, reference: Path, params: Mapping[str, Any], test_dir: Path) -> str | None:
+        """Return why a table cannot be the new content of a reference file, if so."""
+        old = _read_text(reference)
+        if new == old:
+            return None
+        if reference.resolve() in {(test_dir / name).resolve() for name in self._protected}:
+            return "as a protected match uses it"
+        try:
+            check_writable(reference)
+        except CliError as e:
+            return f"as it is not possible: {e}"
+        lines, table_format = new.split("\n"), TableFormat.of(params)
+        if not has_values(lines, table_format):
+            return f"as '{params['file']}' has no values"
+        lost = find_lost_number(lines, old.split("\n"), table_format)
+        return None if lost is None else f"as '{params['file']}' has '{lost}' instead of a number"
+
+    def _warn(self, message: str) -> None:
+        """Print a warning, but only once, as the elements of a match can have the same one."""
+        if message not in self._warnings:
+            self._warnings.add(message)
+            logging.warning(message)
 
     @property
     def tables(self) -> dict[Path, tuple[str, str]]:
         """The old and the new text of each reference file to change."""
-        texts = {file: (_read_text(file), new) for file, new in self._tables.items()}
+        texts = {table.file: (_read_text(table.file), table.new) for table in self._tables.values() if table.is_needed}
         return {file: (old, new) for file, (old, new) in texts.items() if old != new}
 
     def _own_list(self, match_def: MutableMapping[str, Any], key: str) -> list[Any]:
@@ -364,15 +414,6 @@ class MatchUpdater:
 def _read_text(file: Path) -> str:
     """Return the text of a table, from which ``write_file`` writes the same bytes."""
     return file.read_bytes().decode("utf-8", "surrogateescape")
-
-
-def _table_problem(new: str, old: str, table_format: TableFormat) -> str | None:
-    """Return why a table cannot be a new reference file, if so."""
-    lines = new.split("\n")
-    if not has_values(lines, table_format):
-        return "has no values"
-    lost = find_lost_number(lines, old.split("\n"), table_format)
-    return None if lost is None else f"has '{lost}' instead of a number"
 
 
 def _effective_precision(result: MatchResult) -> float:

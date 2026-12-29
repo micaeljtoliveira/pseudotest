@@ -485,6 +485,7 @@ summary = runner.run(
     inputs=["case_*"],  # optional names or patterns of the inputs to run
     labels=["fast"],  # optional labels, of which the test must have one
     check_only=False,  # True to check the test file without running it
+    dry_run=False,  # True to show the changes of update_mode without writing them
 )
 
 print(summary.failed_matches, "of", summary.total_matches, "matches failed")

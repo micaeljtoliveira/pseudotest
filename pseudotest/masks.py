@@ -21,7 +21,9 @@ from pseudotest.schema import COUNT
 _MASK_KEYS = {"file", "line", "mask", "ignore", "tol", "rtol"}
 
 # A number that is not a part of a word or of another number, with the exponents of Fortran
-_NUMBER = re.compile(r"(?<![\w.])[+-]?(?:(?:\d+\.\d*|\.\d+)[+-]\d{3}|(?:\d+\.?\d*|\.\d+)(?:[eEdD][+-]?\d+)?)(?![\w.])")
+_NUMBER = re.compile(
+    r"(?<![\w.])[+-]?(?:(?:\d+\.\d*|\.\d+)[+-]\d{3}|(?:\d+(?:\.\d*)?|\.\d+)(?:[eEdD][+-]?\d+)?)(?![\w.])"
+)
 
 # Replaces the masked text. Text files do not contain it, so that a masked line only equals another masked line.
 _MASKED = "\0"
@@ -96,25 +98,32 @@ class NumberTolerance:
         >>> NumberTolerance("*", 0.1).accepts("E =  9.95 eV", "E = 10.00 Ry")
         False
         """
-        if hide_numbers(line) != hide_numbers(other):
+        # Between two texts, there is a number in both lines
+        if _texts(line) != _texts(other):
             return False
         pairs = zip(_NUMBER.findall(line), _NUMBER.findall(other), strict=True)
-        return all(
-            a == b or number_difference(b, a) <= Decimal(absolute_tolerance(self.absolute, self.relative, a) or 0)
-            for a, b in pairs
-        )
+        return all(a == b or number_difference(b, a) <= self._largest_difference(a) for a, b in pairs)
+
+    def _largest_difference(self, number: str) -> Decimal:
+        # In decimal arithmetic, as the difference
+        return Decimal(repr(float(absolute_tolerance(self.absolute, self.relative, number) or 0)))
 
 
 Rule = Mask | Ignored | NumberTolerance
 
 
+def _texts(line: str) -> list[str]:
+    """Return the texts between the numbers of a line, with a space instead of each blank."""
+    return [" ".join(text.split()) for text in _NUMBER.split(line)]
+
+
 def hide_numbers(line: str) -> str:
-    """Return a line with a marker instead of each number, and a space instead of the other ones.
+    """Return a line with a marker, which is not that of a masked text, instead of each number and the blanks around it.
 
     >>> hide_numbers("  E1 = -1.5D+00  2")
-    'E1 = \\x00 \\x00'
+    'E1 =\\x00#\\x00#'
     """
-    return " ".join(_NUMBER.sub(_MASKED, line).split())
+    return f"{_MASKED}#".join(_texts(line))
 
 
 def _parse_rule(definition: Any, where: str) -> Rule:

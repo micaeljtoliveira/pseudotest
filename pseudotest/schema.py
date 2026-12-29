@@ -236,6 +236,9 @@ def drop_overridden(params: ChainMap[str, Any], own_keys: Collection[str]) -> Ch
     if not _PATTERNS.intersection(params):
         # Without a text to search for, there is only one line to select
         overridden.add("occurrence")
+    if "field" in params:
+        # There is only one tolerance to choose
+        overridden.add("field_tol")
     overridden.difference_update(own_keys)
     if overridden.isdisjoint(params):
         return params

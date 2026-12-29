@@ -464,9 +464,9 @@ Bands:
   field_tol: {1: 0, -1: 1e-3}              # other tolerances for the first and the last columns
 ```
 
-The two files must have the same lines and fields. Spacing, empty lines, lines starting with `#`, or with the characters of
-`comment`, and the parentheses of complex numbers are ignored. The reference file must have at least one value. A failure gives the number of values that
-differ, the largest difference, and the first of them:
+The two files must have the same lines and fields. Spacing, empty lines, lines starting with `#`, or with the characters
+of `comment`, and the parentheses of complex numbers are ignored. The reference file must have at least one value. A
+failure gives the number of values that differ, the largest difference, and the first of them:
 
 ```
 'spectrum.dat' differs from 'reference/spectrum.dat': 2 values differ, by up to 0.01. The first one is in line 3,
@@ -859,7 +859,9 @@ all of them. The value of the first one is kept, with a warning.
 [table matches](#compare-a-table-with-a-reference-file)
 with the files that the test wrote. A whole file is replaced, with its comments, even if the match only compares one
 `field`. Nothing is replaced, and a warning is printed, if the new file has no values, or has `nan` or text instead of a
-number. When several inputs use the same reference file, that of the first one is kept.
+number. The same applies to a reference file that a match with `protected: true` also uses. When several matches use a
+reference file for different files, only the first one is taken into account, with a warning. Several test files should
+not share a reference file, as the last one of them would replace it.
 
 ### Preview the changes
 
@@ -886,8 +888,8 @@ pseudotest-update test.yaml -D ./bin --reference --dry-run
 pseudotest-update test.yaml -D ./bin --reference --output updated.yaml
 ```
 
-The original file is left untouched, and so are the reference files; `updated.yaml` is written even if there is nothing to update. Comments, numbers,
-quotes and indentation are preserved in both cases, except that:
+The original file is left untouched, and so are the reference files; `updated.yaml` is written even if there is nothing
+to update. Comments, numbers, quotes and indentation are preserved in both cases, except that:
 
 - a file indented in several ways gets the indentation of its first input and of its first list;
 - the spaces that align the values are removed;

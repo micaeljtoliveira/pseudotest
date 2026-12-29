@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from itertools import zip_longest
 from math import isfinite, isnan
 from typing import Any, NamedTuple
 
@@ -52,13 +53,27 @@ def has_values(lines: list[str], table_format: TableFormat = NO_HEADER) -> bool:
 
 
 def find_lost_number(calculated: list[str], reference: list[str], table_format: TableFormat) -> str | None:
-    """Return the first text or nan which is in the place of a number of the reference table, if any."""
-    rows = zip(read_rows(calculated, table_format), read_rows(reference, table_format), strict=False)
-    for row, reference_row in rows:
-        for value, expected in zip(row.fields, reference_row.fields, strict=False):
-            if value != expected and _is_finite(expected) and not _is_finite(value):
-                return value
+    """Return the first value that should be a number, if any.
+
+    It is a text or a nan in the place of a number of the reference table, or, in a line or a field that this table does
+    not have, a nan or a Fortran overflow, such as ``***``.
+    """
+    rows, reference_rows = (read_rows(lines, table_format) for lines in (calculated, reference))
+    known = {value for row in reference_rows for value in row.fields}
+    for row, reference_row in zip_longest(rows, reference_rows[: len(rows)]):
+        expected_values = reference_row.fields[: len(row.fields)] if reference_row else []
+        for value, expected in zip_longest(row.fields, expected_values):
+            if value == expected:
+                continue
+            is_lost = _is_broken(value) and value not in known if expected is None else _is_finite(expected)
+            if is_lost and not _is_finite(value):
+                return str(value)
     return None
+
+
+def _is_broken(text: str) -> bool:
+    number = parse_number(complex_part(text))
+    return isnan(number) if number is not None else "*" in text and not text.strip("()+-*")
 
 
 def _is_finite(text: str) -> bool:

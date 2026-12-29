@@ -290,8 +290,11 @@ class TestConfig:
 
 def text_changes(file: Path, old: str, new: str) -> str:
     """Return the differences between two versions of a file, in the unified format"""
-    lines = difflib.unified_diff(old.splitlines(), new.splitlines(), str(file), str(file), lineterm="")
-    return "\n".join(lines)
+    # These lines keep their endings, which can be the only change
+    lines = difflib.unified_diff(list(io.StringIO(old)), list(io.StringIO(new)), str(file), str(file))
+    return "\n".join(
+        line.removesuffix("\n") if line.endswith("\n") else f"{line}\n\\ No newline at end of file" for line in lines
+    )
 
 
 def check_writable(file: Path) -> None:
