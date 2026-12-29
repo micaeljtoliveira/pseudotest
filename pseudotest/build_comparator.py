@@ -18,7 +18,7 @@ from pseudotest.config import TestConfig
 from pseudotest.exceptions import ExitCode, UsageError
 from pseudotest.executor import STREAMS, TestExecutor, is_expected_exit, make_writable, working_directory
 from pseudotest.formatting import Colors, Console
-from pseudotest.masks import Mask, load_masks, mask_text
+from pseudotest.masks import Rule, hide_numbers, is_ignored, load_masks, mask_text, tolerances
 from pseudotest.preparation import open_test, select_inputs
 from pseudotest.report import append_report
 
@@ -175,7 +175,7 @@ class ComparisonSummary:
         return ExitCode.OK if self.passed else ExitCode.TEST_FAILURE
 
 
-def compare_contents(path: str, baseline: bytes, candidate: bytes, masks: list[Mask]) -> FileDifference | None:
+def compare_contents(path: str, baseline: bytes, candidate: bytes, masks: list[Rule]) -> FileDifference | None:
     """Compare the contents of a file written by the two builds.
 
     Files with a null byte are binary: masks do not apply to them. The lines of the others are separated by ``\\n``
@@ -191,6 +191,12 @@ def compare_contents(path: str, baseline: bytes, candidate: bytes, masks: list[M
 
     texts = [_decode(content) for content in (baseline, candidate)]
     masked = [mask_text(path, text, masks).split("\n") for text in texts]
+    if accepted := tolerances(path, masks):
+        # The lines that are close enough are not different ones
+        masked[1] = [
+            a if a is not None and (a == b or any(rule.accepts(a, b) for rule in accepted)) else b
+            for a, b in zip_longest(masked[0][: len(masked[1])], masked[1])
+        ]
     if masked[0] == masked[1]:
         return None
     first = next(i for i, (a, b) in enumerate(zip_longest(*masked)) if a != b)
@@ -270,10 +276,14 @@ def _printable(text: str) -> str:
     return text.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
 
 
-def _masked_digest(path: str, content: bytes, masks: list[Mask]) -> str:
+def _masked_digest(path: str, content: bytes, masks: list[Rule]) -> str:
     """Return the SHA-256 of a file, computed after masking unless it is binary."""
     if b"\0" not in content:
-        content = mask_text(path, _decode(content), masks).encode("utf-8", "surrogateescape")
+        text = mask_text(path, _decode(content), masks)
+        if tolerances(path, masks):
+            # The digest of another run could not be the same with other numbers
+            text = "\n".join(map(hide_numbers, text.split("\n")))
+        content = text.encode("utf-8", "surrogateescape")
     return hashlib.sha256(content).hexdigest()
 
 
@@ -306,7 +316,7 @@ class BuildComparator:
     def __init__(self, colors: Colors | None = None, timeout_factor: float = 1, quiet: bool = False):
         self.console = Console(colors, quiet)
         self.executor = TestExecutor(keep_input=True, timeout_factor=timeout_factor)
-        self.masks: list[Mask] = []
+        self.masks: list[Rule] = []
         self.streams = False
         # Digests of the files left by the previous input with each build, by path
         self._previous: dict[str, tuple[str | None, ...]] = {}
@@ -421,6 +431,8 @@ class BuildComparator:
         files = self.executor.files
         current: dict[str, tuple[str | None, ...]] = {}
         for path in sorted(_output_files(root / "baseline") | _output_files(root / "candidate")):
+            if is_ignored(path, self.masks):
+                continue
             contents = [_read_output(root / side / path) for side in SIDES]
             # They often hold times, so they are only compared when asked, and always exist, even if nothing is written
             if path in STREAMS and (not self.streams or contents == [b"", b""]):

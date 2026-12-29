@@ -110,7 +110,7 @@ Key design choices:
    previous input are kept, so that a file neither build touched is skipped, as are unchanged copies of the input and of
    the extra files. The outputs in the report are chosen from the files of the baseline alone, for `pseudotest-record`.
 3. Compare files with `compare_contents`: `masks.mask_text` replaces the masked text by a null byte, which a text file
-   does not contain, and the lines are then compared exactly.
+   does not contain, and the lines are then compared exactly, or with the tolerances of the file.
 
 The executor is told to keep the copy of the input, which is removed after the comparison, so that a program that writes
 its results over its input is compared too.
@@ -229,7 +229,7 @@ These functions join the keys of all the match types:
 | `reserved_keys()` | All match parameters; tells parameters from match names, and rejects unknown parameters |
 | `reference_keys()` | Keys that hold a reference value (`value`, `count`, `size`, `reference_file`, `count_files`, `file_is_present`, `file_is_missing`); used to report a match whose handler is not called |
 | `internal_keys()` | Keys excluded from reports (`match`) |
-| `non_updatable_keys()` | Reference keys that `pseudotest-update` must never modify (`reference_file`, `file_is_present`, `file_is_missing`) |
+| `non_updatable_keys()` | Reference keys that `pseudotest-update` must never modify in the test file (`reference_file`, whose content is replaced by `MatchUpdater.apply_tables`; `file_is_present`, `file_is_missing`) |
 
 ### Adding a new match type
 

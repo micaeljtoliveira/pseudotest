@@ -5,11 +5,12 @@ delegating execution to :class:`~pseudotest.executor.TestExecutor`, and delegati
 :mod:`pseudotest.matchers`.
 """
 
+import logging
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from pseudotest.config import TestConfig
+from pseudotest.config import TestConfig, text_changes, write_file
 from pseudotest.config_updater import MatchUpdater, UpdateMode
 from pseudotest.executor import TestExecutor, read_streams, working_directory
 from pseudotest.formatting import Colors, Console
@@ -95,6 +96,7 @@ class PseudoTestRunner:
                 self.summary.match_results += results
                 if self.updater and self._updating:
                     self.updater.apply(node.definition, results)
+                    self.updater.apply_tables(results, work_dir, test_dir)
                 entries = {result.name: ReportWriter.build_match_entry(result) for result in results}
                 report.update({node.name: entries} if node.nested else entries)
         return report
@@ -182,6 +184,7 @@ class PseudoTestRunner:
         inputs: Sequence[str] = (),
         check_only: bool = False,
         labels: Sequence[str] = (),
+        dry_run: bool = False,
     ) -> RunSummary:
         """Main entry point for running tests.
 
@@ -197,6 +200,7 @@ class PseudoTestRunner:
             inputs: Names of the inputs to run, or patterns such as ``"water_*"`` (default: all of them)
             labels: Labels of which the test must have one to run (default: any test runs)
             check_only: Whether to only check the test file and the files it uses, except the executables
+            dry_run: Whether to show the changes of *update_mode* instead of writing them
 
         Returns:
             The summary of the run, whose ``exit_code`` is the exit code of the command running the test
@@ -209,7 +213,7 @@ class PseudoTestRunner:
         self.updater = MatchUpdater(update_mode) if update_mode else None
 
         test_config_file = Path(test_file_path)
-        updated_file = (update_output or test_config_file) if update_mode else None
+        updated_file = (update_output or test_config_file) if update_mode and not dry_run else None
         test_config = open_test(test_config_file, (report_file, updated_file), self.console, labels)
         self.summary = RunSummary(
             test_config.name, enabled=test_config.enabled, skip_reason=test_config.disabled_reason()
@@ -238,15 +242,37 @@ class PseudoTestRunner:
             self.console.info(f"{self.summary.skip_reason}: skipping test")
 
         # The test file comes first: it must be updated even if the report cannot be written
-        if self.updater and (self.updater.modified or update_output):
-            output_path = Path(update_output) if update_output else test_config_file
-            test_config.save(output_path)
-            self.summary.updated_file = output_path
-            self.console.show(f"Updated {self.updater.mode.description} in {output_path}")
+        if self.updater:
+            self._write_updates(self.updater, test_config, test_config_file, update_output, dry_run)
         if report_file:
             ReportWriter.write(report_file, test_file_path, test_config.data, report_inputs, self.summary.enabled)
 
         return self.summary
+
+    def _write_updates(
+        self, updater: MatchUpdater, test_config: TestConfig, test_file: Path, output: str | None, dry_run: bool
+    ) -> None:
+        """Write the updated test file and reference files, or only show how they change."""
+        path = Path(output) if output else test_file
+        if dry_run:
+            changes = [test_config.changes(path)] if updater.modified else []
+            if not output:
+                changes += [text_changes(file, *texts) for file, texts in updater.tables.items()]
+            for text in changes:
+                self.console.show(text.encode("utf-8", "surrogateescape").decode("utf-8", "replace"))
+            if not changes:
+                self.console.show("Nothing to update")
+            return
+        if updater.modified or output:
+            test_config.save(path)
+            self.summary.updated_file = path
+            self.console.show(f"Updated {updater.mode.description} in {path}")
+        for file, (_, new) in updater.tables.items():
+            if output:
+                logging.warning(f"Not updating the reference file {file}, as the test file is written to {output}")
+                continue
+            write_file(file, new)
+            self.console.show(f"Updated reference file {file}")
 
     def _check(
         self, test_config: TestConfig, patterns: Sequence[str], executable_directories: list[Path | None]

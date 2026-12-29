@@ -37,6 +37,7 @@ def test_update_mode(flag, mode):
         inputs=[],
         check_only=False,
         labels=[],
+        dry_run=False,
     )
 
 
@@ -71,6 +72,7 @@ def test_options_passed_to_runner():
         inputs=["a*"],
         check_only=False,
         labels=[],
+        dry_run=False,
     )
 
 

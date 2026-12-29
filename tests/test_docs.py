@@ -13,7 +13,7 @@ import pytest
 
 from pseudotest.config import yaml
 from pseudotest.matchers import reserved_keys
-from pseudotest.schema import INPUT_KEYS, TOP_LEVEL_KEYS
+from pseudotest.schema import INPUT_KEYS, MAPPING_PARAMETERS, TOP_LEVEL_KEYS
 
 ROOT = Path(__file__).resolve().parents[1]
 # The developer guide is left out, as its example of a new match type uses a key that is not registered
@@ -43,7 +43,7 @@ def _unknown_keys(node: Any) -> Iterator[str]:
     """
     if isinstance(node, Mapping):
         for key, value in node.items():
-            if key == "Environment":
+            if key == "Environment" or key in MAPPING_PARAMETERS:
                 continue
             if isinstance(value, Mapping):
                 yield from _unknown_keys(value)

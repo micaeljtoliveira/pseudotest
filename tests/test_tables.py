@@ -73,3 +73,159 @@ def test_different_invalid_characters(ws):
     (ws.root / "reference.dat").write_bytes(b"\x80\n")
     ws.matches("table: {file: out, reference_file: reference.dat}")
     assert ws.run().rc == ExitCode.TEST_FAILURE
+
+
+@pytest.mark.parametrize(
+    ("lines", "options", "problem"),
+    [
+        (["0.0 1.5", "1.0 2.0", "2.0 4.0"], {"field_tolerances": {2: 0.5}, "tolerance": 0.1}, None),
+        (["0.0 1.5", "1.0 2.0", "2.0 4.0"], {"field_tolerances": {-1: 0.5}}, None),
+        (["0.0 1.5", "1.0 2.0", "2.0 4.0"], {"field_tolerances": {1: 0.5}}, "field 2: 1.5 instead of 1.00"),
+        (["0.0 1.5", "1.0 2.0", "2.0 4.0"], {"field_tolerances": {1: 0, 2: 0.1}, "relative": 0.5}, None),
+        (REFERENCE, {"field_tolerances": {-3: 0.5}}, "No line has the field -3 of 'field_tol'"),
+    ],
+)
+def test_field_tolerances(lines, options, problem):
+    difference = find_table_difference(lines, REFERENCE, **options)
+    assert difference is None if problem is None else problem in difference
+
+
+def test_table_format(ws):
+    """Header lines and other comments are not compared, also by an aggregate."""
+    ws.mock({"out": "2026 12\n! new\n#1 1.0\n#2 2.5\n"})
+    ws.input("ref", "2025\n\n#1 1.0\n  ! old\n#2 2.0\n")
+    table = "table: {file: out, reference_file: ref, comment: '!%', skip_lines: 1, field_tol: {2: 0.5}}"
+    total = "sum: {file: out, aggregate: sum, field: 2, value: 3.5, comment: '!', skip_lines: 1}"
+    ws.matches(f"{table}\n{total}")
+    assert ws.run("-r", str(ws.report)).rc == ExitCode.OK
+    entry = ws.load_report()["Inputs"]["input.txt"]["Matches"]["table"]
+    assert (entry["comment"], entry["skip_lines"], dict(entry["field_tol"])) == ("!%", 1, {2: 0.5})
+    ws.matches("list: {file: out, reference_file: ref, comment: '!', skip_lines: [1, 1], tol: 0.5}")
+    assert ws.run().rc == ExitCode.OK
+    ws.matches("table: {file: out, reference_file: ref, skip_lines: 5}")
+    assert "Reference file has no values" in ws.run().log
+    ws.matches("table: {file: out, reference_file: ref, skip_lines: 1, comment: ''}")
+    assert "The first one is in line 2, field 1: ! instead of #1" in ws.run().out
+
+
+@pytest.mark.parametrize(
+    ("keys", "problem"),
+    [
+        ("reference_file: ref, field_tol: {0: 1}", "'field_tol' must be a mapping of field numbers to tolerances"),
+        ("reference_file: ref, field_tol: 1", "'field_tol' must be a mapping of field numbers to tolerances"),
+        ("reference_file: ref, field_tol: {1: a}", "'field_tol' must be a mapping of field numbers to tolerances"),
+        ("reference_file: ref, field: 1, field_tol: {1: 1}", "'field_tol' has no effect with 'field': use 'tol'"),
+        ("line: 1, field: 1, value: 1, field_tol: {1: 1}", "'field_tol' has no effect without 'reference_file'"),
+        (
+            "line: 1, field: 1, value: 1, comment: '!'",
+            "'comment' has no effect without 'reference_file' or",
+        ),
+        ("size: 1, skip_lines: 1", "'skip_lines' has no effect with 'size'"),
+        ("reference_file: ref, comment: }", "'comment' must be a string of characters, in quotes"),
+        ("reference_file: ref, skip_lines: -1", "'skip_lines' must be an integer, 0 or larger"),
+    ],
+)
+def test_invalid_parameters(ws, keys, problem):
+    ws.mock()
+    ws.input("ref", "1\n")
+    ws.matches(f"a: {{file: f, {keys.rstrip('}') if keys.endswith(': }') else keys}}}")
+    result = ws.run()
+    assert result.rc == ExitCode.USAGE
+    assert problem in result.log
+
+
+class TestUpdate:
+    MATCHES = "table: {file: out, reference_file: ref, tol: 0.1}\na: {file: out, line: -1, field: 2, value: 1.0}"
+
+    @pytest.fixture(autouse=True)
+    def files(self, ws):
+        ws.mock({"out": "# x\r\n1 1.5\n"})
+        ws.input("ref", "1 1.0\n")
+        ws.matches(self.MATCHES)
+
+    def reference(self, ws):
+        return (ws.root / "ref").read_bytes()
+
+    def test_reference(self, ws):
+        result = ws.update("-r")
+        assert f"Updated reference file {ws.root / 'ref'}" in result.out
+        assert self.reference(ws) == (b"# x\r\n1 1.5\n")
+        assert ws.load_matches()["a"]["value"] == 1.5
+
+    @pytest.mark.parametrize("mode", ["-r", "-R"])
+    def test_passing(self, ws, mode):
+        """Only -R replaces a reference file when the match passes."""
+        ws.input("ref", "1 1.50\n")
+        ws.matches("table: {file: out, reference_file: ref}")
+        result = ws.update(mode)
+        assert result.rc == ExitCode.OK
+        assert ("Updated" in result.out) == (mode == "-R")
+        assert self.reference(ws) == (b"1 1.50\n" if mode == "-r" else b"# x\r\n1 1.5\n")
+
+    @pytest.mark.parametrize(
+        ("mode", "keys", "table"),
+        [
+            ("-t", "", "1 2\n"),
+            ("-r", "protected: true", "1 2\n"),
+            ("-r", "", "# 1\n"),
+            ("-r", "", "1 nan\n"),
+            ("-r", "", "1 **\n"),
+            ("-r", "", None),
+        ],
+    )
+    def test_unchanged(self, ws, mode, keys, table):
+        ws.mock({} if table is None else {"out": table})
+        ws.matches(f"table: {{file: out, reference_file: ref, {keys}}}")
+        result = ws.update(mode)
+        assert result.rc == ExitCode.TEST_FAILURE
+        assert "Updated" not in result.out
+        assert self.reference(ws) == b"1 1.0\n"
+        warnings = {"# 1\n": "has no values", "1 nan\n": "has 'nan' instead of a number", "1 **\n": "has '**' instead"}
+        assert warnings.get(table, "") in result.log
+
+    def test_other_output(self, ws):
+        result = ws.update("-r", "-o", str(ws.root / "new.yaml"))
+        assert "Not updating the reference file" in result.log
+        assert self.reference(ws) == b"1 1.0\n"
+
+    def test_inputs_with_different_files(self, ws):
+        ws.input("1", "")
+        ws.input("2", "")
+        ws.input("ref", "0 1")
+        ws.config("""
+            Name: T
+            Executable: cp.sh
+            Inputs:
+              "1": {}
+              "2": {}
+            Matches:
+              table: {file: out, reference_file: ref}
+            """)
+        script = ws.bin / "cp.sh"
+        script.write_text('#!/bin/sh\necho "$1 1" > out\n')
+        script.chmod(0o755)
+        result = ws.update("-r")
+        assert "'ref' give different files: keeping that of the first one" in result.log
+        assert self.reference(ws) == b"1 1\n"
+
+    def test_dry_run(self, ws):
+        ws.mock({"out": "1 1.5\n\u00e9 1.5\n"})
+        before = ws.test_file.read_text()
+        result = ws.update("-r", "--dry-run", "-q")
+        assert result.rc == ExitCode.TEST_FAILURE
+        assert f"--- {ws.test_file}\n+++ {ws.test_file}\n@@" in result.out
+        assert "value: 1.5}" in result.out
+        assert f"+++ {ws.root / 'ref'}\n@@ -1 +1,2 @@\n-1 1.0\n+1 1.5\n+\u00e9 1.5" in result.out
+        assert "Updated" not in result.out
+        assert (ws.test_file.read_text(), self.reference(ws)) == (before, b"1 1.0\n")
+        output = ws.root / "new.yaml"
+        result = ws.update("-r", "--dry-run", "-o", str(output))
+        assert f"+++ {output}" in result.out
+        assert "ref" + "\n@@" not in result.out
+        assert not output.exists()
+
+    def test_dry_run_without_changes(self, ws):
+        ws.mock({"out": "1 1.0\n"})
+        result = ws.update("-r", "--dry-run")
+        assert result.rc == ExitCode.OK
+        assert "Nothing to update" in result.out

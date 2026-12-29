@@ -1,12 +1,32 @@
 """Comparison of a file containing a table of values with a reference file."""
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
-from math import isnan
-from typing import NamedTuple
+from math import isfinite, isnan
+from typing import Any, NamedTuple
 
-from pseudotest.comparator import absolute_tolerance, compare, complex_part, quick_compare
+from pseudotest.comparator import absolute_tolerance, compare, complex_part, parse_number, quick_compare
 from pseudotest.value_extractors import split_fields
+
+
+class TableFormat(NamedTuple):
+    """Lines of a file that are not rows of its table, besides the empty ones.
+
+    Attributes:
+        comment: Characters starting a comment line
+        skip_lines: Number of lines at the start of the file
+    """
+
+    comment: str = "#"
+    skip_lines: int = 0
+
+    @classmethod
+    def of(cls, params: Mapping[str, Any]) -> "TableFormat":
+        """Return the format given by the parameters of a match."""
+        return cls(params.get("comment", "#"), params.get("skip_lines", 0))
+
+
+NO_HEADER = TableFormat()
 
 
 class Row(NamedTuple):
@@ -16,14 +36,34 @@ class Row(NamedTuple):
     fields: list[str]
 
 
-def read_rows(lines: list[str]) -> list[Row]:
-    """Return the rows of a table, ignoring the empty lines and those starting with ``#``."""
-    return [Row(i, split_fields(line)) for i, line in enumerate(lines, 1) if line.strip() and line.strip()[0] != "#"]
+def read_rows(lines: list[str], table_format: TableFormat = NO_HEADER) -> list[Row]:
+    """Return the rows of a table."""
+    comment, start = table_format
+    return [
+        Row(i, split_fields(line))
+        for i, line in enumerate(lines[start:], start + 1)
+        if line.strip() and line.strip()[0] not in comment
+    ]
 
 
-def has_values(lines: list[str]) -> bool:
+def has_values(lines: list[str], table_format: TableFormat = NO_HEADER) -> bool:
     """Whether a table has at least one row."""
-    return bool(read_rows(lines))
+    return bool(read_rows(lines, table_format))
+
+
+def find_lost_number(calculated: list[str], reference: list[str], table_format: TableFormat) -> str | None:
+    """Return the first text or nan which is in the place of a number of the reference table, if any."""
+    rows = zip(read_rows(calculated, table_format), read_rows(reference, table_format), strict=False)
+    for row, reference_row in rows:
+        for value, expected in zip(row.fields, reference_row.fields, strict=False):
+            if value != expected and _is_finite(expected) and not _is_finite(value):
+                return value
+    return None
+
+
+def _is_finite(text: str) -> bool:
+    number = parse_number(complex_part(text))
+    return number is not None and isfinite(number)
 
 
 def find_table_difference(
@@ -32,6 +72,8 @@ def find_table_difference(
     field: int | None = None,
     tolerance: float | None = None,
     relative: float | None = None,
+    field_tolerances: Mapping[int, float] | None = None,
+    table_format: TableFormat = NO_HEADER,
 ) -> str | None:
     """Compare two tables value by value, like :func:`~pseudotest.comparator.compare`, except that equal numbers match.
 
@@ -41,6 +83,8 @@ def find_table_difference(
         field: The only field to compare, 1-based or from the last one when negative, or None to compare all of them
         tolerance: Absolute tolerance
         relative: Tolerance relative to each reference value
+        field_tolerances: Absolute tolerances of some fields, numbered like *field*, instead of *tolerance*
+        table_format: Which lines of the two files are not compared
 
     Returns:
         The description of the differences, or None if there is none
@@ -49,9 +93,14 @@ def find_table_difference(
         >>> find_table_difference(["# x y", "1 2.50"], ["1 2.52"])
         '1 value differs, by up to 0.02. The first one is in line 2, field 2: 2.50 instead of 2.52 (Values differ)'
     """
-    rows, reference_rows = read_rows(calculated), read_rows(reference)
+    rows, reference_rows = read_rows(calculated, table_format), read_rows(reference, table_format)
     if len(rows) != len(reference_rows):
         return f"The number of lines with values is {len(rows)} instead of {len(reference_rows)}"
+
+    tolerances = field_tolerances or {}
+    size = max((len(row.fields) for row in reference_rows), default=0)
+    if missing := next((number for number in tolerances if abs(number) > size), None):
+        return f"No line has the field {missing} of 'field_tol'"
 
     problems = _Problems()
     for row, reference_row in zip(rows, reference_rows, strict=True):
@@ -62,7 +111,8 @@ def find_table_difference(
         for number, value, expected in _values(row, reference_row, field):
             # Most values are the same, and comparing numbers is slow
             if value != expected:
-                problems.check(row.line, number, value, expected, tolerance, relative)
+                own_tolerance = tolerances.get(number, tolerances.get(number - 1 - len(row.fields), tolerance))
+                problems.check(row.line, number, value, expected, own_tolerance, relative)
     return problems.description() if problems.count else None
 
 

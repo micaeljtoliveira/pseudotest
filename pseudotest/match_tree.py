@@ -13,7 +13,8 @@ from typing import Any
 from pseudotest.config import broadcast_params, own_keys
 from pseudotest.exceptions import UsageError
 from pseudotest.matchers import check_parameters, check_tolerances, read_table, reserved_keys
-from pseudotest.tables import has_values
+from pseudotest.schema import MAPPING_PARAMETERS
+from pseudotest.tables import TableFormat, has_values
 
 
 @dataclass
@@ -71,7 +72,7 @@ def parse_matches(scope: Mapping[str, Any], path: str) -> list[MatchGroup | Matc
     parameter_names = reserved_keys()
     params = {key: value for key, value in scope.items() if key in parameter_names}
     for key, value in params.items():
-        if isinstance(value, Mapping):
+        if isinstance(value, Mapping) and key not in MAPPING_PARAMETERS:
             raise UsageError(f"Match '{path} > {key}' is named after a match parameter; choose another name")
 
     nodes = [
@@ -161,5 +162,5 @@ def check_reference_files(nodes: list[MatchGroup | MatchLeaf], test_dir: Path) -
             file = test_dir / params["reference_file"]
             if not file.is_file():
                 raise UsageError(f"Reference file not found: {file}")
-            if not has_values(read_table(file)):
+            if not has_values(read_table(file), TableFormat.of(params)):
                 raise UsageError(f"Reference file has no values: {file}")

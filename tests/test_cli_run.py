@@ -33,6 +33,7 @@ class TestMain:
             inputs=[],
             check_only=False,
             labels=[],
+            dry_run=False,
         )
 
     def test_short_options(self):
@@ -57,6 +58,7 @@ class TestMain:
             inputs=[],
             check_only=False,
             labels=[],
+            dry_run=False,
         )
 
 

@@ -26,6 +26,7 @@ def run_test(test_file: str, args: argparse.Namespace, colors: Colors) -> RunSum
         inputs=args.inputs,
         check_only=args.check,
         labels=args.labels,
+        dry_run=args.dry_run,
     )
 
 
@@ -49,7 +50,7 @@ def main(command_line_args: list[str] | None = None) -> int:
         action="store_true",
         help="Only check the test files and the files they use, without any executable",
     )
-    argument_parser.set_defaults(update_mode=None, output=None)
+    argument_parser.set_defaults(update_mode=None, dry_run=False, output=None)
     args = argument_parser.parse_args(command_line_args)
     if args.check and (args.report or args.junit):
         argument_parser.error("--check cannot be used with a report, as there are no results")

@@ -22,6 +22,7 @@ from copy import deepcopy
 from decimal import ROUND_CEILING, Context, Decimal
 from enum import StrEnum
 from itertools import chain
+from pathlib import Path
 from typing import Any
 
 from ruamel.yaml.comments import CommentedSeq
@@ -39,8 +40,9 @@ from pseudotest.comparator import (
 )
 from pseudotest.config import merged_mappings, own_keys, yaml
 from pseudotest.match_tree import MatchGroup, MatchLeaf, leaves
-from pseudotest.matchers import non_updatable_keys, reference_keys
+from pseudotest.matchers import is_table_match, non_updatable_keys, reference_keys
 from pseudotest.results import MatchResult
+from pseudotest.tables import TableFormat, find_lost_number, has_values
 
 # ---------------------------------------------------------------------------
 # Tolerance computation
@@ -183,6 +185,8 @@ class MatchUpdater:
         self._own_lists: set[tuple[int, str]] = set()
         # Matches using the parameters of a mapping, by its identity: their mapping and their number of elements
         self._users: dict[int, list[tuple[Mapping[str, Any], int]]] = {}
+        # Reference files, with the text that their matches need
+        self._tables: dict[Path, str] = {}
 
     def register(self, trees: Iterable[list[MatchGroup | MatchLeaf]]) -> None:
         """Find which matches share their parameters, through YAML anchors, in all the match trees of a test file."""
@@ -227,6 +231,39 @@ class MatchUpdater:
             if isinstance(values, list) and all(value == values[0] for value in values):
                 match_def[key] = values[0]
                 self._own_lists.discard((id(match_def), key))
+
+    def apply_tables(self, results: list[MatchResult], work_dir: Path, test_dir: Path) -> None:
+        """Keep the files that differ from their reference files, before another input changes them.
+
+        Args:
+            results: Results of matches
+            work_dir: Working directory, containing the files
+            test_dir: Directory of the test file, containing the reference files
+        """
+        for result in results:
+            # A file that this input did not write has no reference key
+            is_table = result.reference_key == "reference_file" and is_table_match(result.name, result.params)
+            if self.mode is UpdateMode.TOLERANCE or not is_table or result.params.get("protected"):
+                continue
+            file, reference = (Path(result.params[key]) for key in ("file", "reference_file"))
+            if not (work_dir / file).is_file():
+                continue
+            old, new = _read_text(test_dir / reference), _read_text(work_dir / file)
+            if result.passed and self.mode is UpdateMode.REFERENCE:
+                self._tables.setdefault(test_dir / reference, old)
+            elif problem := _table_problem(new, old, TableFormat.of(result.params)):
+                logging.warning(f"Not replacing the reference file '{reference}' with '{file}', which {problem}")
+            elif self._tables.setdefault(test_dir / reference, new) != new:
+                logging.warning(
+                    f"The matches sharing the reference file '{reference}' give different files: "
+                    "keeping that of the first one"
+                )
+
+    @property
+    def tables(self) -> dict[Path, tuple[str, str]]:
+        """The old and the new text of each reference file to change."""
+        texts = {file: (_read_text(file), new) for file, new in self._tables.items()}
+        return {file: (old, new) for file, (old, new) in texts.items() if old != new}
 
     def _own_list(self, match_def: MutableMapping[str, Any], key: str) -> list[Any]:
         """Return a list of the match, after copying it once, as other matches can share it through an anchor."""
@@ -322,6 +359,20 @@ class MatchUpdater:
         else:
             match_def["tol"] = new_tol
         return True
+
+
+def _read_text(file: Path) -> str:
+    """Return the text of a table, from which ``write_file`` writes the same bytes."""
+    return file.read_bytes().decode("utf-8", "surrogateescape")
+
+
+def _table_problem(new: str, old: str, table_format: TableFormat) -> str | None:
+    """Return why a table cannot be a new reference file, if so."""
+    lines = new.split("\n")
+    if not has_values(lines, table_format):
+        return "has no values"
+    lost = find_lost_number(lines, old.split("\n"), table_format)
+    return None if lost is None else f"has '{lost}' instead of a number"
 
 
 def _effective_precision(result: MatchResult) -> float:
