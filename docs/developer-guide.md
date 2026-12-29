@@ -244,7 +244,7 @@ def my_handler(work_dir: Path, params: ChainMap[str, Any]) -> tuple[str | float,
 ```
 
 The handler finds its files from its parameters, relative to the working directory. To read a reference file too, give it
-a third parameter called `test_dir`, which receives the directory of the test file. Register it:
+a third parameter called `test_dir`, without a default value, which receives the directory of the test file. Register it:
 
 ```python
 from pseudotest import register_match_handler

@@ -9,7 +9,6 @@ import hashlib
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from difflib import SequenceMatcher
 from itertools import islice, zip_longest
 from os.path import commonprefix
 from pathlib import Path
@@ -29,7 +28,7 @@ SIDES = ("baseline", "candidate")
 _DISPLAY_WIDTH = 160
 
 # Largest product of the numbers of lines, between the first and the last difference, whose moved lines are looked for
-_LARGEST_DIFF = 10**7
+_LARGEST_DIFF = 10**8
 
 # Number of bytes of the binary files compared at once
 _CHUNK = 65536
@@ -192,10 +191,37 @@ def _count_differences(baseline: list[str], candidate: list[str]) -> int:
     by_position = sum(a != b for a, b in zip_longest(baseline, candidate))
     if len(baseline) * len(candidate) > _LARGEST_DIFF:
         return by_position
-    changes = SequenceMatcher(None, baseline, candidate).get_opcodes()
-    # A changed line is a removed one replaced by an added one
-    aligned = sum(max(i2 - i1, j2 - j1) for tag, i1, i2, j1, j2 in changes if tag != "equal")
-    return min(aligned, by_position)
+    return min(_count_aligned_differences(baseline, candidate), by_position)
+
+
+def _count_aligned_differences(baseline: list[str], candidate: list[str]) -> int:
+    """Return the number of lines that differ, once the longest common subsequence of lines is aligned.
+
+    It is found with the bit-parallel algorithm of Hyyrö (2004), as the time taken by ``difflib`` has no useful bound
+    when lines are repeated.
+    """
+    masks: dict[str, int] = {}
+    for j, line in enumerate(candidate):
+        masks[line] = masks.get(line, 0) | 1 << j
+    # In row i, a zero in bit j means that line j makes the subsequence common with the first i lines longer
+    ones = (1 << len(candidate)) - 1
+    rows = [ones]
+    for line in baseline:
+        common = rows[-1] & masks.get(line, 0)
+        rows.append((rows[-1] + common | rows[-1] - common) & ones)
+
+    # Go back from the ends. A changed line is a removed one replaced by an added one.
+    count = removed = added = 0
+    i, j = len(baseline), len(candidate)
+    while i and j:
+        if rows[i] >> (j - 1) & 1:
+            j, added = j - 1, added + 1
+        elif not rows[i - 1] >> (j - 1) & 1:
+            i, removed = i - 1, removed + 1
+        else:
+            i, j = i - 1, j - 1
+            count, removed, added = count + max(removed, added), 0, 0
+    return count + max(removed + i, added + j)
 
 
 def _compare_binaries(path: str, baseline: bytes, candidate: bytes) -> FileDifference:

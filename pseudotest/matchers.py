@@ -49,7 +49,7 @@ from pseudotest.value_extractors import (
 
 MatchPredicate = Callable[[ChainMap[str, Any]], bool]
 # (work_dir, params) -> (calculated_value, reference_key), raising ExtractionError when no value can be extracted
-# If it has a parameter called 'test_dir', it is also given the directory of the test file
+# If it requires a parameter called 'test_dir', it is also given the directory of the test file
 MatchHandler = Callable[..., tuple[Any, str]]
 
 
@@ -77,12 +77,21 @@ class MatchType:
 
     @cached_property
     def needs_test_dir(self) -> bool:
-        """Whether the handler has a parameter called ``test_dir``, for the directory of the test file."""
+        """Whether the handler requires a ``test_dir``, besides its first two arguments.
+
+        One with a default value, bound by a partial or given by a decorator does not need the one of the test file.
+        """
         try:
-            return "test_dir" in inspect.signature(self.handler).parameters
+            parameters = list(inspect.signature(self.handler, follow_wrapped=False).parameters.values())
         except (TypeError, ValueError):
             # Some functions written in C have no signature
             return False
+        return any(
+            parameter.name == "test_dir"
+            and parameter.default is parameter.empty
+            and (index > 1 or parameter.kind is parameter.KEYWORD_ONLY)
+            for index, parameter in enumerate(parameters)
+        )
 
     @property
     def origin(self) -> str:
@@ -155,9 +164,9 @@ def register_match_handler(
                  working directory, and returns it with the parameter
                  holding the reference value. The value is the text printed
                  by the program, whose digits give its precision, or a
-                 number, which is exact. If the handler has a parameter
-                 called ``test_dir``, it is given the directory of the
-                 test file. The handler raises
+                 number, which is exact. If the handler has a third
+                 parameter called ``test_dir``, without a default value, it
+                 receives the directory of the test file. The handler raises
                  :class:`~pseudotest.exceptions.ExtractionError` when no
                  value can be extracted.
         keys: Parameter keys used by this handler, including those of the
@@ -404,7 +413,7 @@ def _handle_content_from_file(work_dir: Path, params: ChainMap[str, Any]) -> tup
     return handle_content_matches(lines, params)
 
 
-def handle_table_matches(work_dir: Path, params: ChainMap[str, Any], test_dir: Path = Path()) -> tuple[str, str]:
+def handle_table_matches(work_dir: Path, params: ChainMap[str, Any], test_dir: Path) -> tuple[str, str]:
     """Compare a file, or one of its fields, with a reference file, value by value.
 
     Args:

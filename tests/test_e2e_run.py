@@ -480,7 +480,7 @@ class TestExecution:
 
     def test_output_with_the_date_and_size_of_the_previous_one(self, ws):
         """A program can set the date of its output, which must be read again for each input."""
-        ws.executable("#!/bin/sh\ncp $1 out; touch -d 2020-01-01 out\n")
+        ws.executable("#!/bin/sh\ncp $1 out; touch -t 202001010000 out\n")
         ws.input("a", "E 1.0\n")
         ws.input("b", "E 2.0\n")
         ws.config(

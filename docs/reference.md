@@ -148,7 +148,7 @@ register_match_handler(
 | Argument | Description |
 |---|---|
 | `predicate` | Function called with the parameters of a match, which returns whether it is of this type. The types of the plugins are tried before the built-in ones |
-| `handler` | Function called with the working directory, a `pathlib.Path`, and the parameters of a match, a mapping. If it has a parameter called `test_dir`, it also receives the directory of the test file, e.g. to read a reference file. It returns the calculated value and the name of the parameter holding the reference |
+| `handler` | Function called with the working directory, a `pathlib.Path`, and the parameters of a match, a mapping. If it has a third parameter called `test_dir`, without a default value, it also receives the directory of the test file, e.g. to read a reference file. It returns the calculated value and the name of the parameter holding the reference |
 | `keys` | Parameters that the handler uses, which cannot be names of matches. Any other parameter of the match is an error, except `file`, `directory`, `tol`, `rtol`, `protected`, `from_previous` and `match`. Without any key here or below, the parameters are not checked |
 | `reference_keys` | Parameters that can hold a reference |
 | `internal_keys` | Parameters left out of the reports |

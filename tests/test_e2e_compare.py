@@ -1,6 +1,7 @@
 """End-to-end tests of ``pseudotest-compare``: files, executions, masks and report of two builds."""
 
 import hashlib
+import sys
 
 import pytest
 
@@ -118,6 +119,7 @@ class TestFiles:
         ws.executable(script.format(f"bytes({size + 4}) + b'x' + bytes({2 * size - 5}) + b'yz'"), "../new/mock.py")
         assert f"differ from byte {size + 5} (3 bytes differ)" in ws.compare().out
 
+    @pytest.mark.skipif(sys.platform == "darwin", reason="macOS only accepts names in UTF-8")
     def test_names_and_lines_that_are_not_utf8(self, ws, builds):
         script = "#!/usr/bin/env python3\nopen(b'\\xff', 'wb').write({})\n"
         ws.executable(script.format(r"b'\xe9'"))
@@ -451,8 +453,10 @@ def test_both_builds_are_required(ws, missing):
         ("abcdef", "abXdeY", 2),
         ("abcdef", "bcdefa", 2),
         ("abcdef", "Xabcde", 2),
+        # Lines repeated many times
+        ("a" + "bcd" * 100 + "e", "bcd" * 100 + "f", 2),
         # Too many lines to look for those that moved
-        ("ab" * 2000, "ba" * 2000, 4000),
+        ("ab" * 6000, "ba" * 6000, 12000),
     ],
 )
 def test_number_of_different_lines(baseline, candidate, count):

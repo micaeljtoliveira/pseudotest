@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from dataclasses import dataclass
+from math import isnan
 from typing import NamedTuple
 
 from pseudotest.comparator import absolute_tolerance, compare, complex_part, quick_compare
@@ -73,11 +74,13 @@ class _Problems:
         count: Number of values
         first: Description of the first one
         largest: Largest difference between numbers, if any
+        farthest: The two numbers with this difference
     """
 
     count: int = 0
     first: str = ""
     largest: float | None = None
+    farthest: tuple[str, str] = ("", "")
 
     def check(
         self, line: int, field: int, value: str, expected: str, tolerance: float | None, relative: float | None
@@ -93,14 +96,18 @@ class _Problems:
         if not self.count:
             self.first = f"line {line}, field {field}: {value} instead of {expected} ({comparison.reason})"
         self.count += 1
-        # Texts have no difference
-        if comparison.difference is not None:
-            self.largest = max(self.largest or 0.0, comparison.difference)
+        # Texts have no difference, and no number is larger than a nan
+        difference = comparison.difference
+        if difference is not None and (self.largest is None or isnan(difference) or difference > self.largest):
+            self.largest, self.farthest = difference, (value, expected)
 
     def description(self) -> str:
         """Return the number of values that differ, and by how much, with the first one."""
         count = "1 value differs" if self.count == 1 else f"{self.count} values differ"
-        largest = "" if self.largest is None else f", by up to {self.largest:g}"
+        largest = ""
+        if self.largest is not None:
+            # The quick comparison has rounding errors
+            largest = f", by up to {compare(*self.farthest).difference:g}"
         return f"{count}{largest}. The first one is in {self.first}"
 
 

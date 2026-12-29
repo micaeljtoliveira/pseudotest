@@ -77,8 +77,8 @@ Other changes:
 - `-i/--input PATTERN` runs some of the inputs only, and `Enabled: false` skips an input. ([#37])
 - `Plugins`, Python files that register new match types. ([#38])
 - A registered match type can return a number, which is exact, instead of a text. ([#45])
-- The handler of a registered match type receives the directory of the test file if it has a parameter called `test_dir`,
-  e.g. to read a reference file. ([#52])
+- The handler of a registered match type receives the directory of the test file if it has a third parameter called
+  `test_dir`, without a default value, e.g. to read a reference file. ([#52])
 - Numbers with a three-digit exponent written by Fortran without a letter, e.g. `0.15-100`, and the parts of complex
   numbers in parentheses. ([#39])
 - `Timeout`, for an input, and an exit code as the value of `ExpectedFailure`. ([#40])

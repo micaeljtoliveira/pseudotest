@@ -44,6 +44,16 @@ def test_different(lines, options, problem):
     assert problem in find_table_difference(lines, REFERENCE, **options)
 
 
+@pytest.mark.parametrize(
+    ("value", "reference", "largest"),
+    [("nan", "1.0", "nan"), ("1234567.89012345", "1234567.89012346", "1e-08")],
+)
+@pytest.mark.parametrize("first", ["1.0", "1.0000000001"])
+def test_largest_difference(first, value, reference, largest):
+    """The largest difference is exact, wherever it is."""
+    assert f"by up to {largest}." in find_table_difference([f"{first} {value}"], [f"1.0 {reference}"])
+
+
 def test_parts_of_complex_numbers():
     assert find_table_difference(["(1.001,2.001)"], ["(1.000,2.000)"], tolerance=0.01) is None
     assert "field 2: 2.1 instead of 2.0" in find_table_difference(["(1.0,2.1)"], ["(1.0,2.0)"], tolerance=0.1 / 2)

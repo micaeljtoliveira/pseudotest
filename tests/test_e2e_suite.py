@@ -6,6 +6,7 @@ import sys
 import xml.etree.ElementTree as ET
 from collections import ChainMap
 from contextlib import nullcontext
+from functools import partial, wraps
 
 import pytest
 
@@ -391,6 +392,19 @@ class TestPlugins:
         (ws.root / "plug.py").write_text(plugin)
         ws.config(self.WITH_PLUGIN + "      lines: {file: ref.txt, line_count: 6}\n")
         assert ws.run().rc == ExitCode.OK
+
+    @pytest.mark.parametrize(
+        "handler",
+        [
+            lambda work_dir, params, test_dir=1: (test_dir, "x"),
+            lambda test_dir, params: (params["x"], "x"),
+            partial(lambda work_dir, params, test_dir: (test_dir, "x"), test_dir=1),
+            wraps(lambda work_dir, params, test_dir: None)(lambda *args: (1, "x")),
+        ],
+    )
+    def test_handler_that_does_not_need_the_directory(self, restore_match_registry, tmp_path, handler):
+        register_match_handler(lambda params: "x" in params, handler, keys={"x"}, reference_keys={"x"})
+        assert match("m", ChainMap({"x": 1}), tmp_path).passed
 
     def test_handler_without_signature(self, restore_match_registry, tmp_path):
         register_match_handler(lambda params: "x" in params, max, keys={"x"})
