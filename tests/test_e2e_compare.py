@@ -383,6 +383,37 @@ class TestMasks:
         assert "Masks file not found: missing.yaml" in result.log
 
 
+@pytest.mark.parametrize("change", ["", "f", "extra", "input.txt"])
+def test_outputs_do_not_depend_on_the_candidate(ws, builds, change):
+    """The candidate changes, for the second input, a file that the baseline leaves as it is."""
+    ws.config("Name: T\nExecutable: mock.py\nExtraFiles: [extra]\nInputs:\n  first:\n  input.txt:\n")
+    ws.input("first")
+    ws.input("extra")
+    script = "#!/usr/bin/env python3\nimport sys\nopen('f', 'w').write('1')\n"
+    ws.executable(script)
+    ws.executable(
+        script + f"if sys.argv[1] == 'input.txt' and {change!r}:\n    open({change!r}, 'w')\n", "../new/mock.py"
+    )
+    result = ws.compare("--report", str(ws.report))
+    assert result.rc == (FAIL if change else OK)
+    inputs = ws.load_report()["Inputs"]
+    assert [list(result["Outputs"]) for result in inputs.values()] == [["f"], []]
+    assert list(inputs["input.txt"]["Differences"]) == ([change] if change else [])
+
+
+def test_file_removed_by_the_candidate(ws, builds):
+    """The baseline leaves the file written by the previous input, which is then not one of its outputs."""
+    ws.config("Name: T\nExecutable: mock.py\nInputs:\n  first:\n  input.txt:\n")
+    ws.input("first")
+    script = "#!/usr/bin/env python3\nimport os, sys\nif sys.argv[1] == 'first':\n    open('f', 'w')\n"
+    ws.executable(script)
+    ws.executable(script + "else:\n    os.remove('f')\n", "../new/mock.py")
+    assert ws.compare("--report", str(ws.report)).rc == FAIL
+    result = ws.load_report()["Inputs"]["input.txt"]
+    assert result["Differences"] == {"f": {"kind": "only in baseline"}}
+    assert result["Outputs"] == {}
+
+
 def test_report(ws, builds):
     builds({"files": {"b": "\0a", "t": "x\ny", "old": ""}}, {"files": {"b": "\0b", "t": "x"}, "exit_code": 3})
     assert ws.compare("--report", str(ws.report)).rc == FAIL

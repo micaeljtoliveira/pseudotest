@@ -7,11 +7,13 @@ Instructions for coding agents working on this repository. They complement the
 
 `pseudotest` is a YAML-driven regression testing framework for scientific software. It runs an executable on input
 files in a temporary working directory, and checks the files it writes against reference values, with tolerances for
-numbers. Three commands are installed:
+numbers. Four commands are installed:
 
 - `pseudotest`: run the test of a YAML test file;
 - `pseudotest-update`: run it and update the tolerances (`-t`) or the reference values (`-r`, `-R`) of the test file;
-- `pseudotest-compare`: run it with two builds and check that they write identical files.
+- `pseudotest-compare`: run it with two builds and check that they write identical files;
+- `pseudotest-record`: write and check a record of the files written by a build, from the reports of
+  `pseudotest-compare`.
 
 ## Setup and commands
 
@@ -48,6 +50,8 @@ CLI (cli_run.py / cli_update.py)        argument parsing, logging, error handlin
 
 - `pseudotest-compare` (`cli_compare.py`) does not evaluate matches: `BuildComparator` (`build_comparator.py`) runs the
   inputs with `TestExecutor`, once per build, and compares the files, after hiding the text of the masks (`masks.py`).
+  `workers.py` runs a process for each test file with `--jobs`.
+- `pseudotest-record` (`cli_record.py`) runs nothing: `baseline_record.py` reads the reports of `pseudotest-compare`.
 - `run()` returns a `RunSummary` (`results.py`), holding the `MatchResult` of every match; the entry points exit with
   its `exit_code`.
 - Errors in a test file or in the files it refers to raise `UsageError` (exit code 2), reported in one line. The test

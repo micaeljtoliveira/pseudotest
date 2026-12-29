@@ -25,11 +25,15 @@ class Colors:
 
     Automatically detects if stdout is a TTY and disables colors if not.
     This ensures clean output when redirecting to files or pipes.
+
+    Args:
+        enabled: Whether to use colors (default: only if stdout is a TTY)
     """
 
-    def __init__(self):
-        """Initialize color codes based on TTY detection."""
-        if sys.stdout.isatty():
+    def __init__(self, enabled: bool | None = None):
+        """Initialize color codes, based on TTY detection by default."""
+        self.enabled = sys.stdout.isatty() if enabled is None else enabled
+        if self.enabled:
             self.BLUE = "\033[34m"
             self.RED = "\033[31m"
             self.GREEN = "\033[32m"

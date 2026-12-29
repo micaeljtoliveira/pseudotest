@@ -343,14 +343,20 @@ class BuildComparator:
                 continue
             current[path] = tuple(None if c is None else hashlib.sha256(c).hexdigest() for c in contents)
             source = files.sources.get(path)
-            is_copy = source is not None and contents == [source.read_bytes()] * len(SIDES)
+            original = source.read_bytes() if source else None
             # Every input writes its own streams, even if they are the same as those of the previous one
-            is_left = path not in STREAMS and current[path] == self._previous.get(path)
-            if is_copy or is_left:
-                continue
+            previous = self._previous.get(path) if path not in STREAMS else None
+            # Whether each build changed the file, which is not an output otherwise
+            changed = [
+                (original is None or content != original) and (previous is None or digest != previous[i])
+                for i, (content, digest) in enumerate(zip(contents, current[path], strict=True))
+            ]
             baseline, candidate = contents
-            if baseline is not None:
+            # Whatever the candidate does, as the outputs of a baseline can be compared with those of another run
+            if baseline is not None and changed[0]:
                 result.outputs[path] = _masked_digest(path, baseline, self.masks)
+            if not any(changed):
+                continue
             if baseline is None or candidate is None:
                 kind = "only in candidate" if baseline is None else "only in baseline"
                 result.differences.append(FileDifference(path, kind))

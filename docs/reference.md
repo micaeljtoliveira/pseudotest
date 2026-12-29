@@ -208,16 +208,18 @@ long options, `--timeout` and `--report`, which are `-t` and `-r` for `pseudotes
 ### `pseudotest-compare`
 
 ```bash
-pseudotest-compare TEST_FILE -b DIR -c DIR [-m FILE] [-s] [-i PATTERN] [-p] [-t TIMEOUT] [-r FILE] [-v | -vv]
+pseudotest-compare TEST_FILE... -b DIR -c DIR [-m FILE] [-s] [-j N] [-i PATTERN] [-p] [-t TIMEOUT] [-r FILE]
+                   [-v | -vv]
 ```
 
 | Option | Default | Description |
 |---|---|---|
-| `TEST_FILE` | — | YAML test file to run; its matches are ignored |
+| `TEST_FILE` | — | YAML test files to run, whose matches are ignored, or directories, of which every `.yaml` and `.yml` file is run, including those of the subdirectories. A file given twice is run once |
 | `-b, --baseline DIR` | — | Directory containing the executables of the baseline |
 | `-c, --candidate DIR` | — | Directory containing the executables of the candidate |
 | `-m, --masks FILE` | — | YAML file describing the text to ignore, see [Masks file](#masks-file) |
 | `-s, --streams` | off | Compare `stdout` and `stderr` too |
+| `-j, --jobs N` | `1` | Number of test files run at the same time, or `0` for one per processor that the command can use. The messages and the reports are in the order of the test files |
 | `-i, --input PATTERN` | all | As for `pseudotest` |
 | `-p, --preserve` | off | Keep the working directories, `baseline` and `candidate`, after the run |
 | `-t, --timeout TIMEOUT` | `600` | Timeout of each execution of an input without its own `Timeout`, in seconds: a positive number |
@@ -245,6 +247,24 @@ A YAML list, each element of which has these parameters:
 | `line` | int | every line | 1-based number of the only line masked |
 | `mask` | string | required | Python regular expression, searched in the line. The text matched by its groups is ignored, for every match in the line; it must have at least one |
 
+### `pseudotest-record`
+
+```bash
+pseudotest-record [-v | -vv] write RECORD REPORT... [-k KEY=VALUE]
+pseudotest-record [-v | -vv] check RECORD REPORT... [-k KEY=VALUE]
+```
+
+`write` writes the record of the baseline whose outputs are in the reports of `pseudotest-compare`, replacing it. `check`
+prints how the reports differ from the record. An input that did not complete with the baseline, or did not end as
+expected, is a difference for `check`, and `write` then writes nothing. Both exit with 1.
+
+| Option | Default | Description |
+|---|---|---|
+| `RECORD` | — | [Record](#record-of-a-baseline) to write or to check |
+| `REPORT` | — | Reports of `pseudotest-compare`. Together, they must have each test file once |
+| `-k, --key KEY=VALUE` | — | Value describing the baseline, to write in the record or that the record must have. It can be repeated. `check` ignores the values of the record that are not given |
+| `-v`, `-vv`, `-V` | — | As for `pseudotest`, before `write` or `check` |
+
 ## Environment variables
 
 | Variable | Description |
@@ -265,10 +285,10 @@ The flag giving the number of processes depends on the launcher:
 
 | Code | Meaning |
 |---|---|
-| `0` | All executions and matches passed, the two builds compared are the same, or the test is disabled |
-| `1` | At least one execution or match failed, or the two builds compared differ |
-| `2` | Usage error: invalid command line, test or masks file missing or invalid, executable, input or extra file missing |
-| `3` | A report or an updated test file cannot be written |
+| `0` | All executions and matches passed, the two builds compared are the same, the reports agree with the record, or the test is disabled |
+| `1` | At least one execution or match failed, the two builds compared differ, the reports differ from the record, or a record is not written because the baseline failed |
+| `2` | Usage error: invalid command line, test file, masks file, record or report of a comparison missing or invalid, executable, input or extra file missing |
+| `3` | A report, a record or an updated test file cannot be written |
 | `128` + *n* | The command was asked to end by the signal *n*, e.g. `143` for `SIGTERM` and `130` for Ctrl-C; the executable is stopped too |
 | `99` | Internal error, i.e. a bug in pseudotest; use `-vv` to see the traceback |
 
@@ -365,21 +385,38 @@ tests/solver.yaml:
 - The `kind` of a difference is `text`, with the first `line` that differs, the `count` of lines that do, and that line
   in both files, empty when a file is shorter; `binary`, with the first `byte` that differs and the `count` of bytes; or
   `only in baseline` or `only in candidate`.
-- `Outputs` has the SHA-256 of each file that the input wrote or changed with the baseline, computed after replacing the
-  masked text, so that it does not depend on it.
+- `Outputs` has the SHA-256 of each file that the input wrote or changed with the baseline, whatever the candidate does,
+  computed after replacing the masked text, so that it does not depend on it.
+
+## Record of a baseline
+
+`pseudotest-record` writes a [TOML](https://toml.io/) file:
+
+```toml
+commit = "0c2b68b"
+
+[hashes]
+"tests/solver.yaml" = "77af778b51abd4a3c51c5ddd97204a9c3ae614ebccb75a606c3b6865aed6744e"
+```
+
+- The values given with `--key` come first. They are strings, and their keys are made of letters, digits, `_` and `-`,
+  and cannot be `hashes`.
+- `hashes` has one hash for each test file, named as in the report, in the order of their names. It is the SHA-256 of the
+  sorted lines `<input>\t<path>\t<sha256>\n`, in UTF-8, one for each of the `Outputs` of all the inputs. The hash
+  changes when an output, its name or that of its input does. It does not depend on the matches or the candidate.
 
 ## Public API
 
 From version 1.0.0, `pseudotest` follows [semantic versioning](https://semver.org/): a change that is not backward
 compatible needs a new major version. Its public API is:
 
-- the command-line tools `pseudotest`, `pseudotest-update` and `pseudotest-compare` (also `python -m pseudotest`), with
-  their options and exit codes;
+- the command-line tools `pseudotest`, `pseudotest-update`, `pseudotest-compare` and `pseudotest-record` (also
+  `python -m pseudotest`), with their options and exit codes;
 - the format of the test files, with the match parameters, and of the masks files;
-- the format of the reports;
+- the format of the reports, and of the records of a baseline;
 - the Python names exported by the `pseudotest` package: `PseudoTestRunner`, `RunSummary`, `InputResult`, `MatchResult`,
-  `UpdateMode`, `Colors`, `ReportWriter`, `main`, `update_main` and `compare_main`, and, for new match types,
-  `register_match_handler` and `ExtractionError`, and `UsageError`.
+  `UpdateMode`, `Colors`, `ReportWriter`, `main`, `update_main`, `compare_main` and `record_main`, and, for new
+  match types, `register_match_handler` and `ExtractionError`, and `UsageError`.
 
 The modules of the package and everything they contain are internal, except for these names, and can change in any
 release. The texts of the messages are not part of the API either.
