@@ -161,11 +161,11 @@ Any key of the input shadows the same top-level key, and missing keys fall throu
 
 `match_tree.parse_matches(scope, path)` turns a `Matches` mapping into a tree of `MatchGroup` and `MatchLeaf`:
 
-- Keys in `RESERVED_KEYS` are parameters of the current scope, inherited by its matches. A reserved key holding a
+- Keys in `reserved_keys()` are parameters of the current scope, inherited by its matches. A reserved key holding a
   mapping is an error: a match cannot be named after a parameter.
 - A match is a **group** if it contains a mapping under a key that is not a parameter. Its parameters are chained in
   front of the inherited ones and `parse_matches` recurses into it.
-- Otherwise it is a **leaf**: all its keys must be in `RESERVED_KEYS`. It holds the name and the parameters of each of
+- Otherwise it is a **leaf**: all its keys must be in `reserved_keys()`. It holds the name and the parameters of each of
   its elements, of which there are several for a broadcast match.
 
 `PseudoTestRunner.run_matches` evaluates the tree. It is built twice: for all the inputs before the first one runs, to
