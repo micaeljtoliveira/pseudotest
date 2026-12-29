@@ -191,21 +191,23 @@ class TestConfig:
 def find_test_files(paths: Sequence[str]) -> list[str]:
     """Return the test files given on the command line, with each directory replaced by the YAML files it contains
 
-    The files of a directory, and of its subdirectories, are in the order of their names. A file is only returned once.
+    The files of a directory, and of its subdirectories, are in the order of their names. A file is only returned once,
+    with the first of its paths.
 
     Raises:
         UsageError: If a directory has no YAML file
     """
-    files: list[str] = []
+    files: dict[Path, str] = {}
     for path in paths:
         if not Path(path).is_dir():
-            files.append(path)
+            files.setdefault(Path(path).resolve(), path)
             continue
         found = sorted(file for file in Path(path).rglob("*") if file.suffix in (".yaml", ".yml") and file.is_file())
         if not found:
             raise UsageError(f"No YAML file in directory: {path}")
-        files += map(str, found)
-    return list(dict.fromkeys(files))
+        for file in found:
+            files.setdefault(file.resolve(), str(file))
+    return list(files.values())
 
 
 def write_file(file: Path, text: str, mode: str = "w") -> None:

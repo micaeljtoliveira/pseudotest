@@ -864,8 +864,9 @@ OMP_NUM_THREADS=1 pseudotest-compare tests/ -b ./bin-old -c ./bin-new -m masks.y
 ```
 
 The messages of each test file are kept together, and a summary lists the files that differ. Set the number of threads
-or processes of the program so that all the jobs fit on the machine. Keep the masks file and the reports outside of the
-directory of the tests, or they are taken for test files.
+or processes of the program so that all the jobs fit on the machine. Every YAML file of a directory is taken
+for a test file: if some are masks, reports, or inputs and extra files of the tests, give the test files one by one
+instead, e.g. with `tests/*/test.yaml`.
 
 ### Keeping a record of the outputs
 
@@ -884,16 +885,21 @@ compiler = "gfortran-13"
 "tests/solver.yaml" = "77af778b51abd4a3c51c5ddd97204a9c3ae614ebccb75a606c3b6865aed6744e"
 ```
 
-The record holds the outputs of the *baseline*, without the text hidden by the masks. Later, check that a baseline still
+The record holds the outputs of the *baseline*, without the text hidden by the masks. It is not written if an input did
+not end as expected with the baseline. Later, check that a baseline still
 gives the same outputs:
 
 ```bash
 pseudotest-record check baseline.toml new-report.yaml --key compiler=gfortran-13
 ```
 
-It lists the test files whose outputs are not the same, and those that were added or removed. The values given with
+It lists the test files whose outputs are not the same, those that were added or removed, and the inputs that did not
+end as expected with the baseline. The values given with
 `--key` must be those of the record. A record only makes sense for one machine type, compiler and set of libraries, so
 write in it those that matter. The hashes do not tell what changed: compare the two builds to see it.
+
+The record names the test files by their paths as they were given. Run `pseudotest-compare` from the same directory each
+time, with the same test files, masks and `--streams`, or everything is listed as different.
 
 ## MPI execution
 

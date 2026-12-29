@@ -74,6 +74,8 @@ Other changes:
 
 ### Fixed
 
+- The `Outputs` of the report of `pseudotest-compare` only have the files that the baseline changed. They also had those
+  that only the candidate did.
 - A tolerance of one unit in the last printed digit accepts such a difference: `1.1` and `1.0` did not match with
   `tol: 0.1`. ([#22])
 - Integers can be compared with a small tolerance, e.g. one inherited from a group. ([#22])

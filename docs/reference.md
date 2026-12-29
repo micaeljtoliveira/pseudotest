@@ -189,7 +189,7 @@ pseudotest-compare TEST_FILE... -b DIR -c DIR [-m FILE] [-s] [-j N] [-i PATTERN]
 | `-c, --candidate DIR` | — | Directory containing the executables of the candidate |
 | `-m, --masks FILE` | — | YAML file describing the text to ignore, see [Masks file](#masks-file) |
 | `-s, --streams` | off | Compare `stdout` and `stderr` too |
-| `-j, --jobs N` | `1` | Number of test files run at the same time, or `0` for one per processor. The messages and the reports are in the order of the test files |
+| `-j, --jobs N` | `1` | Number of test files run at the same time, or `0` for one per processor that the command can use. The messages and the reports are in the order of the test files |
 | `-i, --input PATTERN` | all | As for `pseudotest` |
 | `-p, --preserve` | off | Keep the working directories, `baseline` and `candidate`, after the run |
 | `-t, --timeout TIMEOUT` | `600` | Timeout of each execution of an input without its own `Timeout`, in seconds |
@@ -225,7 +225,8 @@ pseudotest-record [-v | -vv] check RECORD REPORT... [-k KEY=VALUE]
 ```
 
 `write` writes the record of the baseline whose outputs are in the reports of `pseudotest-compare`, replacing it. `check`
-prints how the reports differ from the record.
+prints how the reports differ from the record. An input that did not complete with the baseline, or did not end as
+expected, is a difference for `check`, and `write` then writes nothing. Both exit with 1.
 
 | Option | Default | Description |
 |---|---|---|
@@ -255,7 +256,7 @@ The flag giving the number of processes depends on the launcher:
 | Code | Meaning |
 |---|---|
 | `0` | All executions and matches passed, the two builds compared are the same, the reports agree with the record, or the test is disabled |
-| `1` | At least one execution or match failed, the two builds compared differ, or the reports differ from the record |
+| `1` | At least one execution or match failed, the two builds compared differ, the reports differ from the record, or a record is not written because the baseline failed |
 | `2` | Usage error: invalid command line, test file, masks file, record or report of a comparison missing or invalid, executable, input or extra file missing |
 | `3` | A report, a record or an updated test file cannot be written |
 | `128` + *n* | The command was asked to end by the signal *n*, e.g. `143` for `SIGTERM`; the executable is stopped too |
@@ -353,8 +354,8 @@ tests/solver.yaml:
 - The `kind` of a difference is `text`, with the first `line` that differs, the `count` of lines that do, and that line
   in both files, empty when a file is shorter; `binary`, with the first `byte` that differs and the `count` of bytes; or
   `only in baseline` or `only in candidate`.
-- `Outputs` has the SHA-256 of each file that the input wrote or changed with the baseline, computed after replacing the
-  masked text, so that it does not depend on it.
+- `Outputs` has the SHA-256 of each file that the input wrote or changed with the baseline, whatever the candidate does,
+  computed after replacing the masked text, so that it does not depend on it.
 
 ## Record of a baseline
 

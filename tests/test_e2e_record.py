@@ -18,10 +18,14 @@ t/one.yaml:
   Name: One
   Inputs:
     '01':
+      ExpectedFailure: false
+      Exit codes: {{baseline: 0, candidate: 1}}
       Outputs:
         out: {a}
         sub/f.dat: {b}
     in.txt:
+      ExpectedFailure: 3
+      Exit codes: {{baseline: 3, candidate: 3}}
       Outputs: {{}}
 ---
 t/two.yaml:
@@ -88,6 +92,25 @@ def test_other_test_files_and_values(ws, record):
     ]
 
 
+@pytest.mark.parametrize(
+    ("exit_code", "message"),
+    [("1", "01 unexpectedly ended with exit code 1 with the baseline"), ("", "01 did not complete with the baseline")],
+)
+def test_baseline_that_failed(ws, record, exit_code, message):
+    """Its outputs can be the same as those of a baseline that works."""
+    record("write")
+    record_file = ws.root / "r.toml"
+    ws.report.write_text(ws.report.read_text().replace("baseline: 0", f"baseline: {exit_code}"))
+    result = record("check")
+    assert result.rc == ExitCode.TEST_FAILURE
+    assert result.out == f"t/one.yaml: {message}\n2 test files in the record, 1 differences\n"
+    record_file.unlink()
+    result = record("write")
+    assert result.rc == ExitCode.TEST_FAILURE
+    assert result.out == f"t/one.yaml: {message}\nRecord not written: 1 inputs did not end as expected\n"
+    assert not record_file.exists()
+
+
 def test_several_reports(ws, record):
     """The hashes do not depend on how the test files are spread over the reports."""
     record("write")
@@ -107,6 +130,7 @@ def test_several_reports(ws, record):
         ("t.yaml: 1", "is not one of pseudotest-compare"),
         ("t.yaml: {Inputs: {a: {Matches: {}}}}", "is not one of pseudotest-compare"),
         ("t.yaml: {Inputs: {a: {Outputs: {f: 12}}}}", "is not one of pseudotest-compare"),
+        ("t.yaml: {Inputs: {a: {Outputs: {}}}}", "is not one of pseudotest-compare"),
         ("t.yaml: {Inputs: {}}\n---\nt.yaml: {Inputs: {}}", "'t.yaml' is reported twice"),
     ],
 )

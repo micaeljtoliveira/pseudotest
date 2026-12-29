@@ -15,8 +15,12 @@ from pseudotest.exceptions import ExitCode
 
 
 def _write(args: argparse.Namespace) -> int:
-    """Write the record of the reports."""
-    record = read_reports(map(Path, args.reports), parse_values(args.values))
+    """Write the record of the reports, unless the baseline failed."""
+    record, failures = read_reports(map(Path, args.reports), parse_values(args.values))
+    if failures:
+        print(*failures, sep="\n")
+        print(f"Record not written: {len(failures)} inputs did not end as expected")
+        return ExitCode.TEST_FAILURE
     write_file(Path(args.record), record.to_toml())
     logging.info(f"Record written to {args.record}")
     return ExitCode.OK
@@ -26,7 +30,8 @@ def _check(args: argparse.Namespace) -> int:
     """Compare the reports with the record, and print the differences."""
     values = parse_values(args.values)
     record = load_record(Path(args.record))
-    differences = record.differences(read_reports(map(Path, args.reports), values))
+    current, failures = read_reports(map(Path, args.reports), values)
+    differences = failures + record.differences(current)
     for difference in differences:
         print(difference)
     print(f"{len(record.hashes)} test files in the record, {len(differences)} differences")

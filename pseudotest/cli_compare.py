@@ -50,13 +50,16 @@ class _Outcome:
         return self.inputs is None and self.exit_code == ExitCode.OK
 
 
-def _compare_file(test_file: str, args: argparse.Namespace) -> _Outcome:
-    """Compare the builds on a test file, with the options of the command-line *args*."""
+def _compare_file(test_file: str, args: argparse.Namespace, prefix: str, colors: Colors) -> _Outcome:
+    """Compare the builds on a test file, with the options of the command-line *args*.
+
+    The messages of the errors start with *prefix*.
+    """
     outcome = _Outcome(test_file, ExitCode.OK)
 
     def run() -> int:
         try:
-            summary = BuildComparator().run(
+            summary = BuildComparator(colors).run(
                 test_file,
                 args.baseline,
                 args.candidate,
@@ -74,24 +77,26 @@ def _compare_file(test_file: str, args: argparse.Namespace) -> _Outcome:
         outcome.inputs = len(summary.inputs)
         return summary.exit_code
 
-    outcome.exit_code = handle_errors(run, args.verbose, prefix=f"{test_file}: " if len(args.test_files) > 1 else "")
+    outcome.exit_code = handle_errors(run, args.verbose, prefix=prefix)
     return outcome
 
 
-def run_worker(test_file: str, options: str, outcome_file: str) -> None:
-    """Compare the builds on one of the test files, in the process of a worker.
+def run_worker(test_file: str, options: str, colors: str, outcome_file: str) -> None:
+    """Compare the builds on one of several test files, in the process of a worker.
 
     Args:
         test_file: Test file
-        options: Command-line arguments, as JSON
+        options: Command-line arguments other than the test files, as JSON
+        colors: Whether to use colors, as JSON
         outcome_file: File where the outcome is written, as JSON
     """
     args = argparse.Namespace(**json.loads(options))
     setup_logging(args.verbose)
-    Path(outcome_file).write_text(json.dumps(asdict(_compare_file(test_file, args))), encoding="utf-8")
+    outcome = _compare_file(test_file, args, f"{test_file}: ", Colors(json.loads(colors)))
+    Path(outcome_file).write_text(json.dumps(asdict(outcome)), encoding="utf-8")
 
 
-def _compare_in_parallel(test_files: list[str], args: argparse.Namespace) -> list[_Outcome]:
+def _compare_in_parallel(test_files: list[str], args: argparse.Namespace, colors: Colors) -> list[_Outcome]:
     """Compare the builds on several test files at the same time, showing and reporting them in their order."""
     outcomes: list[_Outcome] = []
     with tempfile.TemporaryDirectory(prefix="pseudotest_") as name:
@@ -104,7 +109,9 @@ def _compare_in_parallel(test_files: list[str], args: argparse.Namespace) -> lis
             outcome_file, report = files(index)
             # Each worker has its own report, so that they are not mixed
             options = vars(args) | {"report": str(report) if args.report else None}
-            return [*_WORKER, test_file, json.dumps(options), str(outcome_file)]
+            # The length of an argument is limited, and a suite can have many test files
+            del options["test_files"]
+            return [*_WORKER, test_file, json.dumps(options), json.dumps(colors.enabled), str(outcome_file)]
 
         def on_end(index: int, process: subprocess.CompletedProcess[str]) -> None:
             outcome_file, report = files(index)
@@ -133,24 +140,35 @@ def _check_selection(outcomes: list[_Outcome], patterns: list[str]) -> None:
 
 def _compare_files(args: argparse.Namespace) -> int:
     """Compare the builds on all the test files, and return the exit code of the command."""
-    args.test_files = find_test_files(args.test_files)
-    if args.jobs > 1 and len(args.test_files) > 1:
-        outcomes = _compare_in_parallel(args.test_files, args)
+    test_files = find_test_files(args.test_files)
+    if args.report:
+        # The results of a long run would otherwise be lost
+        write_file(Path(args.report), "", "a")
+    colors = Colors()
+    several = len(test_files) > 1
+    if args.jobs > 1 and several:
+        outcomes = _compare_in_parallel(test_files, args, colors)
     else:
-        outcomes = [_compare_file(test_file, args) for test_file in args.test_files]
+        outcomes = [_compare_file(path, args, f"{path}: " if several else "", colors) for path in test_files]
     _check_selection(outcomes, args.inputs)
-    if len(outcomes) > 1:
-        print_suite_summary([(outcome.path, outcome.exit_code) for outcome in outcomes], Colors())
+    if several:
+        print_suite_summary([(outcome.path, outcome.exit_code) for outcome in outcomes], colors)
     # The most serious outcome has the largest exit code
     return max(outcome.exit_code for outcome in outcomes)
 
 
 def _jobs(text: str) -> int:
     """Return the number of jobs given on the command line, 0 being one per processor."""
-    number = int(text)
-    if number < 0:
-        raise ValueError
-    return number or os.cpu_count() or 1
+    if not text.isdecimal():
+        raise argparse.ArgumentTypeError(f"{text!r} is not a positive integer or 0")
+    return int(text) or _available_processors()
+
+
+def _available_processors() -> int:
+    """Return the number of processors that the command can use, which a batch system can restrict."""
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1  # e.g. on macOS
 
 
 def main(command_line_args: list[str] | None = None) -> int:
@@ -192,7 +210,7 @@ def main(command_line_args: list[str] | None = None) -> int:
         type=_jobs,
         default=1,
         metavar="N",
-        help="Number of test files run at the same time, or 0 for one per processor (default: 1)",
+        help="Number of test files run at the same time, or 0 for one per available processor (default: 1)",
     )
     args = argument_parser.parse_args(command_line_args)
 

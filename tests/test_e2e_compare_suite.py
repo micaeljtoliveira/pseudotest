@@ -11,6 +11,7 @@ import pytest
 
 from pseudotest import cli_compare, compare_main
 from pseudotest.exceptions import ExitCode
+from pseudotest.formatting import Colors
 
 EACH_WAY = pytest.mark.parametrize("jobs", ["1", "2"])
 
@@ -87,28 +88,67 @@ def test_file_given_twice(ws, suite):
     assert "Total test files  :     3" in suite(files=[ws.root / "suite", ws.root / "suite" / "b.yaml"]).out
 
 
+def test_file_given_with_two_paths(ws, suite, monkeypatch):
+    monkeypatch.chdir(ws.root)
+    result = suite("-r", "report.yaml", files=["./suite/b.yaml", "suite"])
+    assert "Total test files  :     3" in result.out
+    assert [path for document in ws.load_report_documents() for path in document][0] == "suite/b.yaml"
+
+
 def test_directory_without_test_files(ws, suite):
     result = suite(files=[ws.bin])
     assert result.rc == ExitCode.USAGE
     assert f"No YAML file in directory: {ws.bin}" in result.log
 
 
-def test_one_job_per_processor(suite):
-    assert suite("-j", "0", "-i", "c.in").rc == ExitCode.OK
+@pytest.mark.parametrize("bound", [True, False])
+def test_one_job_per_available_processor(suite, monkeypatch, bound):
+    """A batch system can bind the command to some of the processors, except on macOS."""
+    jobs = []
+    monkeypatch.setattr(cli_compare, "run_commands", lambda commands, number, on_end: jobs.append(number))
+    monkeypatch.setattr(os, "cpu_count", lambda: 5)
+    if bound:
+        monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {2, 7}, raising=False)
+    else:
+        monkeypatch.delattr(os, "sched_getaffinity", raising=False)
+    suite("-j", "0")
+    assert jobs == [2 if bound else 5]
+
+
+@EACH_WAY
+def test_report_that_cannot_be_written(ws, suite, jobs):
+    """It is an error before anything runs, as the results would be lost."""
+    result = suite("-j", jobs, "-r", str(ws.root / "missing" / "report.yaml"))
+    assert result.rc == ExitCode.RUNTIME
+    assert "Cannot write" in result.log
+    assert result.out == ""
+
+
+def test_many_files(ws, suite, monkeypatch):
+    """The list of the test files is longer than what a system accepts as an argument."""
+    monkeypatch.setattr(cli_compare, "_WORKER", ["true"])
+    files = [ws.root / ("x" * 200) / f"{index}.yaml" for index in range(600)]
+    result = suite("-j", "2", files=files)
+    assert result.log.count("its process ended with code 0") == len(files)
+
+
+def test_colors_of_the_workers(suite, monkeypatch):
+    monkeypatch.setattr(cli_compare, "Colors", lambda: Colors(enabled=True))
+    assert suite("-j", "2").out.count("[\033[32m OK \033[0m]") == 4
 
 
 @pytest.mark.parametrize("jobs", ["-1", "x"])
-def test_invalid_jobs(suite, jobs):
+def test_invalid_jobs(suite, capsys, jobs):
     with pytest.raises(SystemExit) as exit_info:
         suite(f"-j{jobs}")
     assert exit_info.value.code == ExitCode.USAGE
+    assert f"'{jobs}' is not a positive integer or 0" in capsys.readouterr().err
 
 
 def test_worker(ws, suite, tmp_path):
     """The program of a worker, which the other tests only run in another process."""
     path = str(ws.root / "suite" / "c.yml")
     options = {
-        "test_files": [path],
         "baseline": str(ws.bin),
         "candidate": str(ws.root / "new"),
         "masks": None,
@@ -119,7 +159,7 @@ def test_worker(ws, suite, tmp_path):
         "streams": False,
         "verbose": 0,
     }
-    cli_compare.run_worker(path, json.dumps(options), str(tmp_path / "outcome"))
+    cli_compare.run_worker(path, json.dumps(options), "false", str(tmp_path / "outcome"))
     assert json.loads((tmp_path / "outcome").read_text()) == {"path": path, "exit_code": 0, "inputs": 1}
 
 

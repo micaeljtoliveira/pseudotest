@@ -21,6 +21,7 @@ from typing import Any
 from ruamel.yaml import YAML
 
 from pseudotest.exceptions import UsageError
+from pseudotest.executor import is_expected_exit
 
 _HEADER = """\
 # Record of the outputs of a baseline, written by pseudotest-record from the reports of pseudotest-compare. Each hash
@@ -116,8 +117,10 @@ def load_record(file: Path) -> BaselineRecord:
     return BaselineRecord(data, hashes)
 
 
-def read_reports(files: Iterable[Path], values: dict[str, str]) -> BaselineRecord:
+def read_reports(files: Iterable[Path], values: dict[str, str]) -> tuple[BaselineRecord, list[str]]:
     """Return the record of the baseline whose outputs are in reports of ``pseudotest-compare``.
+
+    It comes with a line for each input that did not end as expected with the baseline, whose outputs mean nothing.
 
     Args:
         files: Reports
@@ -127,6 +130,7 @@ def read_reports(files: Iterable[Path], values: dict[str, str]) -> BaselineRecor
         UsageError: If a report cannot be read, is not one of ``pseudotest-compare``, or a test file is there twice
     """
     record = BaselineRecord(values)
+    failures = []
     for file in files:
         for document in _load_documents(file):
             for path, test in document.items():
@@ -134,11 +138,12 @@ def read_reports(files: Iterable[Path], values: dict[str, str]) -> BaselineRecor
                     raise UsageError(f"Test file '{path}' is reported twice: reports are appended to an existing file")
                 try:
                     record.hashes[path] = _hash_outputs(test["Inputs"])
+                    failures += [f"{path}: {failure}" for failure in _find_failures(test["Inputs"])]
                 except (AttributeError, KeyError, TypeError) as e:
                     raise UsageError(f"The report of '{path}' in {file} is not one of pseudotest-compare") from e
     if not record.hashes:
         raise UsageError("The reports have no test file")
-    return record
+    return record, failures
 
 
 def _load_documents(file: Path) -> list[Mapping[str, Any]]:
@@ -166,6 +171,22 @@ def _hash_outputs(inputs: Mapping[str, Any]) -> str:
                 raise TypeError(f"Not a SHA-256: {digest}")
             lines.append(f"{name}\t{path}\t{digest}\n".encode())
     return hashlib.sha256(b"".join(sorted(lines))).hexdigest()
+
+
+def _find_failures(inputs: Mapping[str, Any]) -> list[str]:
+    """Return a line for each input that did not end as expected with the baseline.
+
+    Raises:
+        AttributeError, KeyError, TypeError: If the *inputs* are not those of a report
+    """
+    failures = []
+    for name, result in inputs.items():
+        exit_code = result["Exit codes"]["baseline"]
+        if exit_code is None:
+            failures.append(f"{name} did not complete with the baseline")
+        elif not is_expected_exit(exit_code, result["ExpectedFailure"]):
+            failures.append(f"{name} unexpectedly ended with exit code {exit_code} with the baseline")
+    return failures
 
 
 def _is_digest(value: Any) -> bool:

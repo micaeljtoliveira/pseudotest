@@ -100,7 +100,7 @@ Key design choices:
    so that programs writing the path of their working directory give the same output with both.
 2. For each input, run both builds, and compare the exit codes and the files. The digests of the files left by the
    previous input are kept, so that a file neither build touched is skipped, as are unchanged copies of the input and of
-   the extra files.
+   the extra files. The outputs in the report are chosen from the files of the baseline alone, for `pseudotest-record`.
 3. Compare files with `compare_contents`: `masks.mask_text` replaces the masked text by a null byte, which a text file
    does not contain, and the lines are then compared exactly.
 
