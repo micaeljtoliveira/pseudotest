@@ -231,3 +231,18 @@ def test_request_to_end_stops_the_workers(ws, number):
     for pid in pids():
         with pytest.raises(ProcessLookupError):
             os.kill(int(pid), 0)
+
+
+def test_quiet(ws, suite):
+    """A warning is shown with the name of its input."""
+    ws.executable("#!/bin/sh\nexit 1\n", "fails")
+    ws.executable("#!/bin/sh\nexit 1\n", "../new/fails")
+    ws.config("Name: D\nExecutable: same.py\nInputs:\n  c.in:\n  a/same.in: {Executable: fails}\n", "suite/d.yaml")
+    files = [ws.root / "suite" / name for name in ("c.yml", "d.yaml")]
+    result = suite("-q", files=files)
+    assert result.rc == ExitCode.OK
+    assert [" ".join(line.split()) for line in result.out.splitlines()] == [
+        *("***** D *****", "a/same.in [ OK ]"),
+        "Warning: unexpectedly failed (exit code 1) with both builds",
+    ]
+    assert "Different inputs : 1" in " ".join(suite("-q").out.split())

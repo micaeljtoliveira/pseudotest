@@ -159,14 +159,18 @@ def make_writable(directory: Path) -> None:
 
 
 def read_streams(work_dir: Path) -> dict[str, str | None]:
-    """Return the standard output and error of the last execution, or None for one that the program removed."""
+    """Return the standard output and error of the last execution.
+
+    One that the program removed is None, and one that cannot be read is left out.
+    """
     streams: dict[str, str | None] = {}
     for name in STREAMS:
         try:
             streams[name] = (work_dir / name).read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            streams[name] = None
         except OSError as e:
             logging.debug(f"Failed to read {name}: {e}")
-            streams[name] = None
     return streams
 
 

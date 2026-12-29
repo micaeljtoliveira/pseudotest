@@ -542,10 +542,13 @@ class TestOutput:
 
     def test_outputs_of_failed_executions(self, ws):
         ws.executable("#!/bin/sh\nyes 123456789 | head -c 200000; printf 'E\\033\\377' >&2; exit 3\n")
-        ws.executable("#!/bin/sh\nrm stdout stderr; exit 3\n", "fails")
+        ws.executable("#!/bin/sh\nrm stdout stderr; mkdir stderr; exit 3\n", "fails")
         ws.config("Name: T\nExecutable: mock.py\nInputs:\n  input.txt:\n  ./input.txt: {Executable: fails}\n")
         junit = ws.root / "junit.xml"
-        assert ws.run("--junit", str(junit), "-r", str(ws.report)).rc == ExitCode.TEST_FAILURE
+        result = ws.run("--junit", str(junit), "-r", str(ws.report))
+        assert result.rc == ExitCode.TEST_FAILURE
+        assert "STDOUT from ./input.txt does not exist" in result.out
+        assert "STDERR from ./input.txt" not in result.out
         cases = ET.parse(junit).getroot()[0]
         assert [child.tag for child in cases[0]] == ["failure", "system-out", "system-err"]
         assert cases[0][1].text == "... (only the end)\n" + "123456789\n" * 10000

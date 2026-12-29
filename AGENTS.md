@@ -77,7 +77,7 @@ tools and their options, the exit codes, the formats of the test files and repor
   instead of silencing it), fully annotated code checked by mypy.
 - Docstrings in Google style (`Args:`, `Returns:`, `Raises:`). Comments explain why, not what, and are sparse.
 - Write code that reads like the surrounding code: reuse the existing helpers, e.g. `parse_number`, `cast_like`,
-  `display_failure_details`.
+  `Console.details`.
 
 ### Tests
 

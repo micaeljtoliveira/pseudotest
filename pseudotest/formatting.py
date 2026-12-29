@@ -89,17 +89,18 @@ class Console:
             print(self._headings.pop(other))
         print(f"{indent(level)}{text}")
 
-    def status(self, name: str, success: bool, level: int = 2) -> None:
+    def status(self, name: str, success: bool, level: int = 2, always: bool = False) -> None:
         """Print the status of a match, an execution or a file.
 
         Args:
             name: Name of what passed or failed
             success: Whether it passed
             level: Nesting level (each level = :data:`INDENT_STEP` spaces)
+            always: Whether a quiet console shows it even if it passed, e.g. because of a warning
         """
         colors = self.colors
         text = f"[{colors.GREEN} OK {colors.RESET}]" if success else f"[{colors.RED}FAIL{colors.RESET}]"
-        write = self.info if success else self.show
+        write = self.info if success and not always else self.show
         write(f"{name:<{STATUS_COLUMN - len(indent(level))}} {text}", level)
 
     def details(self, lines: list[str], level: int = 2) -> None:

@@ -62,7 +62,7 @@ class InputResult:
         execution_error: Why the execution did not pass
         elapsed: Elapsed time of the execution, in seconds
         match_results: Results of its matches, in the order of their evaluation
-        stdout: Standard output of an execution that did not pass, if it can be read
+        stdout: Standard output of an execution that did not pass, or its end, if it can be read
         stderr: The same for its standard error
     """
 

@@ -439,7 +439,7 @@ class BuildComparator:
 
     def _display(self, result: InputComparison) -> None:
         """Print the outcome of an input and, when the builds differ, why."""
-        self.console.status(result.name, result.passed, 1)
+        self.console.status(result.name, result.passed, 1, always=result.unexpected)
         if details := result.details():
             self.console.details(details, 1)
         if result.unexpected:

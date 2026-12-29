@@ -34,8 +34,6 @@ class TestColorsTTY:
         ],
     )
     def test_environment(self, monkeypatch, variables, terminal, enabled):
-        for name in ("NO_COLOR", "FORCE_COLOR"):
-            monkeypatch.delenv(name, raising=False)
         for name, value in variables.items():
             monkeypatch.setenv(name, value)
         monkeypatch.setattr("sys.stdout.isatty", lambda: terminal)

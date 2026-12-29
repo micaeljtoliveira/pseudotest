@@ -21,6 +21,16 @@ from pseudotest.preparation import open_test, select_inputs
 from pseudotest.report import ReportWriter
 from pseudotest.results import InputResult, RunSummary
 
+# Number of characters kept from each output of a failed execution, which can be very long
+_LONGEST_OUTPUT = 100_000
+
+
+def _end(text: str | None) -> str | None:
+    """Return the end of an output, with a first line telling that there was more."""
+    if text is None or len(text) <= _LONGEST_OUTPUT:
+        return text
+    return f"... (only the end)\n{text[-_LONGEST_OUTPUT:]}"
+
 
 class PseudoTestRunner:
     """Thin orchestrator for running YAML-based regression tests.
@@ -123,7 +133,7 @@ class PseudoTestRunner:
         if result.execution_error:
             self.console.execution_error(input_filename, result.execution_error)
             streams = read_streams(work_dir)
-            result.stdout, result.stderr = streams["stdout"], streams["stderr"]
+            result.stdout, result.stderr = (_end(streams.get(name)) for name in ("stdout", "stderr"))
             # The output of an execution that succeeded instead of failing does not explain anything
             if execution.exit_code != 0:
                 self.console.execution_output(input_filename, streams)
