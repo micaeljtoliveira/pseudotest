@@ -40,8 +40,13 @@ def _is_text(value: Any) -> bool:
     return isinstance(value, str)
 
 
+def _is_system_text(value: Any) -> bool:
+    """Whether a text can be passed to the operating system, e.g. as the name of a file."""
+    return _is_text(value) and "\0" not in value
+
+
 def _is_word(value: Any) -> bool:
-    return _is_text(value) or _is_integer(value)
+    return _is_system_text(value) or _is_integer(value)
 
 
 def is_regex(value: Any) -> bool:
@@ -54,16 +59,17 @@ def is_regex(value: Any) -> bool:
 
 def _is_environment(value: Any) -> bool:
     return isinstance(value, Mapping) and all(
-        _is_text(name) and name and "=" not in name and _is_word(text) for name, text in value.items()
+        _is_system_text(name) and name and "=" not in name and _is_word(text) for name, text in value.items()
     )
 
 
 BOOLEAN = Kind("true or false ('yes' and 'no' are text in YAML 1.2)", is_boolean)
 TEXT = Kind("a string (write a number in quotes)", _is_text)
+PATH = Kind("the name of a file (write a number in quotes)", lambda v: _is_system_text(v) and v != "")
 FILE_NAME = Kind(
-    "a file name, without a directory", lambda v: _is_text(v) and v == Path(v).name and v not in ("", "..")
+    "a file name, without a directory", lambda v: _is_system_text(v) and v == Path(v).name and v not in ("", "..")
 )
-FILE_NAMES = Kind("a list of strings", lambda v: isinstance(v, list) and all(map(_is_text, v)))
+FILE_NAMES = Kind("a list of file names", lambda v: isinstance(v, list) and all(map(_is_system_text, v)))
 INTEGER = Kind("an integer", _is_integer)
 WORDS = Kind(
     "a list of strings or integers (write other numbers in quotes)",
@@ -94,7 +100,7 @@ INPUT_METHOD = Kind(f"one of {', '.join(INPUT_METHODS)}", lambda v: v in INPUT_M
 # Keys of an input, which can also be set at the top level as a default for every input
 INPUT_KEYS = {
     "Enabled": BOOLEAN,
-    "Executable": TEXT,
+    "Executable": PATH,
     "Arguments": WORDS,
     "Environment": ENVIRONMENT,
     "InputMethod": INPUT_METHOD,
@@ -110,9 +116,9 @@ TOP_LEVEL_KEYS = {"Name": VALUE, "Plugins": FILE_NAMES, "Inputs": INPUTS, **INPU
 
 # Parameters of the built-in match types
 MATCH_PARAMETERS = {
-    "file": TEXT,
-    "directory": TEXT,
-    "reference_file": TEXT,
+    "file": PATH,
+    "directory": PATH,
+    "reference_file": PATH,
     "grep": TEXT,
     "regex": REGEX,
     "occurrence": OCCURRENCE,
@@ -125,7 +131,7 @@ MATCH_PARAMETERS = {
     "count": COUNT,
     "size": COUNT,
     "count_files": COUNT,
-    "file_is_present": TEXT,
+    "file_is_present": PATH,
     "tol": TOLERANCE,
     "rtol": TOLERANCE,
     "protected": BOOLEAN,
@@ -139,14 +145,17 @@ _EXTRACTIONS = {"field": "field", "column": "column", "field_re": "field_re/fiel
 # Ways of selecting a line by its text, of which a match has at most one
 _PATTERNS = {"grep", "regex"}
 
+# Places where a match looks, of which it has at least one
+_LOCATIONS = {"file", "directory"}
+
 # Parameters selecting what is checked, and those used with each reference other than 'value', which can use them all
-_SELECTIONS = {"file", "directory", "grep", "regex", "occurrence", "line", *_EXTRACTIONS}
+_SELECTIONS = {"file", "directory", "grep", "regex", "occurrence", "line", *_EXTRACTIONS, "from_previous"}
 _USED_PARAMETERS = {
-    "count": {"file", "grep", "regex"},
-    "size": {"file"},
-    "reference_file": {"file", "field"},
+    "count": {"file", "grep", "regex", "from_previous"},
+    "size": {"file", "from_previous"},
+    "reference_file": {"file", "field", "from_previous"},
     "count_files": {"directory"},
-    "file_is_present": {"directory"},
+    "file_is_present": {"directory", "from_previous"},
 }
 
 _CONTENT_REFERENCES = {"value", "count", "size", "reference_file"}
@@ -176,8 +185,9 @@ def drop_overridden(params: ChainMap[str, Any], own_keys: Collection[str]) -> Ch
         own_keys: Parameters written in the match itself
     """
     overridden: set[str] = set()
-    if _PATTERNS.intersection(own_keys):
-        overridden |= _PATTERNS
+    for alternatives in (_LOCATIONS, _PATTERNS):
+        if alternatives.intersection(own_keys):
+            overridden |= alternatives
     own_group = "regex" in own_keys and is_regex(params["regex"]) and re.compile(params["regex"]).groups > 0
     if own_group or set(_EXTRACTIONS).intersection(own_keys):
         overridden |= set(_EXTRACTIONS)

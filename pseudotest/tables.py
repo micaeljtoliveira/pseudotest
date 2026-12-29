@@ -52,7 +52,7 @@ def find_table_difference(
         return f"The number of lines with values is {len(rows)} instead of {len(reference_rows)}"
 
     problems = []
-    largest = 0.0
+    differences = []
     for row, reference_row in zip(rows, reference_rows, strict=True):
         if len(row.fields) != len(reference_row.fields):
             return f"Line {row.line} has {len(row.fields)} fields instead of {len(reference_row.fields)}"
@@ -65,12 +65,14 @@ def find_table_difference(
             comparison = compare(value, expected, absolute_tolerance(tolerance, relative, expected))
             # Equal values match whatever their precision, as the columns of a table can have different ones
             if not comparison.passed and comparison.difference != 0:
-                largest = max(largest, comparison.difference or 0.0)
+                # Texts have no difference
+                differences += [] if comparison.difference is None else [comparison.difference]
                 problems.append(f"line {row.line}, field {number}: {value} instead of {expected} ({comparison.reason})")
     if not problems:
         return None
     count = "1 value differs" if len(problems) == 1 else f"{len(problems)} values differ"
-    return f"{count}, by up to {largest:g}. The first one is in {problems[0]}"
+    largest = f", by up to {max(differences):g}" if differences else ""
+    return f"{count}{largest}. The first one is in {problems[0]}"
 
 
 def _values(row: _Row, reference_row: _Row, field: int | None) -> Iterator[tuple[int, str, str]]:

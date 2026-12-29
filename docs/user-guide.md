@@ -36,6 +36,9 @@ or, from a clone of the repository:
 pip install -e .
 ```
 
+`pseudotest` needs Python 3.11 or later and a POSIX system. It is tested on Linux; it should also work on macOS, but not
+on Windows.
+
 ## Quick start
 
 Write a test file, `test.yaml`:
@@ -511,13 +514,18 @@ def read_dataset(work_dir, params):
     """Return the value of a dataset, and the parameter holding its reference."""
     try:
         with h5py.File(work_dir / params["file"]) as file:
-            return str(file[params["dataset"]][()]), "value"
+            return float(file[params["dataset"]][()]), "value"
     except (OSError, KeyError) as e:
         raise ExtractionError(str(e), "value") from e
 
 
-register_match_handler(lambda params: "dataset" in params, read_dataset, keys={"dataset"})
+register_match_handler(lambda params: "dataset" in params, read_dataset, keys={"dataset", "value"})
 ```
+
+A number returned by the function is exact, as the program did not print it. A text has the precision of its digits, as
+a value read from a text file. An error raised by the function makes the match fail. Any parameter that is not one of
+the `keys` is an error, except `file`, `directory` and those that all the matches have, such as `tol`. The
+[reference](reference.md#match-types-of-plugins) has the details.
 
 A plugin can import installed packages and the Python files next to it. The match types are only available to the test
 file that lists them. An installed package can also register match types when it is imported by the plugin itself, or by
@@ -744,8 +752,11 @@ pseudotest-update test.yaml -D ./bin --reference --output updated.yaml
 ```
 
 The original file is left untouched; `updated.yaml` is written even if there is nothing to update. Comments, numbers,
-quotes and indentation are preserved in both cases, but a file indented in several ways gets the indentation of its
-first input and of its first list.
+quotes and indentation are preserved in both cases, except that:
+
+- a file indented in several ways gets the indentation of its first input and of its first list;
+- the spaces that align the values are removed;
+- a list in brackets written on several lines is written on a single one.
 
 The exit code is that of the test before the update, so it is `1` when a match failed, even if the update fixed it. Run
 `pseudotest` again to check the updated file.
@@ -904,7 +915,7 @@ Mistakes in the test file stop the run with exit code `2` and a one-line message
 
 ```
 ERROR: Unknown match parameter 'fiel' in 'Inputs > input.txt > Matches > energy'
-ERROR: Match 'energy' requires a 'file' or 'directory' parameter
+ERROR: Match 'Inputs > input.txt > Matches > energy' requires a 'file' or 'directory' parameter
 ERROR: Executable 'solver.x' not available at bin/solver.x
 ```
 

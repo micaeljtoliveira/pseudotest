@@ -91,7 +91,7 @@ def load_masks(file: Path) -> list[Mask]:
     if not file.is_file():
         raise UsageError(f"Masks file not found: {file}")
     try:
-        with file.open() as f:
+        with file.open(encoding="utf-8") as f:
             data = yaml.load(f)
     except Exception as e:
         raise UsageError(f"Failed to load masks file {file}: {e}") from e

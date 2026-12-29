@@ -10,6 +10,7 @@ import os
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -39,6 +40,9 @@ _MPI_NP_FLAG: dict[str, str] = {
 }
 
 _DEFAULT_NP_FLAG = "-np"
+
+# Files of the working directory with the standard output and error of the executable
+STREAMS = ("stdout", "stderr")
 
 # Time given to a process to stop by itself after a timeout, in seconds. MPI launchers use it to stop their processes.
 _GRACE_PERIOD = 5
@@ -124,6 +128,8 @@ class PreparedFiles:
     @staticmethod
     def _check_name(name: str, source: Path, others: Mapping[str, Path]) -> None:
         """Check that no other file is copied to *name*, as one of them would silently replace the other."""
+        if name in STREAMS:
+            raise UsageError(f"'{source}' cannot be copied to '{name}', where the output of the executable is written")
         if name in others and others[name].resolve() != source.resolve():
             raise UsageError(f"'{others[name]}' and '{source}' would both be copied to '{name}'")
 
@@ -139,8 +145,23 @@ def working_directory(preserve: bool) -> Iterator[Path]:
         if preserve:
             logging.debug(f"Preserved working directory: {path}")
         else:
-            shutil.rmtree(path, ignore_errors=True)
-            logging.debug(f"Removed working directory: {path}")
+            remove_directory(path)
+
+
+def remove_directory(path: Path) -> None:
+    """Remove a directory of outputs, even if the program made some of its subdirectories read-only."""
+    with suppress(OSError):
+        path.chmod(stat.S_IRWXU)
+        # The walk enters the directories after this loop has made them accessible
+        for parent, names, _ in os.walk(path):
+            for directory in (Path(parent, name) for name in names):
+                if not directory.is_symlink():
+                    directory.chmod(stat.S_IRWXU)
+    shutil.rmtree(path, ignore_errors=True)
+    if path.exists():
+        logging.warning(f"Cannot remove the directory {path}")
+    else:
+        logging.debug(f"Removed directory: {path}")
 
 
 class TestExecutor:
@@ -170,7 +191,7 @@ class TestExecutor:
         test_dir: Path,
         exec_path: Path,
         temp_dir: Path,
-        timeout: int,
+        timeout: float,
     ) -> ExecutionResult:
         """Run a single test input.
 
@@ -183,7 +204,7 @@ class TestExecutor:
             timeout: Execution timeout in seconds, unless the input has its own
         """
 
-        resolved_executable = self._resolve_executable(input_config, exec_path)
+        resolved_executable = self._resolve_executable(input_config, input_file, exec_path)
         input_method = input_config.get("InputMethod", "argument")
 
         self.files = self._prepare_files(
@@ -214,7 +235,7 @@ class TestExecutor:
         """
         if not input_config.get("Enabled", True):
             return
-        self._resolve_executable(input_config, exec_path)
+        self._resolve_executable(input_config, input_file, exec_path)
         if not (test_dir / input_file).is_file():
             raise UsageError(f"Input file not found: {test_dir / input_file}")
         _find_files(input_file, test_dir, input_config.get("ExtraFiles", []), _input_name(input_config, input_file))
@@ -226,13 +247,14 @@ class TestExecutor:
     @staticmethod
     def _resolve_executable(
         input_config: ChainMap[str, Any],
+        input_file: Path,
         exec_path: Path,
     ) -> Path:
         """Validate and resolve the executable path."""
 
         executable_name = input_config.get("Executable")
         if not executable_name:
-            raise UsageError("No 'Executable' defined for this input")
+            raise UsageError(f"No 'Executable' defined for input '{input_file}'")
         executable_path = Path(exec_path) / executable_name
 
         if not executable_path.is_file():
@@ -263,7 +285,7 @@ class TestExecutor:
             copy = temp_dir / name
             # A copy left by a previous input can be read-only, or have been replaced by a directory
             if copy.is_dir() and not copy.is_symlink():
-                shutil.rmtree(copy)
+                remove_directory(copy)
             copy.unlink(missing_ok=True)
             shutil.copy2(source, copy)
             logging.debug(f"Copied file: {source} -> {name}")
@@ -350,7 +372,8 @@ def _input_name(input_config: Mapping[str, Any], input_file: Path) -> str:
 
 def _find_files(input_file: Path, test_dir: Path, extra_files: list[str], input_name: str) -> PreparedFiles:
     """Return the files to copy for an input, see :meth:`PreparedFiles.add` for the errors."""
-    files = PreparedFiles(input_name, {input_name: test_dir / input_file})
+    files = PreparedFiles(input_name)
+    files.add(input_name, test_dir / input_file)
     for extra_file in extra_files:
         for source in _find_extra_files(test_dir, extra_file):
             if source.name in ("", ".."):

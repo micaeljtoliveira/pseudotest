@@ -43,6 +43,21 @@ BOOL_STRINGS: dict[str, bool] = {
 # ---------------------------------------------------------------------------
 
 
+class ComputedNumber(str):
+    """Text of a number that the program did not print, whose digits do not tell its precision.
+
+    Attributes:
+        precision: Precision of the number, 0 if it is exact
+    """
+
+    precision: float
+
+    def __new__(cls, value: float, precision: float = 0.0) -> "ComputedNumber":
+        number = super().__new__(cls, value)
+        number.precision = precision
+        return number
+
+
 def number_text(value: Any) -> str | None:
     """Return *value* written as Python writes numbers, or None if it is not a number.
 
@@ -97,6 +112,11 @@ def is_boolean(value: Any) -> bool:
     return isinstance(value, bool | ScalarBoolean)
 
 
+def is_number(value: Any) -> bool:
+    """Whether a value of a YAML file is compared as a number, i.e. is not a boolean, a text or a number in quotes."""
+    return not isinstance(value, QUOTED_STRINGS) and number_text(value) is not None
+
+
 # ---------------------------------------------------------------------------
 # Numeric precision
 # ---------------------------------------------------------------------------
@@ -115,6 +135,9 @@ def get_precision(value_str: str) -> float:
         The precision implied by the string format, or 0.0 for non-numeric input,
         for inf and nan, and for a zero written in scientific notation, which are exact.
     """
+    if isinstance(value_str, ComputedNumber):
+        return value_str.precision
+
     number = parse_number(value_str)
     if number is None or not math.isfinite(number):
         return 0.0

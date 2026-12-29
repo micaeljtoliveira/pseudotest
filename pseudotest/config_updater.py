@@ -19,7 +19,7 @@ import math
 import re
 from collections.abc import MutableMapping
 from copy import deepcopy
-from decimal import Decimal
+from decimal import ROUND_CEILING, Context, Decimal
 from enum import StrEnum
 from typing import Any
 
@@ -37,7 +37,7 @@ from pseudotest.comparator import (
     parse_number,
 )
 from pseudotest.config import yaml
-from pseudotest.matchers import NON_UPDATABLE_KEYS
+from pseudotest.matchers import non_updatable_keys, reference_keys
 from pseudotest.results import MatchResult
 
 # ---------------------------------------------------------------------------
@@ -49,7 +49,8 @@ def compute_tolerance(difference: float) -> float:
     """Return a tolerance that covers *difference* with a 10 % safety margin.
 
     The result is rounded **up** to two significant figures so the YAML
-    value stays compact and human-readable.
+    value stays compact and human-readable. It is infinite if it would
+    be too large for a number.
 
     >>> compute_tolerance(0.0034)
     0.0038
@@ -58,14 +59,10 @@ def compute_tolerance(difference: float) -> float:
     """
     if difference == 0:
         return 0.0
-    padded = difference * 1.1
-    magnitude = math.floor(math.log10(padded))
-    factor = 10 ** (magnitude - 1)
     # Rounding drops the noise of the floating-point operations before rounding up: -42.5050 - -42.5000 is
     # 0.005000000000002558, which would otherwise give 0.0056 instead of 0.0055
-    raw = math.ceil(round(padded / factor, 9)) * factor
-    ndigits = -(magnitude - 1)
-    return round(raw, ndigits)
+    padded = Context(prec=12).multiply(Decimal(repr(float(difference))), Decimal("1.1"))
+    return float(Context(prec=2, rounding=ROUND_CEILING).plus(padded))
 
 
 # ---------------------------------------------------------------------------
@@ -84,6 +81,8 @@ def cast_like(value_str: str | None, reference: Any) -> Any:
     """
     if value_str is None:
         return None
+    # YAML cannot write the subclasses of the texts
+    value_str = str(value_str)
     if is_boolean(reference):
         return BOOL_STRINGS.get(value_str.strip().lower(), value_str)
     if isinstance(reference, QUOTED_STRINGS):
@@ -188,21 +187,24 @@ class MatchUpdater:
             match_def: The raw YAML dict for this match entry (modified in-place)
             results: Result of each broadcast element, in order
         """
+        fixed_keys = non_updatable_keys()
+        shared = {key for key in reference_keys() if key in match_def and not isinstance(match_def[key], list)}
         for index, result in enumerate(results):
             # Skip protected matches, extraction failures and non-updatable references
-            if (
-                result.params.get("protected")
-                or result.calculated is None
-                or result.reference_key in NON_UPDATABLE_KEYS
-            ):
+            if result.params.get("protected") or result.calculated is None or result.reference_key in fixed_keys:
                 continue
             if self.mode is UpdateMode.TOLERANCE:
                 self.modified |= self._update_tolerance(match_def, index, results)
             elif not result.passed or self.mode is UpdateMode.REFERENCE_ALL:
-                self.modified |= self._update_reference(match_def, index, result)
+                self.modified |= self._update_reference(match_def, index, results)
             else:
                 # Another input sharing the match must not change a reference that suits this one
                 self._references.setdefault((id(match_def), index), result.reference)
+        for key in shared:
+            values = match_def[key]
+            if isinstance(values, list) and all(value == values[0] for value in values):
+                match_def[key] = values[0]
+                self._own_lists.discard((id(match_def), key))
 
     def _own_list(self, match_def: MutableMapping[str, Any], key: str) -> list[Any]:
         """Return a list of the match, after copying it once, as other matches can share it through an anchor."""
@@ -213,8 +215,9 @@ class MatchUpdater:
                 match_def[key].anchor.value = None
         return match_def[key]
 
-    def _update_reference(self, match_def: MutableMapping[str, Any], index: int, result: MatchResult) -> bool:
-        """Replace a reference value with the calculated one."""
+    def _update_reference(self, match_def: MutableMapping[str, Any], index: int, results: list[MatchResult]) -> bool:
+        """Replace the reference value of the element *index* of a match with the calculated one."""
+        result = results[index]
         key = result.reference_key
         if key is None or key not in match_def:
             logging.warning(f"Not updating the reference of '{result.name}', which is inherited from a group")
@@ -237,6 +240,10 @@ class MatchUpdater:
                 f"The inputs sharing the match '{result.name}' give different values: keeping that of the first one"
             )
             return False
+        if len(results) > 1 and not isinstance(match_def[key], list):
+            # The elements share a reference, which cannot have several values
+            match_def[key] = [match_def[key]] * len(results)
+            self._own_lists.add((id(match_def), key))
         if isinstance(match_def[key], list):
             self._own_list(match_def, key)[index] = new_reference
         else:
@@ -251,7 +258,7 @@ class MatchUpdater:
             if result.reason == QUOTED_NUMBER:
                 logging.warning(f"Not updating the tolerance of '{result.name}', whose reference is in quotes")
             return False
-        if not math.isfinite(result.difference):
+        if not math.isfinite(compute_tolerance(result.difference)):
             if not result.passed:
                 logging.warning(
                     f"No tolerance can cover the difference between {result.calculated} and {result.reference}"
@@ -284,7 +291,7 @@ class MatchUpdater:
 
 def _effective_precision(result: MatchResult) -> float:
     """Return the precision of the calculated value, which is exact when an integer is compared with an integer."""
-    calculated = str(result.calculated).strip()
-    if isinstance(result.reference, int) and calculated.lstrip("+-").isdigit():
+    calculated = result.calculated or ""
+    if isinstance(result.reference, int) and calculated.strip().lstrip("+-").isdigit():
         return 0.0
     return get_precision(calculated)

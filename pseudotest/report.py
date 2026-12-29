@@ -15,7 +15,7 @@ from typing import Any
 
 from pseudotest.config import write_file, yaml
 from pseudotest.config_updater import cast_like
-from pseudotest.matchers import INTERNAL_KEYS, RESERVED_KEYS
+from pseudotest.matchers import internal_keys, reserved_keys
 from pseudotest.results import MatchResult
 
 
@@ -37,8 +37,9 @@ class ReportWriter:
         match and, when it failed, the reason.
         """
         entry: dict[str, Any] = {}
+        reported_keys = reserved_keys() - internal_keys()
         for key in result.params:
-            if key in RESERVED_KEYS and key not in INTERNAL_KEYS:
+            if key in reported_keys:
                 if key == result.reference_key:
                     entry[key] = cast_like(result.calculated, result.reference)
                     entry["reference"] = result.reference

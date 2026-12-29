@@ -249,10 +249,10 @@ class TestUpdateOptions:
         assert [path.name for path in ws.work_root.iterdir()][0].startswith("pseudotest_")
 
     def test_report_that_cannot_be_written(self, ws):
-        """The test file is updated first, so that the result of the run is not lost."""
+        """The test file is updated first, so that the result of the run is not lost, e.g. if the disk is full."""
         ws.mock(OUTPUT)
         ws.matches(ENERGY)
-        result = ws.update("-r", "--report", str(ws.root / "missing" / "report.yaml"))
+        result = ws.update("-r", "--report", "/dev/full")
         assert result.rc == ExitCode.RUNTIME
         assert "Cannot write" in result.log
         assert ws.load_matches()["energy"]["value"] == -42.505
@@ -331,7 +331,7 @@ def test_fortran_reference_stays_a_number(ws):
 
 def test_tolerance_of_a_number_in_quotes(ws):
     ws.mock(files={"out": "E 1.50001\n"})
-    ws.matches("energy: {file: out, line: 1, field: 2, value: '1.5', tol: 0.001}")
+    ws.matches("group: {tol: 0.001, energy: {file: out, line: 1, field: 2, value: '1.5'}}")
     result = ws.update("-t")
     assert "remove its quotes to compare numbers" in result.out
     assert "Not updating the tolerance of 'energy', whose reference is in quotes" in result.log
@@ -365,3 +365,109 @@ def test_reference_with_a_relative_tolerance(ws, printed, value, rtol, updated):
     ws.update("-r")
     assert ws.load_matches()["energy"]["value"] == updated
     assert ws.run().rc == OK
+
+
+class TestSharedReference:
+    """The elements of a broadcast match can share a reference, until they have different values."""
+
+    @pytest.mark.parametrize(
+        ("files", "value", "updated"),
+        [
+            ("[a, b]", "2.0", "[3.0, 4.0]"),
+            ("[c, b]", "2.0", "[2.0, 4.0]"),
+            ("[a, a]", "2.0", "3.0"),
+            ("[a, b]", "&v 2.0", "[3.0, 4.0]"),
+        ],
+    )
+    def test_update(self, ws, files, value, updated):
+        ws.mock(files={"a": "E 3.0\n", "b": "E 4.0\n", "c": "E 2.0\n"})
+        ws.matches(f"e: {{file: {files}, line: 1, field: 2, value: {value}}}")
+        ws.update("-r")
+        assert f"value: {updated}}}" in ws.test_file.read_text()
+        assert ws.run().rc == OK
+
+    def test_anchor(self, ws):
+        """The other user of the anchor keeps its reference."""
+        ws.mock(files={"b": "E 4.0\n", "c": "E 2.0\n"})
+        ws.matches(
+            """\
+            e: {file: [c, b], line: 1, field: 2, value: &v 2.0}
+            f: {file: c, line: 1, field: 2, value: *v}
+            """
+        )
+        ws.update("-r")
+        matches = ws.load_matches()
+        assert (matches["e"]["value"], matches["f"]["value"]) == ([2.0, 4.0], 2.0)
+        assert ws.run().rc == OK
+
+
+@pytest.mark.parametrize(
+    ("value", "printed", "tol"),
+    [("0.0", "4.9E-324", None), ("-1.7E+308", "1.7E+308", None), ("0.0", "1.0E-300", 1.1e-300)],
+)
+def test_extreme_differences(ws, value, printed, tol):
+    """The other matches are updated even if the tolerance is not a number."""
+    ws.mock(files={"out": f"{printed} 2.5\n"})
+    ws.matches(
+        f"""\
+        a: {{file: out, line: 1, field: 1, value: {value}}}
+        b: {{file: out, line: 1, field: 2, value: 1.5}}
+        """
+    )
+    result = ws.update("-t")
+    assert result.rc == ExitCode.TEST_FAILURE
+    matches = ws.load_matches()
+    assert matches["b"]["tol"] == 1.1
+    if tol:
+        assert matches["a"]["tol"] == tol
+
+
+class TestSafeWriting:
+    def test_interrupted_write_keeps_the_file(self, ws, monkeypatch):
+        ws.mock(OUTPUT)
+        ws.matches(ENERGY)
+        text = ws.test_file.read_text()
+
+        def fail(*args, **kwargs):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr("os.fdopen", fail)
+        result = ws.update("-r")
+        assert result.rc == ExitCode.RUNTIME
+        assert "No space left on device" in result.log
+        assert ws.test_file.read_text() == text
+        assert [path.name for path in ws.root.iterdir() if path.name.startswith(".")] == []
+
+    def test_links_and_permissions_are_kept(self, ws):
+        ws.mock(OUTPUT)
+        ws.matches(ENERGY)
+        real = ws.test_file.rename(ws.root / "real.yaml")
+        real.chmod(0o640)
+        ws.test_file.symlink_to(real)
+        ws.update("-r")
+        assert ws.test_file.is_symlink()
+        assert real.stat().st_mode & 0o777 == 0o640
+        assert ws.load_matches()["energy"]["value"] == -42.505
+
+    def test_hard_links_are_kept(self, ws):
+        ws.mock(OUTPUT)
+        ws.matches(ENERGY)
+        other = ws.root / "other.yaml"
+        other.hardlink_to(ws.test_file)
+        ws.update("-r")
+        assert "-42.505" in other.read_text()
+
+    @pytest.mark.parametrize(
+        ("option", "path", "problem"),
+        [
+            ("--report", "missing/file", "No such file or directory"),
+            ("-o", "bin", "Is a directory"),
+        ],
+    )
+    def test_paths_are_checked_first(self, ws, option, path, problem):
+        ws.executable(f"#!/bin/sh\ntouch {ws.root}/ran\n")
+        ws.matches(ENERGY)
+        result = ws.update("-r", option, str(ws.root / path))
+        assert result.rc == ExitCode.RUNTIME
+        assert f"Cannot write {ws.root / path}: {problem}" in result.log
+        assert not (ws.root / "ran").exists()

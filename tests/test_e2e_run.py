@@ -1,5 +1,6 @@
 """End-to-end tests of ``pseudotest``: matches, input methods and the execution of the inputs."""
 
+import logging
 import os
 import re
 import signal
@@ -273,14 +274,13 @@ class TestInputs:
         assert ws.run().rc == ExitCode.OK
 
     @pytest.mark.parametrize(
-        ("method", "working_name"), [("argument", "input.txt"), ("stdin", "input.txt"), ("rename", "inp")]
+        ("method", "working_name"),
+        [("argument", "input.txt"), ("stdin", "input.txt"), ("rename\nRenameTo: inp", "inp")],
     )
     def test_input_file_removed_after_run(self, ws, method, working_name):
         """The input file is not mistaken for an output, whatever the input method."""
         ws.mock()
-        ws.config(
-            f"Name: Cleanup\nExecutable: mock.py\nInputMethod: {method}\nRenameTo: inp\nInputs:\n  input.txt: {{}}\n"
-        )
+        ws.config(f"Name: Cleanup\nExecutable: mock.py\nInputMethod: {method}\nInputs:\n  input.txt: {{}}\n")
         result = ws.run("--preserve")
         assert result.rc == ExitCode.OK
         work_dir = work_dir_of(result.out)
@@ -694,3 +694,98 @@ def test_part_of_a_complex_number(ws, field, value):
     ws.mock({"out": "(1.0,2.0)\n"})
     ws.matches(f"part: {{file: out, line: 1, field: {field}, value: {value}}}")
     assert ws.run().rc == ExitCode.OK
+
+
+class TestComputedValues:
+    """The digits of a value that the program did not print do not tell its precision."""
+
+    @pytest.mark.parametrize(
+        ("printed", "value", "tol", "rc"),
+        [
+            ("0.0E+00 0.0E+00", 0, "1e-8", ExitCode.OK),
+            ("3.0 4.0", 5, "0.1", ExitCode.OK),
+            ("3.0 4.0", 5, "0.01", ExitCode.TEST_FAILURE),
+            # The magnitude has many digits, but the parts only one decimal
+            ("2.2 2.2", 3.111269837220809, "1e-6", ExitCode.TEST_FAILURE),
+            ("2.2000000 2.20", 3.111269837220809, "0.01", ExitCode.OK),
+        ],
+    )
+    def test_magnitude(self, ws, printed, value, tol, rc):
+        ws.mock(files={"out": f"{printed}\n"})
+        ws.matches(f"z: {{file: out, line: 1, field_re: 1, field_im: 2, value: {value}, tol: {tol}}}")
+        result = ws.run()
+        assert result.rc == rc
+        assert ("larger tolerance" in result.out or "precision" in result.out.lower()) is (rc != ExitCode.OK)
+
+    def test_updated_tolerance_of_a_magnitude(self, ws):
+        ws.mock(files={"out": "3.000000 4.000000\n"})
+        ws.matches("z: {file: out, line: 1, field_re: 1, field_im: 2, value: 5.000001}")
+        ws.update("-t")
+        assert ws.load_matches()["z"]["tol"] == 1.1e-6
+        assert ws.run().rc == ExitCode.OK
+
+
+class TestOverriddenLocation:
+    def test_file_and_directory(self, ws):
+        ws.mock()
+        ws.matches(
+            """\
+            in_file:
+              file: results.txt
+              files: {directory: output_dir, count_files: 2}
+            in_directory:
+              directory: output_dir
+              lines: {file: results.txt, grep: WARNING, count: 2}
+            """
+        )
+        assert ws.run().rc == ExitCode.OK
+
+
+class TestFiles:
+    def test_read_only_directory_is_removed(self, ws):
+        """Root can remove it anyway, so the directory must be made writable first."""
+        ws.executable("#!/bin/sh\nmkdir -p a/b\nln -s /missing a/link\ntouch a/b/f\nchmod 500 a/b a\n")
+        ws.matches("a: {directory: a, count_files: 1}")
+        ws.run()
+        assert list(ws.work_root.iterdir()) == []
+
+    def test_directory_that_cannot_be_removed(self, ws, monkeypatch, caplog):
+        caplog.set_level(logging.DEBUG)
+        ws.mock()
+        ws.matches("a: {file: results.txt, line: 1, field: 2, value: -42.5}")
+        monkeypatch.setattr("shutil.rmtree", lambda *args, **kwargs: None)
+        result = ws.run()
+        assert "Cannot remove the directory" in result.log
+        assert "Removed directory" not in result.log
+
+    def test_utf8_whatever_the_locale(self, ws):
+        ws.mock(files={"out": ""})
+        ws.executable("#!/bin/sh\nprintf 'énergie 1.5\\n' > out\n")
+        ws.matches("énergie: {file: out, grep: énergie, field: 2, value: 2.5}")
+        env = {
+            "PATH": os.environ["PATH"],
+            "TMPDIR": str(ws.work_root),
+            "LC_ALL": "C",
+            "PYTHONUTF8": "0",
+            "PYTHONCOERCECLOCALE": "0",
+        }
+        command = [sys.executable, "-m", "pseudotest", str(ws.test_file), "-D", str(ws.bin)]
+        result = subprocess.run(command, capture_output=True, text=True, env=env, check=False)
+        assert (result.returncode, result.stderr) == (ExitCode.TEST_FAILURE, "")
+        assert "\\xe9nergie" in result.stdout
+
+
+class TestTimeoutOption:
+    def test_decimal(self, ws):
+        ws.mock(sleep=5)
+        ws.matches("a: {file: results.txt, line: 1, field: 2, value: -42.5}")
+        result = ws.run("--timeout", "0.2")
+        assert result.rc == ExitCode.TEST_FAILURE
+        assert "0.2" in result.out
+
+    @pytest.mark.parametrize("value", ["-5", "0", "nan", "soon"])
+    def test_invalid(self, ws, value, capsys):
+        with pytest.raises(SystemExit) as exit_info:
+            ws.run("--timeout", value)
+        assert exit_info.value.code == ExitCode.USAGE
+        assert f"'{value}' is not a positive number" in capsys.readouterr().err

@@ -1,9 +1,13 @@
 """Test configuration loading and parameter broadcasting for pseudotest."""
 
 import io
+import os
 import re
+import shutil
+import tempfile
 from collections import ChainMap
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
@@ -80,6 +84,11 @@ def broadcast_params(params: ChainMap[str, Any]) -> list[ChainMap[str, Any]]:
     ]
 
 
+def own_keys(mapping: Mapping[str, Any]) -> list[str]:
+    """Return the keys written in a mapping, without those merged from an anchor, which are inherited"""
+    return [key for key, _ in mapping.non_merged_items()] if isinstance(mapping, CommentedMap) else list(mapping)
+
+
 class TestConfig:
     """Class to load and store test configuration from YAML file"""
 
@@ -127,13 +136,24 @@ class TestConfig:
         for input_name, input_cfg in inputs.items():
             if not isinstance(input_name, str):
                 raise UsageError(f"The name of input '{input_name}' must be a string: write it in quotes")
+            if "\0" in input_name:
+                raise UsageError(f"The name of input {input_name!r} has a null character")
             # An input without parameters (written 'input.txt:') is allowed
             if input_cfg is not None and not isinstance(input_cfg, Mapping):
                 raise UsageError(f"Parameters of input '{input_name}' must be a mapping, got {input_cfg!r}")
             check_keys(input_cfg or {}, INPUT_KEYS, f"input '{input_name}'")
-            scope = self.input_scope(input_name)
-            if scope.get("InputMethod") == "rename" and "RenameTo" not in scope:
+        self._check_rename()
+
+    def _check_rename(self) -> None:
+        """Check that the inputs that are renamed have a new name, and that no such name is without effect"""
+        renamed = [name for name in self.data["Inputs"] if self.input_scope(name).get("InputMethod") == "rename"]
+        for input_name, input_cfg in self.data["Inputs"].items():
+            if input_name in renamed and "RenameTo" not in self.input_scope(input_name):
                 raise UsageError(f"Input '{input_name}' uses InputMethod 'rename' but has no 'RenameTo'")
+            if input_name not in renamed and "RenameTo" in own_keys(input_cfg or {}):
+                raise UsageError(f"'RenameTo' of input '{input_name}' has no effect without InputMethod 'rename'")
+        if "RenameTo" in self.data and not renamed:
+            raise UsageError("'RenameTo' has no effect, as no input uses InputMethod 'rename'")
 
     def input_scope(self, input_name: str) -> ChainMap[str, Any]:
         """Get input scope from loaded data"""
@@ -188,6 +208,22 @@ class TestConfig:
         write_file(file, start + text)
 
 
+def check_writable(file: Path) -> None:
+    """Check that a file can be written, before the runs whose results it will have
+
+    Raises:
+        CliError: If it is a directory, if its directory is missing, or without the permission
+    """
+    problems = {
+        "Is a directory": file.is_dir(),
+        "No such file or directory": not file.parent.is_dir(),
+        "Permission denied": not os.access(file if file.exists() else file.parent, os.W_OK),
+    }
+    for problem, found in problems.items():
+        if found:
+            raise CliError(f"Cannot write {file}: {problem}")
+
+
 def write_file(file: Path, text: str, mode: str = "w") -> None:
     """Write *text* to a file, or append it with the mode ``"a"``
 
@@ -195,10 +231,38 @@ def write_file(file: Path, text: str, mode: str = "w") -> None:
         CliError: If the file cannot be written
     """
     try:
+        if mode == "w" and _is_replaceable(file):
+            _replace_file(file.resolve(), text)
+            return
         with file.open(mode, encoding="utf-8") as f:
             f.write(text)
     except OSError as e:
         raise CliError(f"Cannot write {file}: {e.strerror}") from e
+
+
+def _is_replaceable(file: Path) -> bool:
+    """Whether another file can take the place of an existing one without any other effect"""
+    if not file.is_file():
+        return False
+    status = file.stat()
+    # The other names of the file would keep the old content, and its owner would change
+    is_simple = status.st_nlink == 1 and status.st_uid == os.geteuid()
+    return is_simple and all(os.access(path, os.W_OK) for path in (file, file.resolve().parent))
+
+
+def _replace_file(file: Path, text: str) -> None:
+    """Replace the content of a file at once, so that an interruption leaves either the old or the new one"""
+    descriptor, name = tempfile.mkstemp(prefix=f".{file.name}.", dir=file.parent)
+    temporary = Path(name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as f:
+            f.write(text)
+        with suppress(OSError):
+            os.chown(temporary, -1, file.stat().st_gid)
+        shutil.copymode(file, temporary)
+        temporary.replace(file)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _document_start(text: str) -> str:

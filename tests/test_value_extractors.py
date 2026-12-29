@@ -49,6 +49,7 @@ class TestExtractFieldFromLine:
 class TestExtractColumnFromLine:
     def test_out_of_bounds(self):
         assert extract_column_from_line("short", 100) is None
+        assert extract_column_from_line("short\n", 6) is None
 
     def test_comma_ends_token(self):
         assert extract_column_from_line("  hello,world test", 3) == "hello"

@@ -13,17 +13,14 @@ from itertools import islice, zip_longest
 from pathlib import Path
 from typing import Any
 
-from pseudotest.config import TestConfig
+from pseudotest.config import TestConfig, check_writable
 from pseudotest.exceptions import ExitCode, UsageError
-from pseudotest.executor import TestExecutor, is_expected_exit, working_directory
+from pseudotest.executor import STREAMS, TestExecutor, is_expected_exit, working_directory
 from pseudotest.formatting import Colors, display_failure_details, display_match_status, indent
 from pseudotest.masks import Mask, load_masks, mask_text
 from pseudotest.report import append_report
 
 SIDES = ("baseline", "candidate")
-
-# Written by TestExecutor in the working directory. They often hold times, so they are only compared when asked.
-_STREAMS = {"stdout", "stderr"}
 
 # Longest line displayed; the report has the whole line
 _DISPLAY_WIDTH = 160
@@ -244,7 +241,7 @@ class BuildComparator:
         candidate_directory: str,
         masks_file: str | None = None,
         preserve_workdir: bool = False,
-        timeout: int = 600,
+        timeout: float = 600,
         report_file: str | None = None,
         inputs: Sequence[str] = (),
         streams: bool = False,
@@ -267,6 +264,8 @@ class BuildComparator:
         """
         test_config = TestConfig()
         test_config.load(Path(test_file_path))
+        if report_file:
+            check_writable(Path(report_file))
         self.masks = load_masks(Path(masks_file)) if masks_file else []
         self.streams = streams
         self._previous = {}
@@ -301,7 +300,7 @@ class BuildComparator:
         test_directory: Path,
         builds: dict[str, Path],
         root: Path,
-        timeout: int,
+        timeout: float,
         summary: ComparisonSummary,
     ) -> None:
         """Run and compare the inputs called *names* in the directory *root*, adding the outcomes to *summary*."""
@@ -339,14 +338,14 @@ class BuildComparator:
         current: dict[str, tuple[str | None, ...]] = {}
         for path in sorted(_output_files(root / "baseline") | _output_files(root / "candidate")):
             contents = [_read_output(root / side / path) for side in SIDES]
-            # The streams always exist, even if the program does not write there
-            if path in _STREAMS and (not self.streams or contents == [b"", b""]):
+            # They often hold times, so they are only compared when asked, and always exist, even if nothing is written
+            if path in STREAMS and (not self.streams or contents == [b"", b""]):
                 continue
             current[path] = tuple(None if c is None else hashlib.sha256(c).hexdigest() for c in contents)
             source = files.sources.get(path)
             is_copy = source is not None and contents == [source.read_bytes()] * len(SIDES)
             # Every input writes its own streams, even if they are the same as those of the previous one
-            is_left = path not in _STREAMS and current[path] == self._previous.get(path)
+            is_left = path not in STREAMS and current[path] == self._previous.get(path)
             if is_copy or is_left:
                 continue
             baseline, candidate = contents

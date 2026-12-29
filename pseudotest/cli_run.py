@@ -8,7 +8,9 @@ registered in the matchers module.
 """
 
 import argparse
+import io
 import logging
+import math
 import signal
 import sys
 import threading
@@ -18,6 +20,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from pseudotest._version import __version__
+from pseudotest.config import check_writable
 from pseudotest.config_updater import UpdateMode
 from pseudotest.exceptions import CliError, ExitCode, Interrupted, NoInputError
 from pseudotest.formatting import Colors, display_match_status, indent
@@ -26,7 +29,7 @@ from pseudotest.runner import PseudoTestRunner
 
 
 def setup_logging(verbosity_level: int) -> None:
-    """Configure logging based on verbosity level.
+    """Configure logging based on verbosity level, and the output of the characters that the terminal does not have.
 
     Args:
         verbosity_level: 0=WARNING, 1=INFO, 2+=DEBUG
@@ -43,6 +46,8 @@ def setup_logging(verbosity_level: int) -> None:
         format="%(levelname)s: %(message)s",
         stream=sys.stderr,
     )
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors="backslashreplace")
 
 
 def _report_error(message: str, verbosity_level: int) -> None:
@@ -104,6 +109,10 @@ def handle_errors(
         return e.exit_code
     except Interrupted:
         raise
+    except KeyboardInterrupt:
+        # The next test files are not run either
+        logging.error("Interrupted")
+        raise Interrupted(128 + signal.SIGINT) from None
     except (Exception, SystemExit) as e:
         # Nothing should exit by itself, e.g. a match handler, as the command could then succeed
         message = f"internal error: {'unexpected exit with code ' if isinstance(e, SystemExit) else ''}{e}"
@@ -111,6 +120,17 @@ def handle_errors(
         hint = "" if verbosity_level >= 2 else " (use -vv for the traceback)"
         _report_error(f"{prefix}{message}{hint}", verbosity_level)
         return ExitCode.INTERNAL
+
+
+def _positive_number(text: str) -> float:
+    """Return a positive number given on the command line, as an integer if possible."""
+    try:
+        value = float(text)
+    except ValueError:
+        value = math.nan
+    if not value > 0:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a positive number")
+    return int(value) if value.is_integer() else value
 
 
 def add_common_arguments(
@@ -153,7 +173,7 @@ def add_common_arguments(
     parser.add_argument(
         *timeout_flags,
         dest="timeout",
-        type=int,
+        type=_positive_number,
         default=600,
         help="Execution timeout of each input without its own 'Timeout', in seconds (default: 600, i.e., 10 minutes)",
     )
@@ -247,6 +267,12 @@ def _print_suite_summary(results: list[TestFileResult], colors: Colors) -> None:
     print(f"{indent(1)}Failed test files : {sum(result.exit_code != ExitCode.OK for result in results):-5}")
 
 
+def _check_report(file: Path) -> int:
+    """Return the exit code of a run whose report can be written."""
+    check_writable(file)
+    return ExitCode.OK
+
+
 def main(command_line_args: list[str] | None = None) -> int:
     """Main entry point for command line execution.
 
@@ -268,6 +294,11 @@ def main(command_line_args: list[str] | None = None) -> int:
     )
     args = argument_parser.parse_args(command_line_args)
 
+    if args.junit:
+        setup_logging(args.verbose)
+        # The results of a long run would otherwise be lost
+        if exit_code := handle_errors(lambda: _check_report(Path(args.junit)), args.verbose):
+            return exit_code
     results = run_tests(args.test_files, args)
     if len(results) > 1:
         _print_suite_summary(results, Colors())

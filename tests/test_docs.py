@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from pseudotest.config import yaml
-from pseudotest.matchers import RESERVED_KEYS
+from pseudotest.matchers import reserved_keys
 from pseudotest.schema import TOP_LEVEL_KEYS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,7 +47,7 @@ def _unknown_keys(node: Any) -> Iterator[str]:
                 continue
             if isinstance(value, Mapping):
                 yield from _unknown_keys(value)
-            elif key not in TOP_LEVEL_KEYS and key not in RESERVED_KEYS:
+            elif key not in TOP_LEVEL_KEYS and key not in reserved_keys():
                 yield key
 
 

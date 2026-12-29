@@ -1,11 +1,12 @@
 """Unit tests for pseudotest.config."""
 
 from collections import ChainMap
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
 
-from pseudotest.config import TestConfig, broadcast_params, write_file
+from pseudotest.config import TestConfig, broadcast_params, check_writable, write_file
 from pseudotest.exceptions import CliError, ExitCode, UsageError
 
 
@@ -84,7 +85,7 @@ class TestLoadValidation:
             ("ExtraFiles: a.dat", "'ExtraFiles' of input 'a.inp' must be a list"),
             ("RenameTo: sub/inp", "'RenameTo' of input 'a.inp' must be a file name"),
             ("Processors: 0", "'Processors' of input 'a.inp' must be a positive integer"),
-            ("Executable: 5", "'Executable' of input 'a.inp' must be a string"),
+            ("Executable: 5", "'Executable' of input 'a.inp' must be the name of a file"),
             ("InputMethod: foobar", "must be one of argument, stdin, rename"),
             ("InputMethod: rename", "has no 'RenameTo'"),
         ],
@@ -177,3 +178,11 @@ def test_text_of_the_integers(tmp_path):
     arguments = config.data["Arguments"]
     assert arguments == [7, 16, 1000, 5, 15, 12]
     assert [getattr(n, "text", str(n)) for n in arguments] == ["007", "0x10", "1_000", "+5", "0o17", "12"]
+
+
+@pytest.mark.parametrize("problem", ["Permission denied", None])
+def test_permission_is_checked(tmp_path, monkeypatch, problem):
+    """Root can write everywhere, so the answer of the system is replaced."""
+    monkeypatch.setattr("os.access", lambda *args: problem is None)
+    with pytest.raises(CliError, match=problem) if problem else nullcontext():
+        check_writable(tmp_path / "file")

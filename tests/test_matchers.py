@@ -234,7 +234,7 @@ class TestCheckParameters:
                 "'regex' must be a valid regular expression",
             ),
             ({"file": "f", "regex": 1, "value": 1}, "'regex' must be a valid regular expression"),
-            ({"directory": "d", "file_is_present": 42}, "'file_is_present' must be a string"),
+            ({"directory": "d", "file_is_present": 42}, "'file_is_present' must be the name of a file"),
             ({**VALUE, "grep": 10}, "'grep' must be a string"),
             ({**VALUE, "field": "2"}, "'field' must be a positive integer"),
             ({**VALUE, "field": 0}, "'field' must be a positive integer"),
@@ -310,3 +310,9 @@ class TestRegisterMatchHandler:
         (tmp_path / "results.txt").write_text("Energy: -42.5\n")
         params = ChainMap({"file": "results.txt", "grep": "Energy:", "field": 2, "value": -42.5})
         assert match("energy", params, tmp_path).calculated == "-42.5"
+
+
+def test_bug_in_a_builtin_handler(tmp_path):
+    """Only the exceptions of the registered handlers are failures of the match."""
+    with pytest.raises(TypeError):
+        match("size", ChainMap({"file": 5, "size": 1}), tmp_path)

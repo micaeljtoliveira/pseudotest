@@ -35,22 +35,22 @@ def program(tmp_path):
 class TestResolveExecutable:
     def test_missing_executable(self, tmp_path):
         with pytest.raises(UsageError, match="not available"):
-            TestExecutor._resolve_executable(ChainMap({"Executable": "does_not_exist.py"}), tmp_path)
+            TestExecutor._resolve_executable(ChainMap({"Executable": "does_not_exist.py"}), Path("a.inp"), tmp_path)
 
     def test_missing_executable_key(self, tmp_path):
         with pytest.raises(UsageError, match="No 'Executable'"):
-            TestExecutor._resolve_executable(ChainMap({}), tmp_path)
+            TestExecutor._resolve_executable(ChainMap({}), Path("a.inp"), tmp_path)
 
     def test_non_executable_file(self, tmp_path, program):
         program("").chmod(0o644)
         with pytest.raises(UsageError, match="not executable"):
-            TestExecutor._resolve_executable(ChainMap({"Executable": "prog"}), tmp_path)
+            TestExecutor._resolve_executable(ChainMap({"Executable": "prog"}), Path("a.inp"), tmp_path)
 
     def test_relative_directory(self, tmp_path, program, monkeypatch):
         """The command does not run in the current directory, so its path must be absolute."""
         path = program("")
         monkeypatch.chdir(tmp_path)
-        assert TestExecutor._resolve_executable(ChainMap({"Executable": "prog"}), Path()) == path
+        assert TestExecutor._resolve_executable(ChainMap({"Executable": "prog"}), Path("a.inp"), Path()) == path
 
 
 class TestCheckFiles:
