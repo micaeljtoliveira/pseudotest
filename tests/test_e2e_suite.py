@@ -288,7 +288,8 @@ class TestCheck:
         ws.input("other.in")
         ws.config("Name: Other\nExecutable: missing\nInputs:\n  other.in:\n", "other.yaml")
         ws.config(self.CONFIG.replace("KEYS", "size: 1"))
-        assert ws.run("--check", str(ws.root / "other.yaml"), "-i", pattern).rc == rc
+        files = [str(ws.test_file), str(ws.root / "other.yaml")]
+        assert ws._call(main, [*files, "--check", "-i", pattern]).rc == rc
 
     @pytest.mark.parametrize("option", ["--report", "--junit"])
     def test_no_report(self, ws, capsys, option):

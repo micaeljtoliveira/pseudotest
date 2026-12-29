@@ -77,8 +77,8 @@ and checks that its second field is `-42.5000` within `1e-4`.
 | `pseudotest-record write RECORD REPORT...` | Write a record of the outputs in the reports of `pseudotest-compare`; `check` compares later reports with it |
 
 `pseudotest-update` overwrites the test files, or writes a single one to the file given by `-o FILE`. Matches marked
-`protected: true` are never updated. It also accepts `-i`, `-j`, `--junit` and `-p`, and `--timeout` and `--report` (long options only, as `-t`
-and `-r` select the update mode).
+`protected: true` are never updated. It also accepts `-i`, `-j`, `--junit` and `-p`, and `--timeout` and `--report`
+(long options only, as `-t` and `-r` select the update mode).
 
 Exit codes: `0` all passed, `1` an execution or a match failed, or two builds or a record differ, `2` invalid file or
 command line, `3` a file cannot be written, `99` internal error.
