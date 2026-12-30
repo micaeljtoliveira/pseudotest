@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 import pytest
 
@@ -97,10 +98,43 @@ def test_file_given_with_two_paths(ws, suite, monkeypatch):
     assert [path for document in ws.load_report_documents() for path in document][0] == "suite/b.yaml"
 
 
+def test_other_files_of_a_directory(ws, suite):
+    """Only the files that are meant as test files are run, with their mistakes."""
+    hidden = [".hidden.yaml", ".git/test.yaml", "a/.b/c/test.yaml"]
+    others = ["masks.yaml", "list.yml", "empty.yaml"]
+    for name in hidden:
+        ws.input(f"suite/{name}", "Name: Hidden\n")
+    for name, content in zip(others, ["masks: []\n", "- Name\n", ""], strict=True):
+        ws.input(f"suite/{name}", content)
+    for name, content in [
+        ("no_name.yaml", "Executable: x\n"),
+        ("quotes.yaml", '"Inputs": {}\n'),
+        ("bad.yaml", "a: [\n"),
+    ]:
+        ws.input(f"suite/{name}", content)
+    result = suite()
+    names = ["a/same.yaml", "b.yaml", "bad.yaml", "c.yml", "no_name.yaml", "quotes.yaml"]
+    listed = result.out.partition("\nTest files:\n")[2].splitlines()[: len(names) + 1]
+    assert [Path(line.split()[0]).relative_to(ws.root / "suite").as_posix() for line in listed[:-1]] == names
+    assert listed[-1].split() == ["Total", "test", "files", ":", "6"]
+    assert result.rc == ExitCode.USAGE
+    for name in others:
+        assert f"Skipping {ws.root / 'suite' / name}, which is not a test file" in result.log
+    assert result.log.count("Skipping") == len(others)
+
+
+def test_hidden_directory_given(ws):
+    """Only the names under the directory count."""
+    ws.mock()
+    ws.input(".ci/input.txt")
+    ws.config("Name: T\nExecutable: mock.py\nInputs: {input.txt: }\n", ".ci/test.yaml")
+    assert ws.run(test_file=ws.root / ".ci").rc == ExitCode.OK
+
+
 def test_directory_without_test_files(ws, suite):
     result = suite(files=[ws.bin])
     assert result.rc == ExitCode.USAGE
-    assert f"No YAML file in directory: {ws.bin}" in result.log
+    assert f"No test file in directory: {ws.bin}" in result.log
 
 
 @pytest.mark.parametrize("bound", [True, False])

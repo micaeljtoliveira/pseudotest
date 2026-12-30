@@ -299,7 +299,8 @@ Matches:
 
 A match is a group when it contains other matches, i.e. mappings under names that are not match parameters.
 Otherwise it is a leaf, and it can only contain match parameters: a misspelled parameter such as `fiel:` is reported
-as an error. For the same reason, a match cannot be named after a parameter, such as `count` or `value`.
+as an error. For the same reason, a match cannot be named after a parameter, such as `count` or `value`. Later versions
+may add parameters: a name with a capital, a space or a digit, such as `Total energy`, will never be one.
 
 The whole test file is checked before the first input runs. To define YAML anchors, use a top-level key starting with
 `x-`, which is ignored:
@@ -792,9 +793,8 @@ pseudotest tests/ -D ./bin --label fast
 ```
 
 Several test files are listed with their outcomes at the end, `[SKIP]` being for those that are disabled or have none of
-the selected inputs. Every `.yaml` and `.yml` file of a directory, and of its
-subdirectories, is taken for a test file: if some are not, give the test files one by one, e.g. with
-`tests/*/test.yaml`. `--junit` writes a report that GitLab, Jenkins and other continuous integration systems can
+the selected inputs. The test files of a directory are its `.yaml` and `.yml` files, and those of its subdirectories,
+except the hidden ones and those with none of `Name`, `Executable` and `Inputs`, such as masks files. `--junit` writes a report that GitLab, Jenkins and other continuous integration systems can
 display.
 
 The test files run one after the other, or several at the same time with `--jobs`, one per processor with `0`. The

@@ -100,7 +100,8 @@ Other changes:
 - `pseudotest-compare --streams` compares the standard output and error too. ([#42])
 - `pseudotest`, `pseudotest-update` and `pseudotest-compare` accept several test files, and directories containing them,
   and `-j/--jobs N` runs several at the same time. `--junit` works with all three. The summary counts the test files
-  that are skipped. ([#57], [#60], [#87])
+  that are skipped. The hidden files of a directory are not run, nor its YAML files with none of `Name`, `Executable`
+  and `Inputs`. ([#57], [#60], [#86], [#87])
 - `pseudotest --check` only checks the test files, and that the files they use exist. ([#57])
 - `Labels`, and `--label` to only run the test files that have one of them. ([#57])
 - `File`, the input file of an input, whose name is then free, so that several inputs can have the same file, and
@@ -394,6 +395,7 @@ First release:
 [#83]: https://github.com/micaeljtoliveira/pseudotest/issues/83
 [#84]: https://github.com/micaeljtoliveira/pseudotest/issues/84
 [#85]: https://github.com/micaeljtoliveira/pseudotest/issues/85
+[#86]: https://github.com/micaeljtoliveira/pseudotest/issues/86
 [#87]: https://github.com/micaeljtoliveira/pseudotest/issues/87
 [#88]: https://github.com/micaeljtoliveira/pseudotest/issues/88
 [#89]: https://github.com/micaeljtoliveira/pseudotest/issues/89

@@ -6,6 +6,7 @@ examples cannot drift from the code, as happened with ``matches:`` instead of ``
 
 import re
 from collections.abc import Iterator, Mapping
+from dataclasses import fields
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,8 @@ import pytest
 
 from pseudotest.config import yaml
 from pseudotest.matchers import reserved_keys
-from pseudotest.schema import INPUT_KEYS, MAPPING_PARAMETERS, TOP_LEVEL_KEYS
+from pseudotest.results import InputResult, MatchResult, RunSummary
+from pseudotest.schema import INPUT_KEYS, MAPPING_PARAMETERS, MATCH_PARAMETERS, TOP_LEVEL_KEYS
 
 ROOT = Path(__file__).resolve().parents[1]
 # The developer guide is left out, as its example of a new match type uses a key that is not registered
@@ -80,3 +82,17 @@ def test_example_of_relative_tolerance(ws):
     ws.mock({"results.txt": f"Forces: {values.group(1)}\n"})
     ws.matches(block)
     assert ws.run().rc == 0
+
+
+def test_names_of_the_parameters():
+    """The reference promises that a name with a capital, a space or a digit is never a parameter."""
+    assert [name for name in reserved_keys() | set(MATCH_PARAMETERS) if not re.fullmatch("[a-z_]+", name)] == []
+
+
+@pytest.mark.parametrize("result", [RunSummary, InputResult, MatchResult])
+def test_attributes_of_the_results(result):
+    """The attributes that are not in the reference are internal, and must be known to be."""
+    text = (ROOT / "docs" / "reference.md").read_text().partition("`run()` returns a `RunSummary`")[2]
+    names = {field.name for field in fields(result)} | {k for k, v in vars(result).items() if isinstance(v, property)}
+    internal = {"params"} if result is MatchResult else set()
+    assert {name for name in names if f"`{name}`" not in text} == internal
