@@ -102,6 +102,9 @@ def _add_input(suite: ET.Element, class_name: str, result: InputResult) -> None:
         suite, class_name, "Execution", None if result.passed_execution else "failure", result.execution_error
     )
     case.set("time", f"{result.elapsed:.3f}")
+    for tag, text in [("system-out", result.stdout), ("system-err", result.stderr)]:
+        if text:
+            ET.SubElement(case, tag).text = _clean(text)
     for match in result.match_results:
         message = match.reason
         if match.calculated is not None:

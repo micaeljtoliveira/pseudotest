@@ -17,7 +17,7 @@ from typing import Any
 from pseudotest.config import TestConfig
 from pseudotest.exceptions import ExitCode, UsageError
 from pseudotest.executor import STREAMS, TestExecutor, is_expected_exit, make_writable, working_directory
-from pseudotest.formatting import Colors, display_failure_details, display_match_status, indent
+from pseudotest.formatting import Colors, Console
 from pseudotest.masks import Mask, load_masks, mask_text
 from pseudotest.preparation import open_test, select_inputs
 from pseudotest.report import append_report
@@ -299,10 +299,11 @@ class BuildComparator:
     Args:
         colors: Terminal colour helper (default: auto-detect TTY).
         timeout_factor: Factor multiplying all the timeouts
+        quiet: Whether to only print the failures
     """
 
-    def __init__(self, colors: Colors | None = None, timeout_factor: float = 1):
-        self.colors = colors or Colors()
+    def __init__(self, colors: Colors | None = None, timeout_factor: float = 1, quiet: bool = False):
+        self.console = Console(colors, quiet)
         self.executor = TestExecutor(keep_input=True, timeout_factor=timeout_factor)
         self.masks: list[Mask] = []
         self.streams = False
@@ -337,7 +338,7 @@ class BuildComparator:
         Returns:
             The summary of the comparison, whose ``exit_code`` is the exit code of the command
         """
-        test_config = open_test(Path(test_file_path), [report_file], self.colors)
+        test_config = open_test(Path(test_file_path), [report_file], self.console)
         self.masks = load_masks(Path(masks_file)) if masks_file else []
         self.streams = streams
         self._previous = {}
@@ -350,11 +351,11 @@ class BuildComparator:
             if builds["baseline"].resolve() == builds["candidate"].resolve():
                 raise UsageError(f"The baseline and the candidate are the same directory: {baseline_directory}")
             names = select_inputs(test_config, inputs, self.executor, builds.values())
-            with working_directory(preserve_workdir) as root:
+            with working_directory(preserve_workdir, self.console) as root:
                 self._run_inputs(test_config, names, builds, root, timeout, summary)
             self._print_summary(summary)
         else:
-            print("Test disabled: skipping test")
+            self.console.info("Test disabled: skipping test")
 
         if report_file:
             _write_report(report_file, test_file_path, summary)
@@ -370,13 +371,13 @@ class BuildComparator:
         summary: ComparisonSummary,
     ) -> None:
         """Run and compare the inputs called *names* in the directory *root*, adding the outcomes to *summary*."""
-        print("Inputs:")
+        self.console.info("Inputs:")
         for side in SIDES:
             (root / side).mkdir()
         for input_name in names:
             scope = test_config.input_scope(input_name)
             if not scope.get("Enabled", True):
-                print(f"{indent(1)}{input_name}: input disabled, skipping input")
+                self.console.info(f"{input_name}: input disabled, skipping input", 1)
                 continue
             result = InputComparison(input_name, scope.get("ExpectedFailure", False), {})
             for side in SIDES:
@@ -388,7 +389,7 @@ class BuildComparator:
                 result.exit_codes[side] = execution.exit_code
                 result.elapsed += execution.elapsed
                 if execution.error:
-                    print(f"{indent(1)}{input_name}: {side} {execution.error}")
+                    self.console.show(f"{input_name}: {side} {execution.error}", 1)
                 work_dir.rename(root / side)
             self._compare_outputs(root, result)
             self._display(result)
@@ -438,24 +439,24 @@ class BuildComparator:
 
     def _display(self, result: InputComparison) -> None:
         """Print the outcome of an input and, when the builds differ, why."""
-        display_match_status(result.name, result.passed, indent_level=1, colors=self.colors)
+        self.console.status(result.name, result.passed, 1, always=result.unexpected)
         if details := result.details():
-            display_failure_details(details, indent_level=1)
+            self.console.details(details, 1)
         if result.unexpected:
             outcome = (
                 f"failed (exit code {result.exit_codes['baseline']})" if result.exit_codes["baseline"] else "succeeded"
             )
-            print(f"{indent(2)}Warning: unexpectedly {outcome} with both builds")
+            self.console.show(f"Warning: unexpectedly {outcome} with both builds", 2)
 
-    @staticmethod
-    def _print_summary(summary: ComparisonSummary) -> None:
+    def _print_summary(self, summary: ComparisonSummary) -> None:
         """Print the numbers of inputs, of those that differ, and of those that did not end as expected."""
-        print("Comparison Summary:")
-        print(f"{indent(1)}Total inputs       : {len(summary.inputs):-5}")
-        print(f"{indent(1)}Different inputs   : {sum(not result.passed for result in summary.inputs):-5}")
-        print(f"{indent(1)}Unexpected outcomes: {sum(result.unexpected for result in summary.inputs):-5}")
+        write = self.console.info if summary.passed else self.console.show
+        write("Comparison Summary:")
+        write(f"Total inputs       : {len(summary.inputs):-5}", 1)
+        write(f"Different inputs   : {sum(not result.passed for result in summary.inputs):-5}", 1)
+        write(f"Unexpected outcomes: {sum(result.unexpected for result in summary.inputs):-5}", 1)
         if summary.problem:
-            print(summary.problem)
+            self.console.show(summary.problem)
 
 
 def _check_executables(test_config: TestConfig) -> None:

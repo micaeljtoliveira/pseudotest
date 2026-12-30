@@ -135,7 +135,7 @@ def test_many_files(ws, suite, monkeypatch):
 
 
 def test_colors_of_the_workers(suite, monkeypatch):
-    monkeypatch.setattr(suite_module, "Colors", lambda: Colors(enabled=True))
+    monkeypatch.setattr(suite_module, "Colors", lambda enabled: Colors(enabled=True))
     assert suite("-j", "2").out.count("[\033[32m OK \033[0m]") == 4
 
 
@@ -162,6 +162,7 @@ def test_worker(ws, suite, tmp_path):
         "verbose": 0,
         "timeout_factor": 1,
         "junit": None,
+        "quiet": False,
     }
     suite_module.run_worker(
         "pseudotest.cli_compare:compare_builds", path, json.dumps(options), "false", str(tmp_path / "outcome")
@@ -230,3 +231,18 @@ def test_request_to_end_stops_the_workers(ws, number):
     for pid in pids():
         with pytest.raises(ProcessLookupError):
             os.kill(int(pid), 0)
+
+
+def test_quiet(ws, suite):
+    """A warning is shown with the name of its input."""
+    ws.executable("#!/bin/sh\nexit 1\n", "fails")
+    ws.executable("#!/bin/sh\nexit 1\n", "../new/fails")
+    ws.config("Name: D\nExecutable: same.py\nInputs:\n  c.in:\n  a/same.in: {Executable: fails}\n", "suite/d.yaml")
+    files = [ws.root / "suite" / name for name in ("c.yml", "d.yaml")]
+    result = suite("-q", files=files)
+    assert result.rc == ExitCode.OK
+    assert [" ".join(line.split()) for line in result.out.splitlines()] == [
+        *("***** D *****", "a/same.in [ OK ]"),
+        "Warning: unexpectedly failed (exit code 1) with both builds",
+    ]
+    assert "Different inputs : 1" in " ".join(suite("-q").out.split())

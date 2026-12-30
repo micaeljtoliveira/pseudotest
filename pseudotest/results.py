@@ -1,7 +1,7 @@
 """Results of the evaluation of matches, and of the run of a test file.
 
 A :class:`MatchResult` holds everything known about one evaluated match. It is displayed by
-:func:`pseudotest.formatting.display_match_result`, written to the report by :class:`pseudotest.report.ReportWriter`,
+:class:`pseudotest.formatting.Console`, written to the report by :class:`pseudotest.report.ReportWriter`,
 and used by :mod:`pseudotest.config_updater` to update the test file.
 
 A :class:`RunSummary` is returned by :meth:`pseudotest.runner.PseudoTestRunner.run` for a whole test file.
@@ -62,6 +62,8 @@ class InputResult:
         execution_error: Why the execution did not pass
         elapsed: Elapsed time of the execution, in seconds
         match_results: Results of its matches, in the order of their evaluation
+        stdout: Standard output of an execution that did not pass, or its end, if it can be read
+        stderr: The same for its standard error
     """
 
     name: str
@@ -70,6 +72,8 @@ class InputResult:
     execution_error: str | None = None
     elapsed: float = 0.0
     match_results: list[MatchResult] = field(default_factory=list)
+    stdout: str | None = None
+    stderr: str | None = None
 
 
 @dataclass

@@ -56,15 +56,19 @@ class ReportWriter:
         expected_failure: bool | int,
         execution_success: bool,
         execution_time: float,
+        execution_error: str | None = None,
     ) -> dict[str, Any]:
         """Build the per-input report dict (before matches are appended)."""
-        return {
+        entry = {
             "InputMethod": input_scope.get("InputMethod", "argument"),
             "Processors": input_scope.get("Processors", 1),
             "ExpectedFailure": expected_failure,
             "Execution": "pass" if execution_success else "fail",
             "Elapsed time": round(execution_time, 3),
         }
+        if execution_error:
+            entry["reason"] = execution_error
+        return entry
 
     @staticmethod
     def write(

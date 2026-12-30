@@ -3,12 +3,11 @@
 import io
 import logging
 from collections import ChainMap
-from pathlib import PosixPath
 from unittest.mock import patch
 
 import pytest
 
-from pseudotest.formatting import Colors, OutputFormatter, display_match_result
+from pseudotest.formatting import Colors, Console
 from pseudotest.results import MatchResult
 
 
@@ -24,80 +23,66 @@ class TestColorsTTY:
         assert c.GREEN == "\033[32m"
         assert c.RESET == "\033[0m"
 
-
-class TestPrintExecutionOutput:
-    """Directly call OutputFormatter.print_execution_output to cover edge-case branches."""
-
-    def test_output_files_dont_exist(self, tmp_path, capsys):
-        """Cover the 'does not exist' branch."""
-        formatter = OutputFormatter()
-        formatter.print_execution_output(tmp_path, "test_input.txt")
-        captured = capsys.readouterr()
-        assert "does not exist" in captured.out
-
-    def test_output_files_empty(self, tmp_path, capsys):
-        """Cover the 'is empty' branch."""
-        (tmp_path / "stdout").write_text("")
-        (tmp_path / "stderr").write_text("")
-        formatter = OutputFormatter()
-        formatter.print_execution_output(tmp_path, "test_input.txt")
-        captured = capsys.readouterr()
-        assert "is empty" in captured.out
-
-    def test_output_with_short_content(self, tmp_path, capsys):
-        """Cover the branch that prints full content (<=10 lines)."""
-        (tmp_path / "stdout").write_text("line 1\nline 2\n")
-        (tmp_path / "stderr").write_text("")
-        formatter = OutputFormatter()
-        formatter.print_execution_output(tmp_path, "test_input.txt")
-        captured = capsys.readouterr()
-        assert "line 1" in captured.out
-
-    def test_output_read_exception(self, tmp_path, capsys):
-        """Cover the except branch when reading the file raises an error."""
-        stdout_file = tmp_path / "stdout"
-        stdout_file.write_text("some content")
-        (tmp_path / "stderr").write_text("")
-
-        # Make read_text raise an exception after the file existence check
-        original_read = PosixPath.read_text
-
-        def exploding_read(self, *args, **kwargs):
-            if self.name == "stdout":
-                raise OSError("Simulated read error")
-            return original_read(self, *args, **kwargs)
-
-        with patch.object(PosixPath, "read_text", exploding_read):
-            formatter = OutputFormatter()
-            formatter.print_execution_output(tmp_path, "test_input.txt")
-        # The exception is caught and logged at DEBUG level; nothing printed for stdout
+    @pytest.mark.parametrize(
+        ("variables", "terminal", "enabled"),
+        [
+            ({"NO_COLOR": "1"}, True, False),
+            ({"NO_COLOR": ""}, True, True),
+            ({"FORCE_COLOR": "1"}, False, True),
+            ({"FORCE_COLOR": ""}, False, False),
+            ({"NO_COLOR": "1", "FORCE_COLOR": "1"}, True, False),
+        ],
+    )
+    def test_environment(self, monkeypatch, variables, terminal, enabled):
+        for name, value in variables.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setattr("sys.stdout.isatty", lambda: terminal)
+        assert Colors().enabled == enabled
 
 
-class TestLongExecutionOutput:
-    @pytest.fixture
-    def work_dir(self, tmp_path):
-        (tmp_path / "stdout").write_text("".join(f"line {i}\n" for i in range(20)))
-        (tmp_path / "stderr").write_text("")
-        return tmp_path
+class TestExecutionOutput:
+    def test_missing_and_empty(self, capsys):
+        Console().execution_output("input.txt", {"stdout": None, "stderr": "\n"})
+        assert capsys.readouterr().out.split("\n") == [
+            *("", "=== STDOUT from input.txt does not exist ==="),
+            *("", "=== STDERR from input.txt is empty ===", ""),
+        ]
 
-    def test_last_lines_shown(self, work_dir, capsys):
-        OutputFormatter().print_execution_output(work_dir, "input.txt")
+    @pytest.mark.parametrize(("lines", "shown"), [(10, 10), (20, 10)])
+    def test_last_lines_shown(self, capsys, lines, shown):
+        Console().execution_output("input.txt", {"stdout": "".join(f"line {i}\n" for i in range(lines))})
         out = capsys.readouterr().out
-        assert "showing last 10 lines" in out
-        assert "line 10\n" in out
-        assert "line 9\n" not in out
+        assert out.count("\nline ") == shown
+        assert ("showing last 10 lines" in out) == (lines > shown)
+        assert f"line {lines - 1}\n" in out
 
-    def test_all_lines_shown_in_debug(self, work_dir, capsys, caplog):
+    def test_all_lines_shown_in_debug(self, capsys, caplog):
         caplog.set_level(logging.DEBUG)
-        OutputFormatter().print_execution_output(work_dir, "input.txt")
-        out = capsys.readouterr().out
-        assert "showing last 10 lines" not in out
-        assert "line 0\n" in out
+        Console().execution_output("input.txt", {"stdout": "".join(f"line {i}\n" for i in range(20))})
+        assert capsys.readouterr().out.count("\nline ") == 20
 
 
-class TestDisplayMatchResult:
+class TestQuietConsole:
+    def test_headings(self, capsys):
+        """Only the headings above a failure are shown, once."""
+        console = Console(quiet=True)
+        console.heading("Title", -1)
+        console.heading("a", 1)
+        console.heading("group", 2)
+        console.status("passes", True, 3)
+        console.status("sibling of the group", False, 2)
+        console.heading("other group", 2)
+        console.status("fails", False, 3)
+        console.info("Elapsed")
+        console.heading("b", 1)
+        console.show("Summary")
+        lines = [line.replace(" [FAIL]", "").rstrip() for line in capsys.readouterr().out.splitlines()]
+        assert lines == ["Title", "  a", "    sibling of the group", "    other group", "      fails", "Summary"]
+
+
+class TestMatchResult:
     def _lines(self, capsys, result):
-        display_match_result(result, indent_level=0)
+        Console().match_result(result, 0)
         return [line.strip() for line in capsys.readouterr().out.splitlines()]
 
     def test_passed(self, capsys):

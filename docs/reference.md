@@ -165,7 +165,7 @@ the match fail; `-vv` shows its traceback. An exception in the predicate is a us
 
 ```bash
 pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [-p] [-t TIMEOUT] [--timeout-factor FACTOR] [-j N] [--check]
-           [-r FILE] [--junit FILE] [-v | -vv]
+           [-r FILE] [--junit FILE] [-q] [--color WHEN] [-v | -vv]
 ```
 
 `python -m pseudotest` runs the same command.
@@ -182,6 +182,8 @@ pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [-p] [-t TIMEOUT] [--timeout
 | `--check` | off | Only check the test files, and that the input, extra and reference files of the selected inputs exist, without running anything. The executables can be missing. What is disabled is skipped, as in a run. It cannot be used with `-r` or `--junit` |
 | `-r, --report FILE` | — | Append a YAML report of the run to `FILE` |
 | `--junit FILE` | — | Write a [JUnit XML report](#junit-xml-report) of all the test files to `FILE`, replacing it |
+| `-q, --quiet` | off | Only show the failures, with the names above them, and the summary if there are some. The warnings, the preserved directories and the updated files are shown too |
+| `--color WHEN` | `auto` | Use colours `always` or `never`. `auto` does if the output is a terminal, see also [Environment variables](#environment-variables) |
 | `-v`, `-vv` | — | Show INFO or DEBUG messages; `-vv` also shows the full output of failed executions and the traceback of errors |
 | `-V, --version` | — | Show the version and exit |
 
@@ -189,7 +191,8 @@ pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [-p] [-t TIMEOUT] [--timeout
 
 ```bash
 pseudotest-update TEST_FILE... (-t | -r | -R) [-D DIRECTORY] [-i PATTERN] [-o FILE] [-p] [--timeout TIMEOUT]
-                  [--timeout-factor FACTOR] [-j N] [--report FILE] [--junit FILE] [-v | -vv]
+                  [--timeout-factor FACTOR] [-j N] [--report FILE] [--junit FILE] [-q]
+                  [--color WHEN] [-v | -vv]
 ```
 
 | Option | Default | Description |
@@ -206,7 +209,7 @@ pseudotest-update TEST_FILE... (-t | -r | -R) [-D DIRECTORY] [-i PATTERN] [-o FI
 | `--timeout-factor FACTOR`, `-j, --jobs N` | `1` | As for `pseudotest` |
 | `--report FILE` | — | Append a YAML report of the run to `FILE` |
 | `--junit FILE` | — | As for `pseudotest` |
-| `-v`, `-vv`, `-V` | — | As for `pseudotest` |
+| `-q, --quiet`, `--color WHEN`, `-v`, `-vv`, `-V` | — | As for `pseudotest` |
 
 Exactly one of `-t`, `-r` and `-R` must be given. As they select the update mode, the timeout and the report only have
 long options, `--timeout` and `--report`, which are `-t` and `-r` for `pseudotest`.
@@ -215,7 +218,7 @@ long options, `--timeout` and `--report`, which are `-t` and `-r` for `pseudotes
 
 ```bash
 pseudotest-compare TEST_FILE... -b DIR -c DIR [-m FILE] [-s] [-j N] [-i PATTERN] [-p] [-t TIMEOUT]
-                   [--timeout-factor FACTOR] [-r FILE] [--junit FILE] [-v | -vv]
+                   [--timeout-factor FACTOR] [-r FILE] [--junit FILE] [-q] [--color WHEN] [-v | -vv]
 ```
 
 | Option | Default | Description |
@@ -232,7 +235,7 @@ pseudotest-compare TEST_FILE... -b DIR -c DIR [-m FILE] [-s] [-j N] [-i PATTERN]
 | `--timeout-factor FACTOR` | `1` | As for `pseudotest` |
 | `-r, --report FILE` | — | Append a YAML report of the comparison to `FILE` |
 | `--junit FILE` | — | As for `pseudotest` |
-| `-v`, `-vv`, `-V` | — | As for `pseudotest` |
+| `-q, --quiet`, `--color WHEN`, `-v`, `-vv`, `-V` | — | As for `pseudotest` |
 
 Every file that the inputs leave in the working directory is compared, except `stdout` and `stderr` without `--streams`,
 and the copies of the input file and of the `ExtraFiles` that the program does not change. Empty directories are
@@ -279,6 +282,7 @@ expected, is a difference for `check`, and `write` then writes nothing. Both exi
 |---|---|
 | `MPIEXEC` | MPI launcher prefixed to every command, with the number of processes set by `Processors`. It can include options of the launcher, e.g. `mpirun --oversubscribe` |
 | `MPIEXEC_NUMPROC_FLAG` | Flag of the launcher giving the number of processes, e.g. `-n`, instead of the one of the table below |
+| `NO_COLOR`, `FORCE_COLOR` | With any value, disable the colours, or use them even if the output is not a terminal. `NO_COLOR` comes first, and `--color` replaces both |
 | `TMPDIR` | Directory in which the working directories are created |
 
 Without `MPIEXEC_NUMPROC_FLAG`, the flag giving the number of processes depends on the launcher:
@@ -345,7 +349,7 @@ tests/solver.yaml:
 
 - The document is keyed by the test file as given on the command line, without a leading `./`.
 - `Execution` is `pass` or `fail`, after taking `ExpectedFailure` into account. `Matches` is absent when the
-  execution failed, and the reason is only in the output and in the JUnit report.
+  execution failed, and `reason` then tells why.
 - Each match lists its parameters, in their order with the inherited ones first. The reference parameter (`value` above)
   holds the calculated value with all its digits, empty when none could be extracted, and `reference` the reference
   value. Then come the `status` of the match, `pass` or `fail`, and the `reason` of a failure. Groups are nested
@@ -357,10 +361,11 @@ tests/solver.yaml:
 
 ### JUnit XML report
 
-With `--junit FILE`, `FILE` has a `testsuite` for each test file. Each input has a `testcase` called
-`Execution`, with its time, and one for each match, called after its groups, e.g. `results > energy`. Its `classname` is
-the test file followed by the input. A failed case has a `failure` with the reason, a disabled test or input, and a test
-file without any selected input, a `skipped`, and a test file that could not be run an `error`.
+With `--junit FILE`, `FILE` has a `testsuite` for each test file. Each input has a `testcase` called `Execution`, with
+its time, and one for each match, called after its groups, e.g. `results > energy`. Its `classname` is the test file
+followed by the input. A failed case has a `failure` with the reason, a disabled test or input, and a test file without
+any selected input, a `skipped`, and a test file that could not be run an `error`. A failed execution also has its
+standard output and error, or their last 100,000 characters, in `system-out` and `system-err`.
 
 With `pseudotest-compare`, each enabled input has a single `testcase` called `Comparison`, with the time of both
 executions, whose `failure` has the differences. A comparison that shows nothing has another one, called after the test.
@@ -465,14 +470,15 @@ for result in summary.match_results:
 | `name`, `enabled` | Name of the test, and whether it is enabled; a disabled test is not run |
 | `failed_executions` | Number of inputs whose execution failed |
 | `match_results` | `MatchResult` of each evaluated match, in order: `name`, `passed`, `status`, `calculated`, `reference`, `reference_key`, `tolerance`, `difference`, `precision`, `reason` and `groups` |
-| `inputs` | `InputResult` of each selected input, in order: `name`, `enabled`, `passed_execution`, `execution_error`, `elapsed` and `match_results` |
+| `inputs` | `InputResult` of each selected input, in order: `name`, `enabled`, `passed_execution`, `execution_error`, `elapsed`, `match_results`, and `stdout` and `stderr` if the execution failed |
 | `total_matches`, `failed_matches` | Numbers of evaluated and of failed matches |
 | `passed`, `exit_code` | Whether all executions and matches passed, and the corresponding exit code, `0` or `1` |
 | `updated_file` | Test file written by an update, if any |
 
 `RunSummary`, `InputResult`, `MatchResult` and `UpdateMode` can be imported from `pseudotest`.
 `PseudoTestRunner(colors=...)` takes a `pseudotest.Colors`, used for all the output; by default, colours are used when
-the output is a terminal.
+the output is a terminal, or as set by `NO_COLOR` and `FORCE_COLOR`. `PseudoTestRunner(quiet=True)` only prints the
+failures.
 
 The update modes are `UpdateMode.TOLERANCE`, `UpdateMode.REFERENCE` and `UpdateMode.REFERENCE_ALL`, or their
 values `"tolerance"`, `"reference"` and `"reference_all"`, as for `-t`, `-r` and

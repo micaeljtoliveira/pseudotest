@@ -34,7 +34,7 @@ pseudotest/
   workers.py            # Processes running several test files at the same time
   baseline_record.py    # Record of the outputs of a baseline: format, hashes and comparison
   config.py             # YAML loading, validation and writing, scope helpers, and broadcast expansion
-  formatting.py         # Terminal output (match results, failed executions), colors, and indentation
+  formatting.py         # Terminal output (Console): match results, failed executions, colors, and indentation
   exceptions.py         # Exception classes (including ExtractionError) and exit codes
 tests/
   conftest.py              # Shared fixtures, including the `ws` workspace of the end-to-end tests
@@ -320,7 +320,7 @@ the calculated and reference values, the reference key, the tolerance, the diffe
 precision of the calculated value when the tolerance is smaller than it, and the reason of a failure. The runner
 passes each result to:
 
-- `formatting.display_match_result`, which prints the status of the match and, when it failed, the details;
+- `formatting.Console.match_result`, which prints the status of the match and, when it failed, the details;
 - `ReportWriter.build_match_entry`, which builds its report entry;
 - `MatchUpdater.apply`, which updates the test file, using the reference key of the result.
 
@@ -382,7 +382,7 @@ When `tol` is set and the precision implied by the string format of the calculat
 value printed as `1.234` has precision `0.001`; setting `tol: 1e-6` fails because the output cannot distinguish
 differences smaller than `0.001`. The failure details show the tolerance and the effective precision instead of the
 usual calculated/reference/difference lines, and suggest a minimum tolerance. Failure details are printed by
-`formatting.display_match_result`. A `ComputedNumber`, which is a text that the program did not print, such as a complex
+`formatting.Console.match_result`. A `ComputedNumber`, which is a text that the program did not print, such as a complex
 magnitude or a number returned by a plugin, has its own precision.
 
 A zero written in scientific notation (e.g. `0.00000000E+000`) has precision `0.0`: every non-zero value is written

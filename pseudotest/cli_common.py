@@ -210,5 +210,14 @@ def add_common_arguments(
         *report_flags, dest="report", default=None, metavar="FILE", help="Append a YAML execution report to FILE"
     )
     parser.add_argument(
+        "-q", "--quiet", action="store_true", help="Only show the failures, and the summary if there are some"
+    )
+    parser.add_argument(
+        "--color",
+        choices=["auto", "always", "never"],
+        default="auto",
+        help="Use colors: 'auto' if the output is a terminal, unless NO_COLOR or FORCE_COLOR is set (default: auto)",
+    )
+    parser.add_argument(
         "--junit", default=None, metavar="FILE", help="Write a JUnit XML report of all the test files to FILE"
     )

@@ -23,6 +23,7 @@ from typing import Any
 
 from pseudotest.comparator import is_boolean
 from pseudotest.exceptions import UsageError
+from pseudotest.formatting import Console
 from pseudotest.left_files import LeftFiles
 
 # Map MPI launcher basenames to the flag used for specifying processor count.
@@ -138,10 +139,10 @@ class PreparedFiles:
 
 
 @contextmanager
-def working_directory(preserve: bool) -> Iterator[Path]:
+def working_directory(preserve: bool, console: Console) -> Iterator[Path]:
     """Create a temporary working directory, and remove it at the end unless it must be preserved."""
     path = Path(tempfile.mkdtemp(prefix="pseudotest_"))
-    print(f"Using workdir: {path}")
+    (console.show if preserve else console.info)(f"Using workdir: {path}")
     try:
         yield path
     finally:
@@ -155,6 +156,22 @@ def make_writable(directory: Path) -> None:
     """Give its owner all the permissions on a directory of outputs, as the program can remove them."""
     with suppress(OSError):
         directory.chmod(directory.stat().st_mode | stat.S_IRWXU)
+
+
+def read_streams(work_dir: Path) -> dict[str, str | None]:
+    """Return the standard output and error of the last execution.
+
+    One that the program removed is None, and one that cannot be read is left out.
+    """
+    streams: dict[str, str | None] = {}
+    for name in STREAMS:
+        try:
+            streams[name] = (work_dir / name).read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            streams[name] = None
+        except OSError as e:
+            logging.debug(f"Failed to read {name}: {e}")
+    return streams
 
 
 def remove_directory(path: Path) -> None:

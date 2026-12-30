@@ -19,7 +19,7 @@ from pseudotest.build_comparator import ComparisonSummary
 from pseudotest.cli_common import handle_errors, setup_logging
 from pseudotest.config import check_writable, find_test_files, write_file
 from pseudotest.exceptions import ExitCode, NoInputError
-from pseudotest.formatting import Colors, display_match_status, indent
+from pseudotest.formatting import Colors, Console
 from pseudotest.junit import TestFileResult, suite_xml, write_junit
 from pseudotest.results import RunSummary
 from pseudotest.workers import run_commands
@@ -47,7 +47,7 @@ def _run_file(
             summary = run_test(test_file, args, colors)
         except NoInputError:
             # Only an error if the other test files have no such input either, see _check_selection()
-            print("No input selected: skipping test")
+            Console(colors, args.quiet).info("No input selected: skipping test")
             return ExitCode.OK
         result.inputs = len(summary.inputs)
         if args.junit:
@@ -127,13 +127,15 @@ def _check_selection(results: list[TestFileResult], patterns: list[str]) -> None
             result.exit_code = ExitCode.USAGE
 
 
-def _print_summary(results: list[TestFileResult], colors: Colors) -> None:
+def _print_summary(results: list[TestFileResult], console: Console) -> None:
     """Print the outcome of each test file."""
-    print("\nTest files:")
+    failed = sum(result.exit_code != ExitCode.OK for result in results)
+    write = console.show if failed else console.info
+    write("\nTest files:")
     for result in results:
-        display_match_status(result.path, result.exit_code == ExitCode.OK, indent_level=1, colors=colors)
-    print(f"{indent(1)}Total test files  : {len(results):-5}")
-    print(f"{indent(1)}Failed test files : {sum(result.exit_code != ExitCode.OK for result in results):-5}")
+        console.status(result.path, result.exit_code == ExitCode.OK, 1)
+    write(f"Total test files  : {len(results):-5}", 1)
+    write(f"Failed test files : {failed:-5}", 1)
 
 
 def _run_files(run_test: FileRunner, args: argparse.Namespace) -> int:
@@ -143,7 +145,7 @@ def _run_files(run_test: FileRunner, args: argparse.Namespace) -> int:
         if file:
             # The results of a long run would otherwise be lost
             check_writable(Path(file))
-    colors = Colors()
+    colors = Colors({"always": True, "never": False}.get(args.color))
     several = len(test_files) > 1
     if args.jobs > 1 and several:
         results = _run_in_parallel(run_test, test_files, args, colors)
@@ -151,7 +153,7 @@ def _run_files(run_test: FileRunner, args: argparse.Namespace) -> int:
         results = [_run_file(run_test, path, args, f"{path}: " if several else "", colors) for path in test_files]
     _check_selection(results, args.inputs)
     if several:
-        _print_summary(results, colors)
+        _print_summary(results, Console(colors, args.quiet))
     if args.junit:
         write_junit(Path(args.junit), results)
     # The most serious outcome has the largest exit code

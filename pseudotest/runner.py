@@ -11,8 +11,8 @@ from typing import Any
 
 from pseudotest.config import TestConfig
 from pseudotest.config_updater import MatchUpdater, UpdateMode
-from pseudotest.executor import TestExecutor, working_directory
-from pseudotest.formatting import Colors, OutputFormatter, display_match_result, display_match_status, indent
+from pseudotest.executor import TestExecutor, read_streams, working_directory
+from pseudotest.formatting import Colors, Console
 from pseudotest.left_files import LeftFiles
 from pseudotest.match_tree import MatchGroup, MatchLeaf, check_reference_files, parse_matches
 from pseudotest.matchers import match
@@ -21,6 +21,16 @@ from pseudotest.preparation import open_test, select_inputs
 from pseudotest.report import ReportWriter
 from pseudotest.results import InputResult, RunSummary
 
+# Number of characters kept from each output of a failed execution, which can be very long
+_LONGEST_OUTPUT = 100_000
+
+
+def _end(text: str | None) -> str | None:
+    """Return the end of an output, with a first line telling that there was more."""
+    if text is None or len(text) <= _LONGEST_OUTPUT:
+        return text
+    return f"... (only the end)\n{text[-_LONGEST_OUTPUT:]}"
+
 
 class PseudoTestRunner:
     """Thin orchestrator for running YAML-based regression tests.
@@ -28,16 +38,17 @@ class PseudoTestRunner:
     Args:
         colors: Terminal colour helper (default: auto-detect TTY).
         executor: Test execution engine (default: subprocess-based).
+        quiet: Whether to only print the failures.
     """
 
     def __init__(
         self,
         colors: Colors | None = None,
         executor: TestExecutor | None = None,
+        quiet: bool = False,
     ):
-        self.colors = colors or Colors()
+        self.console = Console(colors, quiet)
         self.executor = executor or TestExecutor()
-        self.output_formatter = OutputFormatter(self.colors)
         # Outcome of the current run, also filled by run_matches() when called on its own
         self.summary = RunSummary("")
         self.updater: MatchUpdater | None = None
@@ -68,7 +79,7 @@ class PseudoTestRunner:
         for node in nodes:
             nested_level = indent_level
             if isinstance(node, MatchGroup) or len(node.elements) > 1:
-                print(f"{indent(indent_level)}{node.name}")
+                self.console.heading(node.name, indent_level)
                 nested_level += 1
             if isinstance(node, MatchGroup):
                 report[node.name] = self.run_matches(
@@ -78,7 +89,7 @@ class PseudoTestRunner:
                 results = [match(name, params, work_dir, left_files, test_dir) for name, params in node.elements]
                 for result in results:
                     result.groups = (*groups, node.name) if node.nested else groups
-                    display_match_result(result, nested_level, self.colors)
+                    self.console.match_result(result, nested_level)
                 self.summary.match_results += results
                 if self.updater:
                     self.updater.apply(node.definition, results)
@@ -101,13 +112,13 @@ class PseudoTestRunner:
         timeout: float,
     ) -> dict[str, Any]:
         """Execute one input in *work_dir*, evaluate its matches, and return its report entry."""
-        print(f"{indent(1)}{input_filename}:")
+        self.console.heading(f"{input_filename}:", 1)
 
         input_scope = test_config.input_scope(input_filename)
         result = InputResult(input_filename, enabled=input_scope.get("Enabled", True))
         self.summary.inputs.append(result)
         if not result.enabled:
-            print(f"{indent(2)}Input disabled: skipping input")
+            self.console.info("Input disabled: skipping input", 2)
             return {"Enabled": False}
 
         expected_failure = input_scope.get("ExpectedFailure", False)
@@ -120,22 +131,24 @@ class PseudoTestRunner:
         result.execution_error = execution.problem(expected_failure)
         result.passed_execution = result.execution_error is None
         if result.execution_error:
-            self.output_formatter.print_execution_error(input_filename, result.execution_error)
+            self.console.execution_error(input_filename, result.execution_error)
+            streams = read_streams(work_dir)
+            result.stdout, result.stderr = (_end(streams.get(name)) for name in ("stdout", "stderr"))
             # The output of an execution that succeeded instead of failing does not explain anything
             if execution.exit_code != 0:
-                self.output_formatter.print_execution_output(work_dir, input_filename)
+                self.console.execution_output(input_filename, streams)
 
-        print(f"{indent(2)}Elapsed time: {execution.elapsed:.3f}s")
+        self.console.info(f"Elapsed time: {execution.elapsed:.3f}s", 2)
         status_name = "Failed execution" if expected_failure else "Execution"
-        display_match_status(status_name, result.passed_execution, indent_level=2, colors=self.colors)
+        self.console.status(status_name, result.passed_execution, 2)
         self.summary.failed_executions += not result.passed_execution
 
         input_report = ReportWriter.build_input_entry(
-            input_scope, expected_failure, result.passed_execution, execution.elapsed
+            input_scope, expected_failure, result.passed_execution, execution.elapsed, result.execution_error
         )
 
         if result.passed_execution:
-            print(f"{indent(2)}Matches:")
+            self.console.heading("Matches:", 2)
             first = self.summary.total_matches
             # Parsed again for each input, as an update can have changed the matches shared by the inputs
             nodes = self._parse_matches(test_config, input_filename)
@@ -183,7 +196,7 @@ class PseudoTestRunner:
 
         test_config_file = Path(test_file_path)
         updated_file = (update_output or test_config_file) if update_mode else None
-        test_config = open_test(test_config_file, (report_file, updated_file), self.colors)
+        test_config = open_test(test_config_file, (report_file, updated_file), self.console)
         self.summary = RunSummary(test_config.name, enabled=test_config.enabled)
 
         directory = None if executable_directory is None else Path(executable_directory)
@@ -194,23 +207,23 @@ class PseudoTestRunner:
                 selected = self._check(test_config, inputs, [] if check_only else [directory])
                 if check_only:
                     self.summary.inputs = [InputResult(name) for name in selected]
-                    print("The test file is valid")
+                    self.console.info("The test file is valid")
                     return self.summary
-                with working_directory(preserve_workdir) as work_dir:
-                    print("Inputs:")
+                with working_directory(preserve_workdir, self.console) as work_dir:
+                    self.console.info("Inputs:")
                     # All the inputs run in the same working directory
                     for name in selected:
                         report_inputs[name] = self._run_input(test_config, name, directory, work_dir, timeout)
             self._print_summary()
         else:
-            print("Test disabled: skipping test")
+            self.console.info("Test disabled: skipping test")
 
         # The test file comes first: it must be updated even if the report cannot be written
         if self.updater and (self.updater.modified or update_output):
             output_path = Path(update_output) if update_output else test_config_file
             test_config.save(output_path)
             self.summary.updated_file = output_path
-            print(f"Updated {self.updater.mode.description} in {output_path}")
+            self.console.show(f"Updated {self.updater.mode.description} in {output_path}")
         if report_file:
             ReportWriter.write(report_file, test_file_path, test_config.data, report_inputs)
 
@@ -234,9 +247,10 @@ class PseudoTestRunner:
 
     def _print_summary(self) -> None:
         """Print the numbers of failed executions, of matches, and of failed matches."""
-        print("Test Summary:")
-        print(f"{indent(1)}Failed executions : {self.summary.failed_executions:-5}")
-        print(f"{indent(1)}Total matches     : {self.summary.total_matches:-5}")
-        print(f"{indent(1)}Failed matches    : {self.summary.failed_matches:-5}")
+        write = self.console.info if self.summary.passed else self.console.show
+        write("Test Summary:")
+        write(f"Failed executions : {self.summary.failed_executions:-5}", 1)
+        write(f"Total matches     : {self.summary.total_matches:-5}", 1)
+        write(f"Failed matches    : {self.summary.failed_matches:-5}", 1)
         if self.summary.passed and not self.summary.match_results:
-            print("Warning: no match was evaluated, only the executions were checked")
+            self.console.show("Warning: no match was evaluated, only the executions were checked")
