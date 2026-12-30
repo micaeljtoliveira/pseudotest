@@ -48,6 +48,7 @@ tests/
   test_e2e_record.py       # End-to-end tests: pseudotest-record
   test_e2e_suite.py        # End-to-end tests: selected inputs, several test files, plugins, JUnit report
   test_e2e_selection.py    # End-to-end tests: options selecting and listing the tests
+  test_e2e_options.py      # End-to-end tests: tolerance factor, processors of the jobs, directories of failures
   test_docs.py             # Checks of the YAML examples of the documentation
   test_runner.py           # Unit tests for the match tree and its evaluation
   test_left_files.py       # Unit tests for the files left by previous inputs
@@ -91,7 +92,7 @@ collected for each, from which the list of the test files and the JUnit report a
 With `--jobs`, `workers.run_commands` runs one process per test file, which writes its report and its `TestFileResult`
 to files of its own. The command prints and appends them in the order of the test files. When it is interrupted, it asks
 the processes to end, and each one stops its executable and removes its working directory. With `--fail-fast`, it only
-starts no other process.
+starts no other process. With `--max-processors`, each process has a size, and they start in their order when they fit.
 
 `suite.py` reads the report of `--failed` once, and gives each test file the names of its own inputs that passed. With
 the patterns and the labels, they make a `Selection` (`preparation.py`). A test file without any selected input raises

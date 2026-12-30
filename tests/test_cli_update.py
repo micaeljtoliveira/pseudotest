@@ -42,6 +42,8 @@ def test_update_mode(flag, mode):
         passed_inputs=[],
         fail_fast=False,
         matches=[],
+        tolerance_factor=1,
+        preserve_failed=None,
     )
 
 
@@ -81,6 +83,8 @@ def test_options_passed_to_runner():
         passed_inputs=[],
         fail_fast=False,
         matches=[],
+        tolerance_factor=1,
+        preserve_failed=None,
     )
 
 

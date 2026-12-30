@@ -12,7 +12,7 @@ from typing import Any
 
 from pseudotest.config import TestConfig, text_changes, write_file
 from pseudotest.config_updater import MatchUpdater, UpdateMode
-from pseudotest.executor import TestExecutor, read_streams, working_directory
+from pseudotest.executor import FailedDirectory, TestExecutor, read_streams, working_directory
 from pseudotest.formatting import Colors, Console
 from pseudotest.left_files import LeftFiles
 from pseudotest.match_tree import MatchGroup, MatchLeaf, check_reference_files, parse_matches
@@ -60,6 +60,7 @@ class PseudoTestRunner:
         self._reporting = True
         # Matches of each input
         self._matches: dict[str, list[MatchGroup | MatchLeaf]] = {}
+        self._tolerance_factor: float = 1
 
     def run_matches(
         self,
@@ -94,7 +95,10 @@ class PseudoTestRunner:
                     node.children, work_dir, left_files, nested_level, test_dir, (*groups, node.name)
                 )
             else:
-                results = [match(name, params, work_dir, left_files, test_dir) for name, params in node.elements]
+                results = [
+                    match(name, params, work_dir, left_files, test_dir, self._tolerance_factor)
+                    for name, params in node.elements
+                ]
                 for result in results:
                     result.groups = (*groups, node.name) if node.nested else groups
                     self.console.match_result(result, nested_level)
@@ -201,6 +205,8 @@ class PseudoTestRunner:
         passed_inputs: Collection[str] = (),
         fail_fast: bool = False,
         matches: Sequence[str] = (),
+        tolerance_factor: float = 1,
+        preserve_failed: str | None = None,
     ) -> RunSummary:
         """Main entry point for running tests.
 
@@ -221,6 +227,8 @@ class PseudoTestRunner:
             passed_inputs: Names of inputs that already passed, and only run if another one needs them
             fail_fast: Whether to skip the inputs that come after a failure
             matches: Names of the matches and groups that *update_mode* changes, or patterns (default: all of them)
+            tolerance_factor: Factor multiplying all the tolerances
+            preserve_failed: Optional directory where the working directory is moved if the test fails
 
         Returns:
             The summary of the run, whose ``exit_code`` is the exit code of the command running the test
@@ -233,6 +241,7 @@ class PseudoTestRunner:
         self.updater = MatchUpdater(update_mode, matches) if update_mode else None
         self._reporting = report_file is not None
         self._matches = {}
+        self._tolerance_factor = tolerance_factor
 
         selection = Selection(inputs, labels, excluded_labels, passed_inputs)
         test_config_file = Path(test_file_path)
@@ -242,6 +251,7 @@ class PseudoTestRunner:
             test_config.name, enabled=test_config.enabled, skip_reason=test_config.disabled_reason()
         )
 
+        failed_directory = FailedDirectory(Path(preserve_failed), test_config_file) if preserve_failed else None
         directory = None if executable_directory is None else Path(executable_directory)
         report_inputs: dict[str, Any] = {}
         if self.summary.enabled:
@@ -252,7 +262,9 @@ class PseudoTestRunner:
                     self.summary.inputs = [InputResult(name) for name in selected]
                     self.console.info("The test file is valid")
                     return self.summary
-                with working_directory(preserve_workdir, self.console) as work_dir:
+                with working_directory(
+                    preserve_workdir, self.console, failed_directory, lambda: not self.summary.passed
+                ) as work_dir:
                     self.console.info("Inputs:")
                     # All the inputs run in the same working directory
                     # The inputs that only run as others need them were not asked for
@@ -273,7 +285,9 @@ class PseudoTestRunner:
         if self.updater:
             self._write_updates(self.updater, test_config, test_config_file, update_output, dry_run)
         if report_file:
-            ReportWriter.write(report_file, test_file_path, test_config.data, report_inputs, self.summary.enabled)
+            ReportWriter.write(
+                report_file, test_file_path, test_config.data, report_inputs, self.summary.enabled, tolerance_factor
+            )
 
         return self.summary
 

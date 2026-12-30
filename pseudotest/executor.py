@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from pseudotest.comparator import is_boolean
-from pseudotest.exceptions import UsageError
+from pseudotest.exceptions import CliError, UsageError
 from pseudotest.formatting import Console
 from pseudotest.left_files import LeftFiles
 
@@ -142,14 +142,32 @@ class PreparedFiles:
 
 
 @contextmanager
-def working_directory(preserve: bool, console: Console) -> Iterator[Path]:
-    """Create a temporary working directory, and remove it at the end unless it must be preserved."""
+def working_directory(
+    preserve: bool,
+    console: Console,
+    failed_directory: "FailedDirectory | None" = None,
+    has_failed: Callable[[], bool] = lambda: False,
+) -> Iterator[Path]:
+    """Create a temporary working directory, and remove it at the end unless it must be preserved.
+
+    Args:
+        preserve: Whether to preserve it
+        console: Output of the command
+        failed_directory: Where to move it if the test fails, or stops with an error
+        has_failed: Called at the end, returns whether the test has failed
+    """
     path = Path(tempfile.mkdtemp(prefix="pseudotest_"))
+    is_error = False
     try:
         (console.show if preserve else console.info)(f"Using workdir: {path}")
         yield path
+    except Exception:
+        is_error = True
+        raise
     finally:
-        if preserve:
+        if failed_directory and (is_error or has_failed()):
+            failed_directory.keep(path, console)
+        elif preserve:
             logging.debug(f"Preserved working directory: {path}")
         else:
             remove_directory(path)
@@ -188,14 +206,71 @@ def read_streams(work_dir: Path) -> dict[str, str | None]:
     return streams
 
 
-def remove_directory(path: Path) -> None:
-    """Remove a directory of outputs, even if the program made some of its subdirectories read-only."""
+def _make_all_writable(path: Path) -> None:
+    """Give its owner all the permissions on a directory of outputs and on its subdirectories."""
     make_writable(path)
     # The walk enters the directories after this loop has made them accessible
     for parent, names, _ in os.walk(path):
         for directory in (Path(parent, name) for name in names):
             if not directory.is_symlink():
                 make_writable(directory)
+
+
+class FailedDirectory:
+    """Place where the working directory of a test file is kept if it fails.
+
+    Args:
+        root: Directory given on the command line
+        test_file: Test file, whose path is that of the place in *root*
+
+    Raises:
+        CliError: If the working directory could not be moved there
+    """
+
+    def __init__(self, root: Path, test_file: Path):
+        path = test_file.absolute()
+        if test_file.is_absolute() and not path.is_relative_to(Path.cwd()):
+            path = Path("__root__", path.relative_to(path.anchor))
+        elif test_file.is_absolute():
+            path = path.relative_to(Path.cwd())
+        else:
+            path = test_file
+        # A place cannot be outside the directory, and that of a test file is not one of another
+        self.path = root.joinpath(*("__" if part == ".." else part for part in path.parts))
+        existing = next(parent for parent in (self.path, *self.path.absolute().parents) if os.path.lexists(parent))
+        if existing.is_symlink() and existing == self.path or not existing.is_dir():
+            raise CliError(f"Cannot write {self.path}: {existing} is not a directory")
+        if not os.access(existing, os.W_OK):
+            raise CliError(f"Cannot write {self.path}: Permission denied")
+        # The output of a run, or of the comparison of two
+        is_ours = (self.path / "stdout").exists() or (self.path / "baseline").exists()
+        if self.path.exists() and any(self.path.iterdir()) and not is_ours:
+            raise CliError(f"Cannot replace {self.path}, which is not a working directory: remove it first")
+
+    def keep(self, work_dir: Path, console: Console) -> None:
+        """Move the working directory, replacing that of an earlier run, or leave it where it is if this fails."""
+        # They can be moved to another file system, i.e. copied and removed
+        make_readable(work_dir)
+        _make_all_writable(work_dir)
+        path = work_dir
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            # The old directory is only removed once the new one is complete
+            with tempfile.TemporaryDirectory(
+                prefix=".pseudotest_", dir=self.path.parent, ignore_cleanup_errors=True
+            ) as name:
+                moved = Path(shutil.move(work_dir, Path(name, "files")))
+                if self.path.exists():
+                    remove_directory(self.path)
+                path = moved.rename(self.path)
+        except OSError as e:
+            logging.warning(f"Cannot move the working directory to {self.path}: {e}")
+        console.show(f"Working directory of the failure: {path}")
+
+
+def remove_directory(path: Path) -> None:
+    """Remove a directory of outputs, even if the program made some of its subdirectories read-only."""
+    _make_all_writable(path)
     shutil.rmtree(path, ignore_errors=True)
     if path.exists():
         logging.warning(f"Cannot remove the directory {path}")

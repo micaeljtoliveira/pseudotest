@@ -8,11 +8,12 @@ from pseudotest.exceptions import UsageError
 from pseudotest.report import load_report
 
 
-def passed_inputs(report: Path) -> dict[str, list[str]]:
+def passed_inputs(report: Path, tolerance_factor: float = 1) -> dict[str, list[str]]:
     """Return the names of the inputs that passed the last time they ran, by test file.
 
     Args:
         report: Report of ``pseudotest`` or ``pseudotest-update``, with the results of one or several runs
+        tolerance_factor: Factor of the tolerances. What passed with a larger one could fail
 
     Raises:
         UsageError: If the file cannot be read, or is not such a report
@@ -25,7 +26,8 @@ def passed_inputs(report: Path) -> dict[str, list[str]]:
                 passed.pop(str(test_file), None)
                 continue
             try:
-                results = {str(name): _has_passed(entry) for name, entry in test["Inputs"].items()}
+                is_strict = test.get("Tolerance factor", 1) <= tolerance_factor
+                results = {str(name): _has_passed(entry) and is_strict for name, entry in test["Inputs"].items()}
             except (AttributeError, KeyError, TypeError) as e:
                 raise UsageError(f"The report of '{test_file}' in {report} is not one of pseudotest") from e
             passed.setdefault(str(test_file), {}).update(results)

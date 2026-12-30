@@ -710,6 +710,13 @@ Either relax the tolerance, or make the executable print more digits. A zero pri
 `0.00000000E+000`) is exact, so any tolerance is accepted for it, as for `inf` and `nan`. An integer compared with an
 integer is exact too, so that a group can set `tol` for energies and also count iterations.
 
+Some builds need larger tolerances, e.g. in single precision, on a GPU or without optimisation. Instead of increasing
+those of the test files, multiply them all for one run:
+
+```bash
+pseudotest tests/ -D ./bin-single --tolerance-factor 100
+```
+
 ### Special values
 
 - Fortran exponents such as `1.5D+00` are numbers, and so are those without a letter, `0.15-100`.
@@ -799,8 +806,8 @@ except the hidden ones and those with none of `Name`, `Executable` and `Inputs`,
 `--junit` writes a report that GitLab, Jenkins and other continuous integration systems can display.
 
 The test files run one after the other, or several at the same time with `--jobs`, one per processor with `0`. The
-messages of each test file are kept together. Set the number of threads or processes of the program so that all the
-jobs fit on the machine.
+messages of each test file are kept together. Set the number of threads of the program so that all the jobs fit on the
+machine. With MPI, `--jobs 8 --max-processors 16` takes the `Processors` of the inputs into account.
 
 `-i` only runs the inputs whose names match a pattern. To always skip an input, add `Enabled: false` to it. At the top
 of the test file, `Enabled: false` skips the whole file, and an input cannot change that. As the inputs share the
@@ -845,6 +852,10 @@ Add `-p` to keep the working directory, whose path is printed at the start of th
 ```bash
 pseudotest test.yaml -D ./bin -p
 ```
+
+`--preserve-failed DIR` only keeps the working directories of the test files that fail, and moves them to `DIR`, under
+the paths of the test files. This makes them easy to save as artifacts of a continuous integration job. Choose a
+directory outside those of the tests, as the YAML files of the outputs could be taken for test files.
 
 ## Updating test files
 

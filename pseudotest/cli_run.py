@@ -6,7 +6,7 @@ Runs test files with :class:`~pseudotest.runner.PseudoTestRunner`, for ``pseudot
 import argparse
 from pathlib import Path
 
-from pseudotest.cli_common import add_common_arguments, add_fail_fast_argument, add_failed_argument
+from pseudotest.cli_common import add_common_arguments, add_fail_fast_argument, add_failed_argument, positive_number
 from pseudotest.config import TestConfig
 from pseudotest.exceptions import NoInputError
 from pseudotest.executor import TestExecutor
@@ -37,6 +37,8 @@ def run_test(test_file: str, args: argparse.Namespace, colors: Colors) -> RunSum
             passed_inputs=args.passed,
             fail_fast=args.fail_fast,
             matches=args.matches,
+            tolerance_factor=args.tolerance_factor,
+            preserve_failed=args.preserve_failed,
         )
     except NoInputError as e:
         if e.matching and args.output and not args.dry_run:
@@ -81,6 +83,13 @@ def main(command_line_args: list[str] | None = None) -> int:
         "A test_file can also be a directory, of which the test files are run.",
     )
     add_common_arguments(argument_parser, timeout_flags=("-t", "--timeout"), report_flags=("-r", "--report"))
+    argument_parser.add_argument(
+        "--tolerance-factor",
+        type=positive_number,
+        default=1,
+        metavar="FACTOR",
+        help="Multiply all the tolerances, e.g. for a build in single precision (default: 1)",
+    )
     add_failed_argument(argument_parser)
     add_fail_fast_argument(argument_parser)
     modes = argument_parser.add_mutually_exclusive_group()
