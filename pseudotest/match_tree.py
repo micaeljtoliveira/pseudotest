@@ -104,6 +104,17 @@ def leaves(
             yield node, (node.definition, *scopes)
 
 
+def named_leaves(
+    nodes: list[MatchGroup | MatchLeaf], groups: tuple[str, ...] = ()
+) -> Iterator[tuple[MatchLeaf, tuple[str, ...]]]:
+    """Yield every match of a tree, with the names of its groups, from the outermost one."""
+    for node in nodes:
+        if isinstance(node, MatchGroup):
+            yield from named_leaves(node.children, (*groups, node.name))
+        else:
+            yield node, groups
+
+
 def _find_duplicate(nodes: list[MatchGroup | MatchLeaf]) -> str | None:
     """Return a name that appears several times in the report, if any."""
     names = Counter(name for node in nodes for name in node.report_names)

@@ -13,12 +13,14 @@ import sys
 import tempfile
 from collections.abc import Callable
 from dataclasses import asdict
+from operator import itemgetter
 from pathlib import Path
 
 from pseudotest.build_comparator import ComparisonSummary
 from pseudotest.cli_common import handle_errors, setup_logging
 from pseudotest.config import TestConfig, check_writable, find_test_files, write_file
 from pseudotest.exceptions import ExitCode, NoInputError
+from pseudotest.failures import passed_inputs
 from pseudotest.formatting import Colors, Console
 from pseudotest.junit import TestFileResult, suite_xml, write_junit
 from pseudotest.results import RunSummary
@@ -49,13 +51,16 @@ def _run_file(
     def run() -> int:
         try:
             summary = run_test(test_file, args, colors)
-        except NoInputError:
+        except NoInputError as e:
             # Only an error if the other test files have no such input either, see _check_selection()
-            Console(colors, args.quiet).info("No input selected: skipping test")
+            reason = str(e) if e.matching else "No input selected"
+            Console(colors, args.quiet).info(f"{reason}: skipping test")
+            result.inputs = e.matching or None
             result.skipped = True
             return ExitCode.OK
         result.inputs = len(summary.inputs)
         result.skipped = not summary.enabled
+        result.durations = {item.name: item.elapsed for item in summary.inputs}
         if args.junit:
             result.suite = suite_xml(test_file, summary)
         return summary.exit_code
@@ -89,7 +94,8 @@ def _run_in_parallel(
     run_test: FileRunner, test_files: list[str], args: argparse.Namespace, colors: Colors
 ) -> list[TestFileResult]:
     """Run several test files at the same time, showing and reporting them in their order."""
-    results: list[TestFileResult] = []
+    # Those that are not run, after a failure with --fail-fast, stay as they are here
+    results = [TestFileResult(path, ExitCode.OK, skipped=True, stopped=True) for path in test_files]
     with tempfile.TemporaryDirectory(prefix="pseudotest_") as name:
         directory = Path(name)
 
@@ -99,7 +105,7 @@ def _run_in_parallel(
         def command(index: int, test_file: str) -> list[str]:
             result_file, report = files(index)
             # Each worker has its own report, so that they are not mixed
-            options = vars(args) | {"report": str(report) if args.report else None}
+            options = vars(_file_options(args, test_file)) | {"report": str(report) if args.report else None}
             # The length of an argument is limited, and a suite can have many test files
             del options["test_files"]
             function = f"{run_test.__module__}:{run_test.__name__}"
@@ -112,24 +118,60 @@ def _run_in_parallel(
             if report.is_file():
                 write_file(Path(args.report), report.read_text(encoding="utf-8"), "a")
             if result_file.is_file():
-                results.append(TestFileResult(**json.loads(result_file.read_text(encoding="utf-8"))))
+                results[index] = _load_result(result_file)
             else:
                 message = f"internal error: its process ended with code {process.returncode}"
                 logging.error(f"{test_files[index]}: {message}")
-                results.append(TestFileResult(test_files[index], ExitCode.INTERNAL, error=message))
+                results[index] = TestFileResult(test_files[index], ExitCode.INTERNAL, error=message)
 
-        run_commands([command(*item) for item in enumerate(test_files)], args.jobs, on_end)
+        def is_last(index: int) -> bool:
+            result_file, _ = files(index)
+            return args.fail_fast and not (result_file.is_file() and _load_result(result_file).exit_code == ExitCode.OK)
+
+        run_commands([command(*item) for item in enumerate(test_files)], args.jobs, on_end, is_last)
     return results
 
 
-def _check_selection(results: list[TestFileResult], patterns: list[str], labels: list[str]) -> None:
-    """Make it an error if the *patterns* and the *labels* of the options select no input of any test file."""
+def _run_in_turn(
+    run_test: FileRunner, test_files: list[str], args: argparse.Namespace, colors: Colors
+) -> list[TestFileResult]:
+    """Run the test files one after the other."""
+    results: list[TestFileResult] = []
+    for path in test_files:
+        if args.fail_fast and any(result.exit_code != ExitCode.OK for result in results):
+            results.append(TestFileResult(path, ExitCode.OK, skipped=True, stopped=True))
+            continue
+        prefix = f"{path}: " if len(test_files) > 1 else ""
+        results.append(_run_file(run_test, path, _file_options(args, path), prefix, colors))
+    return results
+
+
+def _load_result(file: Path) -> TestFileResult:
+    """Return the outcome written by a worker."""
+    return TestFileResult(**json.loads(file.read_text(encoding="utf-8")))
+
+
+def _file_options(args: argparse.Namespace, test_file: str) -> argparse.Namespace:
+    """Return the options of a test file, which only have its own inputs that already passed."""
+    # As in the reports
+    passed = args.passed.get(test_file.removeprefix("./"), [])
+    return argparse.Namespace(**(vars(args) | {"passed": passed}))
+
+
+def _check_selection(results: list[TestFileResult], args: argparse.Namespace) -> None:
+    """Make it an error if the options select no input of any test file."""
     unselected = [result for result in results if result.unselected]
     # The inputs of a disabled test, which has 0, are unknown, but not its labels
-    if unselected and not any(result.inputs if patterns else result.inputs is not None for result in results):
-        conditions = [f"matches {' or '.join(map(repr, patterns))}"] if patterns else []
-        if labels:
-            conditions.append(f"is in a test file with the label {' or '.join(map(repr, labels))}")
+    if unselected and not any(
+        result.inputs if args.inputs or args.matches else result.inputs is not None for result in results
+    ):
+        options = {
+            "matches": args.inputs,
+            "has a match called": args.matches,
+            "is in a test file with the label": args.labels,
+            "is in a test file without the label": args.excluded_labels,
+        }
+        conditions = [f"{text} {' or '.join(map(repr, values))}" for text, values in options.items() if values]
         message = f"No input {' and '.join(conditions)}"
         logging.error(message)
         for result in unselected:
@@ -153,6 +195,16 @@ def _print_summary(results: list[TestFileResult], console: Console) -> None:
     write(f"Failed test files : {failed:-5}", 1)
 
 
+def _print_durations(results: list[TestFileResult], number: int, console: Console) -> None:
+    """Print the *number* inputs that took the longest time."""
+    durations = [
+        (elapsed, f"{result.path}: {name}") for result in results for name, elapsed in result.durations.items()
+    ]
+    console.show("\nSlowest inputs:")
+    for elapsed, name in sorted(durations, key=itemgetter(0), reverse=True)[:number]:
+        console.show(f"{elapsed:10.3f}s  {name}", 1)
+
+
 def _run_files(run_test: FileRunner, args: argparse.Namespace, check_first: bool) -> int:
     """Run all the test files, and return the exit code of the command."""
     test_files = find_test_files(args.test_files)
@@ -163,15 +215,19 @@ def _run_files(run_test: FileRunner, args: argparse.Namespace, check_first: bool
         if file:
             # The results of a long run would otherwise be lost
             check_writable(Path(file))
+    args.passed = passed_inputs(Path(args.failed)) if args.failed else {}
     colors = Colors({"always": True, "never": False}.get(args.color))
     several = len(test_files) > 1
     if args.jobs > 1 and several:
         results = _run_in_parallel(run_test, test_files, args, colors)
     else:
-        results = [_run_file(run_test, path, args, f"{path}: " if several else "", colors) for path in test_files]
-    _check_selection(results, args.inputs, args.labels)
+        results = _run_in_turn(run_test, test_files, args, colors)
+    _check_selection(results, args)
+    console = Console(colors, args.quiet)
     if several:
-        _print_summary(results, Console(colors, args.quiet))
+        _print_summary(results, console)
+    if args.durations:
+        _print_durations(results, args.durations, console)
     if args.junit:
         write_junit(Path(args.junit), results)
     # The most serious outcome has the largest exit code

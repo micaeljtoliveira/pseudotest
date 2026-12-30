@@ -6,7 +6,7 @@ delegating execution to :class:`~pseudotest.executor.TestExecutor`, and delegati
 """
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -18,9 +18,9 @@ from pseudotest.left_files import LeftFiles
 from pseudotest.match_tree import MatchGroup, MatchLeaf, check_reference_files, parse_matches
 from pseudotest.matchers import match
 from pseudotest.plugins import load_plugins
-from pseudotest.preparation import open_test, select_inputs
+from pseudotest.preparation import Selection, open_test, select_inputs
 from pseudotest.report import ReportWriter
-from pseudotest.results import InputResult, RunSummary
+from pseudotest.results import STOPPED, InputResult, RunSummary
 
 # Number of characters kept from each output of a failed execution, which can be very long
 _LONGEST_OUTPUT = 100_000
@@ -100,8 +100,8 @@ class PseudoTestRunner:
                     self.console.match_result(result, nested_level)
                 self.summary.match_results += results
                 if self.updater and self._updating:
-                    self.updater.apply(node.definition, results)
-                    self.updater.apply_tables(results, work_dir, test_dir, left_files)
+                    self.updater.apply(node.definition, results, (*groups, node.name))
+                    self.updater.apply_tables(results, (*groups, node.name), work_dir, test_dir, left_files)
                 if self._reporting:
                     entries = {result.name: ReportWriter.build_match_entry(result) for result in results}
                     report.update({node.name: entries} if node.nested else entries)
@@ -120,6 +120,13 @@ class PseudoTestRunner:
                 return f"Input '{result.name}', which it needs, {'was skipped' if result.skip_reason else 'failed'}"
         return None
 
+    def _skip_input(self, result: InputResult) -> dict[str, Any]:
+        """Add an input that does not run to the summary, and return its report entry."""
+        self.summary.inputs.append(result)
+        self.console.heading(f"{result.name}:", 1)
+        self.console.info(f"{result.skip_reason}: skipping input", 2)
+        return ReportWriter.build_skipped_entry(result)
+
     def _run_input(
         self,
         test_config: TestConfig,
@@ -129,16 +136,14 @@ class PseudoTestRunner:
         timeout: float,
     ) -> dict[str, Any]:
         """Execute one input in *work_dir*, evaluate its matches, and return its report entry."""
-        self.console.heading(f"{input_filename}:", 1)
-
         input_scope = test_config.input_scope(input_filename)
         disabled = test_config.disabled_reason(input_filename)
         needed = self._missing_input(input_scope.get("DependsOn", []))
         result = InputResult(input_filename, enabled=disabled is None, skip_reason=disabled or needed)
-        self.summary.inputs.append(result)
         if result.skip_reason:
-            self.console.info(f"{result.skip_reason}: skipping input", 2)
-            return ReportWriter.build_skipped_entry(result)
+            return self._skip_input(result)
+        self.summary.inputs.append(result)
+        self.console.heading(f"{input_filename}:", 1)
 
         expected_failure = input_scope.get("ExpectedFailure", False)
 
@@ -192,6 +197,10 @@ class PseudoTestRunner:
         check_only: bool = False,
         labels: Sequence[str] = (),
         dry_run: bool = False,
+        excluded_labels: Sequence[str] = (),
+        passed_inputs: Collection[str] = (),
+        fail_fast: bool = False,
+        matches: Sequence[str] = (),
     ) -> RunSummary:
         """Main entry point for running tests.
 
@@ -208,22 +217,27 @@ class PseudoTestRunner:
             labels: Labels of which the test must have one to run (default: any test runs)
             check_only: Whether to only check the test file and the files it uses, except the executables
             dry_run: Whether to show the changes of *update_mode* instead of writing them
+            excluded_labels: Labels that the test must not have to run
+            passed_inputs: Names of inputs that already passed, and only run if another one needs them
+            fail_fast: Whether to skip the inputs that come after a failure
+            matches: Names of the matches and groups that *update_mode* changes, or patterns (default: all of them)
 
         Returns:
             The summary of the run, whose ``exit_code`` is the exit code of the command running the test
 
         Raises:
             UsageError: If something is wrong in the test file or in the files it uses, or if no input is selected,
-                e.g. as the test has none of the *labels*
+                e.g. as the test has none of the *labels*, or no match that is one of the *matches*
             CliError: If the report or the updated test file cannot be written
         """
-        self.updater = MatchUpdater(update_mode) if update_mode else None
+        self.updater = MatchUpdater(update_mode, matches) if update_mode else None
         self._reporting = report_file is not None
         self._matches = {}
 
+        selection = Selection(inputs, labels, excluded_labels, passed_inputs)
         test_config_file = Path(test_file_path)
         updated_file = (update_output or test_config_file) if update_mode and not dry_run else None
-        test_config = open_test(test_config_file, (report_file, updated_file), self.console, labels)
+        test_config = open_test(test_config_file, (report_file, updated_file), self.console, selection)
         self.summary = RunSummary(
             test_config.name, enabled=test_config.enabled, skip_reason=test_config.disabled_reason()
         )
@@ -233,7 +247,7 @@ class PseudoTestRunner:
         if self.summary.enabled:
             test_config.validate()
             with load_plugins(test_config.directory / name for name in test_config.data.get("Plugins", [])):
-                selected = self._check(test_config, inputs, [] if check_only else [directory])
+                selected = self._check(test_config, selection, [] if check_only else [directory])
                 if check_only:
                     self.summary.inputs = [InputResult(name) for name in selected]
                     self.console.info("The test file is valid")
@@ -242,8 +256,11 @@ class PseudoTestRunner:
                     self.console.info("Inputs:")
                     # All the inputs run in the same working directory
                     # The inputs that only run as others need them were not asked for
-                    updated = test_config.select_inputs(inputs, needed=False)
+                    updated = test_config.select_inputs(inputs, needed=False, passed=passed_inputs)
                     for name in selected:
+                        if fail_fast and not self.summary.passed:
+                            report_inputs[name] = self._skip_input(InputResult(name, skip_reason=STOPPED))
+                            continue
                         self._updating = name in updated
                         report_inputs[name] = self._run_input(test_config, name, directory, work_dir, timeout)
             self._print_summary()
@@ -286,7 +303,7 @@ class PseudoTestRunner:
             self.console.show(f"Updated reference file {file}")
 
     def _check(
-        self, test_config: TestConfig, patterns: Sequence[str], executable_directories: list[Path | None]
+        self, test_config: TestConfig, selection: Selection, executable_directories: list[Path | None]
     ) -> list[str]:
         """Check the matches of the test and the files it uses, and return the inputs to run."""
         # The matches that several inputs share are only parsed once
@@ -300,11 +317,14 @@ class PseudoTestRunner:
         shared_matches = parse_matches(test_config.data.get("Matches") or {}, "Matches")
         if self.updater:
             self.updater.register([*trees.values(), shared_matches])
-        selected = select_inputs(test_config, patterns, self.executor, executable_directories)
+        selected = select_inputs(test_config, selection, self.executor, executable_directories)
         for name in selected:
             # The files of a disabled input can be missing
             if not test_config.disabled_reason(name):
                 check_reference_files(self._matches[name], test_config.directory)
+        if self.updater:
+            names = test_config.select_inputs(selection.patterns, needed=False, passed=selection.passed_inputs)
+            self.updater.check_patterns([self._matches[name] for name in names])
         return selected
 
     def _print_summary(self) -> None:

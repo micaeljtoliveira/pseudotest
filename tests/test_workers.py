@@ -14,6 +14,15 @@ def test_outcomes_are_in_order():
     assert outcomes == [(0, "0.2\n"), (1, "0\n")]
 
 
+def test_last_command(tmp_path):
+    """Those that are running end, but no other one is started."""
+    commands = [["sleep", "0.3"], ["true"], *[["touch", str(tmp_path / "file")]] * 3]
+    outcomes = []
+    run_commands(commands, 2, lambda index, process: outcomes.append(index), lambda index: index == 1)
+    assert outcomes == [0, 1]
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_interruption(tmp_path):
     """The command that is running is stopped, and the next one is not started."""
     last = tmp_path / "last"

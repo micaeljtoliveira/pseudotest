@@ -128,6 +128,10 @@ Other changes:
 - `RunSummary.inputs` has an `InputResult` for each input, and `MatchResult.groups` the groups of a match. ([#34])
 - The parameters of a match replace the inherited ones that do the same thing, e.g. `column` an inherited `field`, which
   was an error. ([#33], [#49])
+- `--list` lists the selected inputs, `--exclude-label` leaves out some test files, `--failed REPORT` the inputs that
+  passed according to a report, and `-x/--fail-fast` stops at the first failure. ([#94])
+- `pseudotest-update --match` only updates the matches or the groups with some names. ([#99])
+- `--durations N` lists the slowest inputs. ([#100])
 - `UsageError` can be imported from `pseudotest`. ([#30])
 - The package has type annotations that type checkers can use. ([#31])
 
@@ -400,6 +404,9 @@ First release:
 [#87]: https://github.com/micaeljtoliveira/pseudotest/issues/87
 [#88]: https://github.com/micaeljtoliveira/pseudotest/issues/88
 [#89]: https://github.com/micaeljtoliveira/pseudotest/issues/89
+[#94]: https://github.com/micaeljtoliveira/pseudotest/issues/94
+[#99]: https://github.com/micaeljtoliveira/pseudotest/issues/99
+[#100]: https://github.com/micaeljtoliveira/pseudotest/issues/100
 
 [Unreleased]: https://github.com/micaeljtoliveira/pseudotest/compare/v1.1.0...HEAD
 [1.1.0]: https://github.com/micaeljtoliveira/pseudotest/compare/v1.0.0...v1.1.0

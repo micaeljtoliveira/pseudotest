@@ -27,8 +27,9 @@ from pseudotest.executor import (
 from pseudotest.formatting import Colors, Console
 from pseudotest.left_files import LeftFiles
 from pseudotest.masks import Rule, hide_numbers, is_ignored, load_masks, mask_text, tolerances
-from pseudotest.preparation import open_test, select_inputs
+from pseudotest.preparation import Selection, open_test, select_inputs
 from pseudotest.report import append_report
+from pseudotest.results import STOPPED
 
 SIDES = ("baseline", "candidate")
 
@@ -343,6 +344,8 @@ class BuildComparator:
         inputs: Sequence[str] = (),
         streams: bool = False,
         labels: Sequence[str] = (),
+        excluded_labels: Sequence[str] = (),
+        fail_fast: bool = False,
     ) -> ComparisonSummary:
         """Compare the two builds on every input of a test.
 
@@ -357,11 +360,14 @@ class BuildComparator:
             inputs: Names of the inputs to run, or patterns such as ``"water_*"`` (default: all of them)
             streams: Whether to compare the standard output and error too
             labels: Labels of which the test must have one to run (default: any test runs)
+            excluded_labels: Labels that the test must not have to run
+            fail_fast: Whether to skip the inputs that come after a failure
 
         Returns:
             The summary of the comparison, whose ``exit_code`` is the exit code of the command
         """
-        test_config = open_test(Path(test_file_path), [report_file], self.console, labels)
+        selection = Selection(inputs, labels, excluded_labels)
+        test_config = open_test(Path(test_file_path), [report_file], self.console, selection)
         self.masks = load_masks(Path(masks_file)) if masks_file else []
         self.streams = streams
         self._previous = {}
@@ -376,9 +382,9 @@ class BuildComparator:
             builds = {"baseline": Path(baseline_directory), "candidate": Path(candidate_directory)}
             if builds["baseline"].resolve() == builds["candidate"].resolve():
                 raise UsageError(f"The baseline and the candidate are the same directory: {baseline_directory}")
-            names = select_inputs(test_config, inputs, self.executor, builds.values())
+            names = select_inputs(test_config, selection, self.executor, builds.values())
             with working_directory(preserve_workdir, self.console) as root:
-                self._run_inputs(test_config, names, builds, root, timeout, summary)
+                self._run_inputs(test_config, names, builds, root, timeout, summary, fail_fast)
             self._print_summary(summary)
         else:
             self.console.info(f"{summary.skip_reason}: skipping test")
@@ -395,6 +401,7 @@ class BuildComparator:
         root: Path,
         timeout: float,
         summary: ComparisonSummary,
+        fail_fast: bool,
     ) -> None:
         """Run and compare the inputs called *names* in the directory *root*, adding the outcomes to *summary*."""
         self.console.info("Inputs:")
@@ -406,7 +413,9 @@ class BuildComparator:
             scope = test_config.input_scope(input_name)
             needed = next((name for name in scope.get("DependsOn", []) if name in skipped), None)
             reason = test_config.disabled_reason(input_name)
-            if needed and not reason:
+            if fail_fast and any(not result.passed for result in summary.inputs):
+                reason = STOPPED
+            elif needed and not reason:
                 reason = f"Input '{needed}', which it needs, {skipped[needed]}"
             if reason:
                 self.console.info(f"{input_name}: {reason}: skipping input", 1)

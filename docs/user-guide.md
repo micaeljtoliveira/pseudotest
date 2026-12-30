@@ -795,8 +795,8 @@ pseudotest tests/ -D ./bin --label fast
 
 Several test files are listed with their outcomes at the end, `[SKIP]` being for those that are disabled or have none of
 the selected inputs. The test files of a directory are its `.yaml` and `.yml` files, and those of its subdirectories,
-except the hidden ones and those with none of `Name`, `Executable` and `Inputs`, such as masks files. `--junit` writes a report that GitLab, Jenkins and other continuous integration systems can
-display.
+except the hidden ones and those with none of `Name`, `Executable` and `Inputs`, such as masks files.
+`--junit` writes a report that GitLab, Jenkins and other continuous integration systems can display.
 
 The test files run one after the other, or several at the same time with `--jobs`, one per processor with `0`. The
 messages of each test file are kept together. Set the number of threads or processes of the program so that all the
@@ -807,7 +807,23 @@ of the test file, `Enabled: false` skips the whole file, and an input cannot cha
 working directory, one that reads the files of a previous input needs it to run too: see
 [DependsOn](#inputs-that-need-another-one).
 
-`--label` only runs the test files that have this label, given at their top with e.g. `Labels: [fast, mpi]`.
+`--label` only runs the test files that have this label, given at their top with e.g. `Labels: [fast, mpi]`, and
+`--exclude-label` those that do not have it.
+
+`--list` shows the inputs that these options select, without running anything. `--durations 10` lists the ten slowest
+inputs at the end of a run.
+
+### Running the failures again
+
+```bash
+pseudotest tests/ -D ./bin --report report.yaml
+pseudotest tests/ -D ./bin --report report.yaml --failed report.yaml
+```
+
+`--failed` leaves out the inputs that passed according to a report. As each run adds its results to the report, the
+second command can be repeated until nothing is left. Remove the report to run everything again, e.g. after a change
+that could break an input that passed. `--fail-fast`, or `-x`, stops at the first failure: with `--failed`, the inputs
+that were not reached run the next time.
 
 ### Checking test files without running them
 
@@ -862,6 +878,15 @@ program printed it, so that the match does not fail with a small difference.
 When several inputs share the same matches, at the top level or with YAML anchors, a reference cannot have the values of
 all of them. The value of the first one is kept, with a warning.
 
+### Update some matches only
+
+```bash
+pseudotest-update test.yaml -D ./bin --reference --match 'Total energy' --match 'Band*'
+```
+
+`--match` only updates the matches with these names, which can be patterns. The name of a group selects all its matches.
+For a match whose name is used several times, give its whole path, e.g. `'Energies > Total'`.
+
 ### Reference files
 
 `--reference` and `--reference-all` also replace the reference files of the
@@ -910,7 +935,7 @@ The exit code is that of the test before the update, so it is `1` when a match f
 `pseudotest` again to check the updated file.
 
 `pseudotest-update` also accepts several test files or directories, except with `--output`, and the options of
-`pseudotest`, except `--check`. `--timeout` and `--report` only have long options, as `-t` and `-r` select the update
+`pseudotest`, except `--check`, `--list` and `--fail-fast`. `--timeout` and `--report` only have long options, as `-t` and `-r` select the update
 mode. Nothing is updated if one of them is missing or is not a test file.
 
 ### What is never updated

@@ -153,7 +153,7 @@ def test_directory_without_test_files(ws, suite):
 def test_one_job_per_available_processor(suite, monkeypatch, bound):
     """A batch system can bind the command to some of the processors, except on macOS."""
     jobs = []
-    monkeypatch.setattr(suite_module, "run_commands", lambda commands, number, on_end: jobs.append(number))
+    monkeypatch.setattr(suite_module, "run_commands", lambda commands, number, on_end, is_last: jobs.append(number))
     monkeypatch.setattr(os, "cpu_count", lambda: 5)
     if bound:
         monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {2, 7}, raising=False)
@@ -210,12 +210,36 @@ def test_worker(ws, suite, tmp_path):
         "junit": None,
         "quiet": False,
         "labels": [],
+        "excluded_labels": [],
+        "fail_fast": False,
     }
     suite_module.run_worker(
         "pseudotest.cli_compare:compare_builds", path, json.dumps(options), "false", str(tmp_path / "outcome")
     )
     outcome = json.loads((tmp_path / "outcome").read_text())
-    assert outcome == {"path": path, "exit_code": 0, "inputs": 1, "error": None, "suite": None, "skipped": False}
+    assert outcome.pop("durations")["c.in"] > 0
+    expected = {"exit_code": 0, "inputs": 1, "error": None, "suite": None, "skipped": False, "stopped": False}
+    assert outcome == {"path": path, **expected}
+
+
+@EACH_WAY
+def test_fail_fast(ws, suite, jobs):
+    result = suite("-x", "-j", jobs, "--junit", str(ws.root / "junit.xml"), "--durations", "9")
+    assert result.rc == ExitCode.TEST_FAILURE
+    # The two processes start with the first two test files
+    if jobs == "1":
+        assert result.out.count("[SKIP]") == 1
+        assert result.out.count("c.in") == 0
+        assert ET.parse(ws.root / "junit.xml").find(".//skipped").get("message") == "Stopped after a failure"
+    assert "b.yaml: b.in" in result.out.partition("Slowest inputs:")[2]
+
+
+def test_fail_fast_inside_a_test_file(ws, suite):
+    ws.input("d.in")
+    path = ws.config("Name: D\nExecutable: other.py\nInputs:\n  d.in:\n  input.txt:\n", "d.yaml")
+    result = suite("--fail-fast", files=[path])
+    assert "input.txt: Stopped after a failure: skipping input" in result.out
+    assert "Total inputs       :     1" in result.out
 
 
 def test_worker_that_stops(suite, monkeypatch):

@@ -4,11 +4,13 @@ Runs test files with :class:`~pseudotest.runner.PseudoTestRunner`, for ``pseudot
 """
 
 import argparse
+from pathlib import Path
 
-from pseudotest.cli_common import add_common_arguments
+from pseudotest.cli_common import add_common_arguments, add_fail_fast_argument, add_failed_argument
 from pseudotest.executor import TestExecutor
-from pseudotest.formatting import Colors
-from pseudotest.results import RunSummary
+from pseudotest.formatting import Colors, Console
+from pseudotest.preparation import Selection, open_test
+from pseudotest.results import InputResult, RunSummary
 from pseudotest.runner import PseudoTestRunner
 from pseudotest.suite import run_suite
 
@@ -27,7 +29,30 @@ def run_test(test_file: str, args: argparse.Namespace, colors: Colors) -> RunSum
         check_only=args.check,
         labels=args.labels,
         dry_run=args.dry_run,
+        excluded_labels=args.excluded_labels,
+        passed_inputs=args.passed,
+        fail_fast=args.fail_fast,
+        matches=args.matches,
     )
+
+
+def list_inputs(test_file: str, args: argparse.Namespace, colors: Colors) -> RunSummary:
+    """Print the inputs of a test file that the options select, without running anything."""
+    selection = Selection(args.inputs, args.labels, args.excluded_labels, args.passed)
+    console = Console(colors, quiet=True)
+    test_config = open_test(Path(test_file), [], console, selection)
+    reason = test_config.disabled_reason()
+    names = []
+    if reason is None:
+        test_config.validate()
+        names = test_config.select_inputs(selection.patterns, passed=selection.passed_inputs)
+    labels = f" [{', '.join(test_config.data.get('Labels', []))}]" if test_config.data.get("Labels") else ""
+    console = Console(colors)
+    console.show(f"{test_file}: {test_config.name}{labels}{f' ({reason})' if reason else ''}")
+    for name in names:
+        disabled = test_config.disabled_reason(name)
+        console.show(f"{name}{f' ({disabled})' if disabled else ''}", 1)
+    return RunSummary(test_config.name, enabled=reason is None, inputs=[InputResult(name) for name in names])
 
 
 def main(command_line_args: list[str] | None = None) -> int:
@@ -45,13 +70,21 @@ def main(command_line_args: list[str] | None = None) -> int:
         "A test_file can also be a directory, of which the test files are run.",
     )
     add_common_arguments(argument_parser, timeout_flags=("-t", "--timeout"), report_flags=("-r", "--report"))
-    argument_parser.add_argument(
+    add_failed_argument(argument_parser)
+    add_fail_fast_argument(argument_parser)
+    modes = argument_parser.add_mutually_exclusive_group()
+    modes.add_argument("--list", action="store_true", help="Only list the selected inputs of the test files")
+    modes.add_argument(
         "--check",
         action="store_true",
         help="Only check the test files and the files they use, without any executable",
     )
     argument_parser.set_defaults(update_mode=None, dry_run=False, output=None)
     args = argument_parser.parse_args(command_line_args)
-    if args.check and (args.report or args.junit):
-        argument_parser.error("--check cannot be used with a report, as there are no results")
-    return run_suite(run_test, args)
+    if (args.check or args.list) and (args.report or args.junit or args.durations):
+        option = "--check" if args.check else "--list"
+        argument_parser.error(f"{option} cannot be used with a report or --durations, as there are no results")
+    if args.list:
+        # Only the list itself is shown, unless there is an error
+        args.quiet, args.jobs = True, 1
+    return run_suite(list_inputs if args.list else run_test, args)

@@ -18,10 +18,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ruamel.yaml import YAML
-
 from pseudotest.exceptions import UsageError
 from pseudotest.executor import is_expected_exit
+from pseudotest.report import load_report
 
 _HEADER = """\
 # Record of the outputs of a baseline, written by pseudotest-record from the reports of pseudotest-compare. Each hash
@@ -132,7 +131,7 @@ def read_reports(files: Iterable[Path], values: dict[str, str]) -> tuple[Baselin
     record = BaselineRecord(values)
     failures = []
     for file in files:
-        for document in _load_documents(file):
+        for document in load_report(file, "pseudotest-compare"):
             for path, test in document.items():
                 if path in record.hashes:
                     raise UsageError(f"Test file '{path}' is reported twice: reports are appended to an existing file")
@@ -144,18 +143,6 @@ def read_reports(files: Iterable[Path], values: dict[str, str]) -> tuple[Baselin
     if not record.hashes:
         raise UsageError("The reports have no test file")
     return record, failures
-
-
-def _load_documents(file: Path) -> list[Mapping[str, Any]]:
-    """Return the documents of a report."""
-    try:
-        # Much faster than the reader of the test files, which keeps their format
-        documents = list(YAML(typ="safe").load_all(file.read_text(encoding="utf-8")))
-    except Exception as e:
-        raise UsageError(f"Failed to load report {file}: {e}") from e
-    if not all(isinstance(document, Mapping) for document in documents):
-        raise UsageError(f"{file} is not a report of pseudotest-compare")
-    return documents
 
 
 def _hash_outputs(inputs: Mapping[str, Any]) -> str:

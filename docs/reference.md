@@ -182,8 +182,9 @@ the match fail; `-vv` shows its traceback. An exception in the predicate is a us
 ### `pseudotest`
 
 ```bash
-pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [--label LABEL] [-p] [-t TIMEOUT] [--timeout-factor FACTOR]
-           [-j N] [--check] [-r FILE] [--junit FILE] [-q] [--color WHEN] [-v | -vv]
+pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [--label LABEL] [--exclude-label LABEL]
+           [--failed REPORT] [-x] [--list | --check] [-p] [-t TIMEOUT] [--timeout-factor FACTOR] [-j N] [-r FILE]
+           [--junit FILE] [--durations N] [-q] [--color WHEN] [-v | -vv]
 ```
 
 `python -m pseudotest` runs the same command.
@@ -194,13 +195,18 @@ pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [--label LABEL] [-p] [-t TIM
 | `-D, --directory DIRECTORY` | — | Directory containing the executables. Without it, they are looked up in the current directory, and then in those of `PATH` |
 | `-i, --input PATTERN` | all | Only run the inputs whose name matches `PATTERN`, in which `*`, `?` and `[abc]` have their usual meaning; the exact name of an input only matches this input. It can be repeated. The inputs that the selected ones need, with `DependsOn`, run too, but `pseudotest-update` does not change their matches. It is an error if no input of any test file matches, whether or not other test files are disabled |
 | `--label LABEL` | all | Only run the test files that have `LABEL` in their `Labels`. It can be repeated, for the files that have any of the labels. It is an error if there is none |
+| `--exclude-label LABEL` | none | Do not run the test files that have `LABEL` in their `Labels`, even if `--label` selects them. It can be repeated, for the files that have any of the labels. It is an error if nothing is left |
+| `--failed REPORT` | — | Do not run the inputs that passed according to `REPORT`, a report written by `-r`. If an input is there several times, the last one counts. The others run: those that failed or were skipped, and those that are not in the report, in which the test files must have the same paths. An input that passed still runs if another one needs it. It is not an error if everything passed |
+| `-x, --fail-fast` | off | After the first failure, skip the other inputs of the test file, and the other test files. With `--jobs`, the test files that are running go on to their end |
+| `--list` | off | Only list the selected inputs, under their test files, with the labels and the reasons why something is disabled. It cannot be used with `-r`, `--junit` or `--durations` |
 | `-p, --preserve` | off | Keep the working directory after the run |
 | `-t, --timeout TIMEOUT` | `600` | Timeout of each input without its own `Timeout`, in seconds: a positive number |
 | `--timeout-factor FACTOR` | `1` | Multiply all the timeouts by a positive number, including the `Timeout` of the inputs |
 | `-j, --jobs N` | `1` | Number of test files run at the same time, or `0` for one per processor that the command can use. The messages and the reports are in the order of the test files |
-| `--check` | off | Only check the test files, and that the input, extra and reference files of the selected inputs exist, without running anything. The executables can be missing. The files of `Plugins` are loaded, which runs their code. What is disabled is skipped, as in a run. It cannot be used with `-r` or `--junit` |
+| `--check` | off | Only check the test files, and that the input, extra and reference files of the selected inputs exist, without running anything. The executables can be missing. The files of `Plugins` are loaded, which runs their code. What is disabled is skipped, as in a run. It cannot be used with `-r`, `--junit` or `--durations` |
 | `-r, --report FILE` | — | Append a YAML report of the run to `FILE` |
 | `--junit FILE` | — | Write a [JUnit XML report](#junit-xml-report) of all the test files to `FILE`, replacing it |
+| `--durations N` | — | List the `N` inputs of all the test files that took the longest time, at the end |
 | `-q, --quiet` | off | Only show the failures, with the names above them, and the summary if there are some. The warnings, the preserved directories and the updated files are shown too |
 | `--color WHEN` | `auto` | Use colours `always` or `never`. `auto` does if the output is a terminal, see also [Environment variables](#environment-variables) |
 | `-v`, `-vv` | — | Show INFO or DEBUG messages; `-vv` also shows the full output of failed executions and the traceback of errors |
@@ -212,17 +218,17 @@ The test files of a directory, and of its subdirectories, are its `.yaml` and `.
 except:
 
 - those that are hidden or in a hidden subdirectory, i.e. whose name starts with a dot;
-- those with none of the top-level keys `Name`, `Executable` and `Inputs`, such as a masks file or a report. A warning gives the name
-  of each one. A file with one of them is run even if it has errors, which are reported.
+- those with none of the top-level keys `Name`, `Executable` and `Inputs`, such as a masks file or a report. A
+  warning gives the name of each one. A file with one of them is run even if it has errors, which are reported.
 
 It is an error if there is no test file. A file named on the command line is always taken for a test file.
 
 ### `pseudotest-update`
 
 ```bash
-pseudotest-update TEST_FILE... (-t | -r | -R) [-D DIRECTORY] [-i PATTERN] [--label LABEL] [-o FILE]
-                  [--dry-run] [-p] [--timeout TIMEOUT] [--timeout-factor FACTOR] [-j N] [--report FILE]
-                  [--junit FILE] [-q] [--color WHEN] [-v | -vv]
+pseudotest-update TEST_FILE... (-t | -r | -R) [-D DIRECTORY] [-i PATTERN] [--label LABEL] [--exclude-label LABEL]
+                  [--failed REPORT] [--match PATTERN] [-o FILE] [--dry-run] [-p] [--timeout TIMEOUT]
+                  [--timeout-factor FACTOR] [-j N] [--report FILE] [--junit FILE] [--durations N] [-q] [--color WHEN] [-v | -vv]
 ```
 
 | Option | Default | Description |
@@ -232,14 +238,15 @@ pseudotest-update TEST_FILE... (-t | -r | -R) [-D DIRECTORY] [-i PATTERN] [--lab
 | `-r, --reference` | — | Replace the reference values of failing matches with the calculated values |
 | `-R, --reference-all` | — | Replace the reference values of all matches, passing or failing, with the calculated values |
 | `-D, --directory DIRECTORY` | — | As for `pseudotest` |
-| `-i, --input PATTERN`, `--label LABEL` | all | As for `pseudotest` |
+| `-i, --input PATTERN`, `--label LABEL`, `--exclude-label LABEL`, `--failed REPORT` | all | As for `pseudotest` |
+| `--match PATTERN` | all | Only update the matches with this name, or in a group with this name. A pattern can also be the whole path, e.g. `'Energies > Total*'`, or an element of a broadcast match. It can be repeated. All the matches are evaluated. The test files without such a match do not run, and it is an error if none has one |
 | `-o, --output FILE` | — | Write the updated test file to `FILE` instead of overwriting `TEST_FILE`, which must then be a single file |
 | `--dry-run` | off | Show the changes of the test files and of the reference files, in the unified diff format, without writing them. The reports are still written |
 | `-p, --preserve` | off | Keep the working directory after the run |
 | `--timeout TIMEOUT` | `600` | Timeout of each input without its own `Timeout`, in seconds: a positive number |
 | `--timeout-factor FACTOR`, `-j, --jobs N` | `1` | As for `pseudotest` |
 | `--report FILE` | — | Append a YAML report of the run to `FILE` |
-| `--junit FILE` | — | As for `pseudotest` |
+| `--junit FILE`, `--durations N` | — | As for `pseudotest` |
 | `-q, --quiet`, `--color WHEN`, `-v`, `-vv`, `-V` | — | As for `pseudotest` |
 
 Exactly one of `-t`, `-r` and `-R` must be given. As they select the update mode, the timeout and the report only have
@@ -249,9 +256,9 @@ missing or is not a test file, nothing runs and nothing is updated.
 ### `pseudotest-compare`
 
 ```bash
-pseudotest-compare TEST_FILE... -b DIR -c DIR [-m FILE] [-s] [-j N] [-i PATTERN] [--label LABEL] [-p]
-                   [-t TIMEOUT]
-                   [--timeout-factor FACTOR] [-r FILE] [--junit FILE] [-q] [--color WHEN] [-v | -vv]
+pseudotest-compare TEST_FILE... -b DIR -c DIR [-m FILE] [-s] [-j N] [-i PATTERN] [--label LABEL]
+                   [--exclude-label LABEL] [-x] [-p] [-t TIMEOUT] [--timeout-factor FACTOR] [-r FILE]
+                   [--junit FILE] [--durations N] [-q] [--color WHEN] [-v | -vv]
 ```
 
 | Option | Default | Description |
@@ -262,12 +269,13 @@ pseudotest-compare TEST_FILE... -b DIR -c DIR [-m FILE] [-s] [-j N] [-i PATTERN]
 | `-m, --masks FILE` | — | YAML file describing the text, the files and the differences between numbers to ignore, see [Masks file](#masks-file) |
 | `-s, --streams` | off | Compare `stdout` and `stderr` too |
 | `-j, --jobs N` | `1` | Number of test files run at the same time, or `0` for one per processor that the command can use. The messages and the reports are in the order of the test files |
-| `-i, --input PATTERN`, `--label LABEL` | all | As for `pseudotest` |
+| `-i, --input PATTERN`, `--label LABEL`, `--exclude-label LABEL` | all | As for `pseudotest` |
+| `-x, --fail-fast` | off | As for `pseudotest`, after the first input that differs |
 | `-p, --preserve` | off | Keep the working directories, `baseline` and `candidate`, after the run |
 | `-t, --timeout TIMEOUT` | `600` | Timeout of each execution of an input without its own `Timeout`, in seconds: a positive number |
 | `--timeout-factor FACTOR` | `1` | As for `pseudotest` |
 | `-r, --report FILE` | — | Append a YAML report of the comparison to `FILE` |
-| `--junit FILE` | — | As for `pseudotest` |
+| `--junit FILE`, `--durations N` | — | As for `pseudotest`, with the time of both executions |
 | `-q, --quiet`, `--color WHEN`, `-v`, `-vv`, `-V` | — | As for `pseudotest` |
 
 Every file that the inputs leave in the working directory is compared, except `stdout` and `stderr` without `--streams`,
@@ -397,9 +405,9 @@ tests/solver.yaml:
   mappings, and broadcast elements appear under their own names. If two matches of a group have elements with the same
   names, the elements are nested under the names of the matches.
 - A disabled test has `Enabled: false` and no inputs. An input that did not run only has the `reason`, and
-  `Enabled: false` if it is disabled, or `Execution: skip` if an input it needs failed or did not run. The inputs that
-  are not selected with `--input` are absent.
-- A test file stopped by an error, e.g. a mistake in it, has no document.
+  `Enabled: false` if it is disabled, or `Execution: skip` if an input it needs failed or did not run, or after a failure with `--fail-fast`. The inputs that
+  are not selected, with `--input` or `--failed`, are absent.
+- A test file stopped by an error, e.g. a mistake in it, has no document. Neither has one that did not run.
 
 ### JUnit XML report
 
@@ -506,6 +514,10 @@ summary = runner.run(
     labels=["fast"],  # optional labels, of which the test must have one
     check_only=False,  # True to check the test file without running it
     dry_run=False,  # True to show the changes of update_mode without writing them
+    excluded_labels=["slow"],  # optional labels that the test must not have
+    passed_inputs=["case_01.in"],  # optional names of inputs that do not have to run again
+    fail_fast=False,  # True to skip the inputs that come after a failure
+    matches=["Total*"],  # optional names or patterns of the matches and groups that update_mode changes
 )
 
 print(summary.failed_matches, "of", summary.total_matches, "matches failed")
