@@ -62,7 +62,7 @@ class TestSelection:
         assert result.rc == ExitCode.OK
         assert "Input disabled: skipping input" in result.out
         assert "Total matches     :     2" in result.out
-        assert ws.load_report()["Inputs"]["water_2.in"] == {"Enabled": False}
+        assert ws.load_report()["Inputs"]["water_2.in"] == {"Enabled": False, "reason": "Input disabled"}
 
     @pytest.mark.parametrize(
         ("options", "selected"),
@@ -76,7 +76,31 @@ class TestSelection:
         assert ws.run(*options, "-r", str(ws.report)).rc == ExitCode.OK
         assert list(ws.load_report()["Inputs"]) == selected
 
-    def test_no_input_selected(self, ws):
+    @pytest.mark.parametrize(
+        ("options", "selected"),
+        [(["--label", "fast"], "ab"), (["--label", "mpi", "--label", "slow"], "bc"), (["--label=mpi", "-i=3.in"], "b")],
+    )
+    @pytest.mark.parametrize("jobs", ["1", "2"])
+    def test_labels(self, ws, options, selected, jobs):
+        ws.input("3.in")
+        files = [
+            ws.config(f"Name: {name}\nExecutable: mock.py\n{labels}Inputs:\n  3.in:\n", f"{name}.yaml")
+            for name, labels in {
+                **{"a": "Labels: [fast]\n", "b": "Labels: [fast, mpi]\n", "c": "Labels: [slow]\n", "d": ""}
+            }.items()
+        ]
+        result = ws._call(main, [*map(str, files), "-D", str(ws.bin), "-j", jobs, *options])
+        assert result.rc == ExitCode.OK
+        assert result.out.count("No input selected") == 4 - len(selected)
+        for name in "abcd":
+            block = result.out.partition(f"***** {name} *****")[2].partition("*****")[0]
+            assert ("Test Summary" in block) == (name in selected)
+
+    def test_unknown_label(self, ws):
+        result = ws.run("--label", "fast", "--label", "b", "-i", "x")
+        assert result.rc == ExitCode.USAGE
+        assert "No input matches 'x' and is in a test file with the label 'fast' or 'b'" in result.log
+
         result = ws.run("-i", "ammonia*")
         assert result.rc == ExitCode.USAGE
         assert "No input matches 'ammonia*'" in result.log
@@ -556,3 +580,224 @@ class TestOutput:
         assert [child.tag for child in cases[1]] == ["failure"]
         inputs = ws.load_report()["Inputs"]
         assert [entry["reason"] for entry in inputs.values()] == ["failed with exit code 3"] * 2
+
+
+class TestNamedInputs:
+    def test_same_file_with_other_settings(self, ws):
+        ws.executable("#!/bin/sh\ncat $2 > out-$1; ls > files-$1\n")
+        ws.config("""
+            Name: T
+            Executable: mock.py
+            Inputs:
+              one:
+                File: input.txt
+                Arguments: ["1"]
+                Matches: {a: {file: files-1, grep: input.txt, count: 1}}
+              two:
+                File: ./input.txt
+                Arguments: ["2"]
+                Matches: {a: {file: out-2, line: 1, field: 1, value: placeholder}}
+            """)
+        assert ws.run().rc == ExitCode.OK
+        assert "Input file not found" not in ws.run("--check").log
+
+    def test_no_input_file(self, ws):
+        ws.executable("#!/bin/sh\necho $#; cat; ls\n")
+        matches = "a: {file: stdout, line: [1, 2, -1], field: 1, value: [1, stderr, stdout]}"
+        ws.config(f"""
+            Name: T
+            Executable: mock.py
+            InputMethod: none
+            Arguments: [x]
+            Matches: {{{matches}}}
+            Inputs:
+              anything:
+            """)
+        assert ws.run().rc == ExitCode.OK
+        (ws.root / "new").mkdir()
+        (ws.root / "new" / "mock.py").write_bytes((ws.bin / "mock.py").read_bytes())
+        (ws.root / "new" / "mock.py").chmod(0o755)
+        assert ws.compare("--streams").rc == ExitCode.OK
+
+
+class TestConditions:
+    CONFIG = """
+        Name: T
+        Executable: mock.py
+        Inputs:
+          scf: {File: input.txt, Executable: EXECUTABLE}
+          free: {File: input.txt}
+          bands: {File: input.txt, DependsOn: [scf]}
+          dos: {File: input.txt, DependsOn: [free, bands]}
+        """
+
+    @pytest.fixture(autouse=True)
+    def programs(self, ws):
+        ws.mock()
+        ws.mock(name="fails", exit_code=1)
+        (ws.root / "new").mkdir()
+        ws.mock(name="../new/mock.py")
+        ws.mock(name="../new/fails", exit_code=1)
+
+    def test_needed_input_that_failed(self, ws):
+        ws.config(self.CONFIG.replace("EXECUTABLE", "fails"))
+        junit = ws.root / "junit.xml"
+        result = ws.run("-r", str(ws.report), "--junit", str(junit))
+        assert result.rc == ExitCode.TEST_FAILURE
+        assert "Failed executions :     1" in result.out
+        inputs = ws.load_report()["Inputs"]
+        reasons = ["Input 'scf', which it needs, failed", "Input 'bands', which it needs, was skipped"]
+        assert [inputs[name] for name in ("bands", "dos")] == [{"Execution": "skip", "reason": r} for r in reasons]
+        assert inputs["free"]["Execution"] == "pass"
+        skipped = ET.parse(junit).getroot().iter("skipped")
+        assert [element.get("message") for element in skipped] == reasons
+        assert "bands: Input 'scf', which it needs, failed with the baseline: skipping input" in ws.compare().out
+
+    @pytest.mark.parametrize("build", ["bin", "new"])
+    def test_builds_where_only_one_fails(self, ws, build):
+        """The inputs that need another one run with both builds, unless it fails with the baseline."""
+        ws.config(self.CONFIG.replace("EXECUTABLE", "scf.py"))
+        ws.mock(name="scf.py", exit_code=build == "bin")
+        ws.mock(name="../new/scf.py", exit_code=build == "new")
+        result = ws.compare("-r", str(ws.report))
+        assert result.rc == ExitCode.TEST_FAILURE
+        skipped = "bands: Input 'scf', which it needs, failed with the baseline: skipping input"
+        assert (skipped in result.out) == (build == "bin")
+        inputs = ["scf", "free"] if build == "bin" else ["scf", "free", "bands", "dos"]
+        assert list(ws.load_report()["Inputs"]) == inputs
+
+    def test_needed_inputs_are_not_updated(self, ws):
+        ws.mock({"t": "1"})
+        old = "{File: input.txt, Matches: {a: {file: t, line: 1, field: 1, value: 5}}}"
+        ws.config(f"""
+            Name: T
+            Executable: mock.py
+            Inputs:
+              scf: {old}
+              bands: {old.replace("}}}", "}}, DependsOn: [scf]}")}
+            """)
+        ws.update("-R", "-i", "bands")
+        inputs = ws.load_config()["Inputs"]
+        assert [inputs[name]["Matches"]["a"]["value"] for name in ("scf", "bands")] == [5, 1]
+
+    def test_label_of_a_disabled_test(self, ws, monkeypatch):
+        monkeypatch.delenv("X", raising=False)
+        text = self.CONFIG.replace("EXECUTABLE", "mock.py").replace("Inputs:", "Labels: [LABEL]\n        Inputs:")
+        disabled = text.replace("LABEL", "hdf5").replace("Inputs:", "RequiresEnvironment: [X]\n        Inputs:")
+        files = [str(ws.config(disabled, name="a.yaml")), str(ws.config(text, name="b.yaml"))]
+        junit = ws.root / "junit.xml"
+        result = ws._call(main, [*files, "-D", str(ws.bin), "--label", "hdf5", "--junit", str(junit)])
+        assert result.rc == ExitCode.OK
+        skipped = [element.get("message") for element in ET.parse(junit).getroot().iter("skipped")]
+        assert skipped == ["Test disabled, as the environment variable X is not set", "No input selected"]
+
+    def test_needed_inputs_are_selected(self, ws):
+        ws.config(self.CONFIG.replace("EXECUTABLE", "mock.py"))
+        ws.run("-r", str(ws.report), "-i", "bands")
+        assert list(ws.load_report()["Inputs"]) == ["scf", "bands"]
+        ws.run("-r", str(ws.report), "-i", "dos")
+        assert list(ws.load_report()["Inputs"]) == ["scf", "free", "bands", "dos"]
+
+    @pytest.mark.parametrize(
+        ("condition", "value", "enabled"),
+        [("X", None, False), ("X", "", False), ("X", "a", True), ("X=b", "a", False), ("X=b=c", "b=c", True)],
+    )
+    def test_environment(self, ws, monkeypatch, condition, value, enabled):
+        monkeypatch.delenv("X", raising=False)
+        if value is not None:
+            monkeypatch.setenv("X", value)
+        requires = f"RequiresEnvironment: [HOME, {condition}]"
+        text = self.CONFIG.replace("EXECUTABLE", "mock.py")
+        ws.config(text.replace("Executable: mock.py}", f"Executable: mock.py, {requires}}}"))
+        assert ws.run("-r", str(ws.report)).rc == ExitCode.OK
+        entry = ws.load_report()["Inputs"]["scf"]
+        # The other inputs do not run either, without being failures
+        assert ("Execution" in entry) == enabled
+        assert (ws.load_report()["Inputs"]["bands"]["Execution"] == "pass") == enabled
+        ws.config(text.replace("Inputs:", f"{requires}\n        Inputs:"))
+        out = ws.run("-r", str(ws.report)).out
+        expected = "set" if "=" not in condition else "'b'"
+        message = f"Test disabled, as the environment variable X is not {expected}: skipping test"
+        assert (message in out) != enabled
+        assert ws.load_report()["Enabled"] == enabled
+        assert (message in ws.compare().out) != enabled
+
+
+class TestNewMatchTypes:
+    TABLE = "# t E\n0 1.0 (2.5,\n1, -2.5 (3,\n\n2 0.25 (-1e0,\n"
+
+    @pytest.mark.parametrize(
+        ("keys", "calculated"),
+        [
+            ("aggregate: sum, field: 2", "-1.25"),
+            ("aggregate: min, field: 2", "-2.5"),
+            ("aggregate: max, field: 2", "1.0"),
+            ("aggregate: sum, field: 1", "3"),
+            ("aggregate: max, field: -2", "3"),
+        ],
+    )
+    def test_aggregate(self, ws, keys, calculated):
+        ws.mock({"t": self.TABLE})
+        ws.matches(f"a: {{file: t, {keys}, value: {calculated}}}")
+        assert ws.run("-r", str(ws.report)).rc == ExitCode.OK
+        [match_report] = ws.load_report()["Inputs"]["input.txt"]["Matches"].values()
+        assert str(match_report["value"]) == calculated
+
+    def test_fortran_reference(self, ws):
+        ws.mock({"t": self.TABLE})
+        ws.matches("a: {file: t, aggregate: max, field: 2, value: 1.0D+00}")
+        assert ws.run().rc == ExitCode.OK
+
+    def test_precision_of_a_sum(self, ws):
+        """It is that of the value with the fewest digits."""
+        ws.mock({"t": "1.001\n1.0\n"})
+        ws.matches("a: {file: t, aggregate: sum, field: 1, value: 2.0, tol: 0.01}")
+        assert "Effective precision : 0.1" in ws.run().out
+        ws.matches("a: {file: t, aggregate: sum, field: 1, value: 2.0, tol: 0.1}")
+        assert ws.run().rc == ExitCode.OK
+
+    @pytest.mark.parametrize(
+        ("table", "function", "text"),
+        [
+            ("a 1\n2 3\n", "sum", "Field 1 of line 1 of 't' is not a number: 'a'"),
+            ("1\n", "min", "No field 2 in line 1 of 't'"),
+            ("# 1\n", "sum", "No values in 't'"),
+            ("0 1\n0 NaN\n", "min", "Calculated value : NaN"),
+            ("0 inf\n0 -inf\n", "sum", "Calculated value : NaN"),
+            ("0 1e1000000\n0 1e2\n", "sum", "0E+1000000"),
+        ],
+    )
+    def test_aggregate_that_fails(self, ws, table, function, text):
+        ws.mock({"t": table})
+        ws.matches(f"a: {{file: t, aggregate: {function}, field: {1 if 'Field 1' in text else 2}, value: 0}}")
+        result = ws.run()
+        assert result.rc == ExitCode.TEST_FAILURE
+        assert text in result.out
+
+    def test_aggregate_and_inherited_parameters(self, ws):
+        ws.mock({"t": "x 1\nx 2\n"})
+        children = "all: {value: 3}, lines: {grep: x, count: 2}, first: {line: 1, value: 1}"
+        ws.matches(f"total: {{file: t, aggregate: sum, field: 2, {children}}}")
+        assert ws.run().rc == ExitCode.OK
+        ws.matches("a: {file: t, aggregate: sum, field: 2, value: 3, line: 1}")
+        assert "'line' has no effect with 'aggregate'" in ws.run().log
+
+    def test_missing_file(self, ws):
+        ws.executable("#!/bin/sh\nmkdir d; touch d/core; ln -s nowhere d/link\n")
+        ws.matches("a: {directory: [d, d, d, e], file_is_missing: [core, link, x, core]}")
+        result = ws.run("-r", str(ws.report))
+        matches = ws.load_report()["Inputs"]["input.txt"]["Matches"]
+        assert [entry["status"] for entry in matches.values()] == ["fail", "fail", "pass", "pass"]
+        assert "'core' found in 'd'" in result.out
+        ws.update("-R")
+        assert ws.load_matches()["a"]["file_is_missing"] == ["core", "link", "x", "core"]
+        ws.matches("a: {directory: d, file_is_missing: x, from_previous: true}")
+        assert "'from_previous' has no effect with 'file_is_missing'" in ws.run().log
+
+    def test_last_field_of_a_table(self, ws):
+        ws.mock({"t": "9 1.0\n9 2.0\n"})
+        ws.input("ref", "0 1.0\n0 2.0\n")
+        ws.matches("a: {file: t, reference_file: ref, field: -1}")
+        assert ws.run().rc == ExitCode.OK
+        ws.matches("a: {file: t, reference_file: ref, field: -3}")
+        assert "No field -3 in line 1, which has 2" in ws.run().out

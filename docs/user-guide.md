@@ -127,6 +127,62 @@ Inputs:
     Matches: ...
 ```
 
+Without any input file, use `InputMethod: none`: the inputs then only are names for the different runs.
+
+### Running an input file several times
+
+The name of an input is that of its input file. To run the same file with other settings, give the inputs names of your
+own, and the file with `File`:
+
+```yaml
+Name: Parallel runs
+Executable: solver.x
+Matches: ...
+Inputs:
+  water on 1 process:
+    File: water.in
+  water on 4 processes:
+    File: water.in
+    Processors: 4
+```
+
+### Inputs that need another one
+
+The inputs share the working directory, so one can start from the files of a previous one. Say so with `DependsOn`:
+
+```yaml
+Name: Band structure
+Executable: solver.x
+Inputs:
+  scf.in:
+    Matches: ...
+  bands.in:
+    DependsOn: [scf.in]
+    Matches: ...
+```
+
+If the execution of `scf.in` fails, `bands.in` is skipped instead of failing in a confusing way. `-i bands.in` runs
+both, but `pseudotest-update -i bands.in` only changes the matches of `bands.in`.
+
+### Tests that need an optional feature
+
+`RequiresEnvironment` skips a test file or an input, unless all the given environment variables of the command have a
+value, or the given one:
+
+```yaml
+Name: HDF5 output
+Executable: solver.x
+RequiresEnvironment: [HAVE_HDF5]
+Inputs:
+  write.in:
+    Matches: ...
+  double.in:
+    RequiresEnvironment: [PRECISION=double]
+    Matches: ...
+```
+
+Set the variables where the options of the build are known, e.g. in the CI or in the build system.
+
 ### Arguments and environment of the executable
 
 `Arguments` are placed before the input file, and `Environment` adds environment variables to those of the command:
@@ -413,6 +469,20 @@ field 2: 0.71 instead of 0.70 (Difference larger than the tolerance)
 `pseudotest-update` does not change these matches or the reference file. To update it, run the test with `-p` and copy
 the new file from the working directory.
 
+### Sum or extremum of a column
+
+`aggregate` compares the `sum`, the `min` or the `max` of a field of all the lines of a file, except for the empty ones
+and those starting with `#`:
+
+```yaml
+Total charge:
+  file: charges.dat
+  aggregate: sum
+  field: -1            # the last field of each line
+  value: 8.0
+  tol: 1e-4
+```
+
 ### Count matching lines
 
 With `count`, the lines containing the `grep` text are counted. A match has a single reference, so `count` and `value`
@@ -448,6 +518,14 @@ Has summary:
   file_is_present: summary.txt
 ```
 
+or that it is not, e.g. for a crash report:
+
+```yaml
+No core dump:
+  directory: .
+  file_is_missing: core
+```
+
 or count the files directly in a directory (subdirectories are not counted):
 
 ```yaml
@@ -456,7 +534,7 @@ Output count:
   count_files: 5
 ```
 
-Both fail if the directory does not exist.
+`file_is_present` and `count_files` fail if the directory does not exist.
 
 ### Broadcast matches
 
@@ -698,6 +776,7 @@ default), `-r` for a report, `-p` to keep the working directory, and `-v`/`-vv` 
 ```bash
 pseudotest tests/ -D ./bin --jobs 4 --junit results.xml
 pseudotest test.yaml -D ./bin -i 'water_*' -i methane.in
+pseudotest tests/ -D ./bin --label fast
 ```
 
 Several test files are listed with their outcomes at the end. Every `.yaml` and `.yml` file of a directory, and of its
@@ -711,7 +790,10 @@ jobs fit on the machine.
 
 `-i` only runs the inputs whose names match a pattern. To always skip an input, add `Enabled: false` to it. At the top
 of the test file, `Enabled: false` skips the whole file, and an input cannot change that. As the inputs share the
-working directory, one that reads the files of a previous input needs it to run too.
+working directory, one that reads the files of a previous input needs it to run too: see
+[DependsOn](#inputs-that-need-another-one).
+
+`--label` only runs the test files that have this label, given at their top with e.g. `Labels: [fast, mpi]`.
 
 ### Checking test files without running them
 
@@ -798,7 +880,7 @@ mode.
       protected: true
     ```
 
-- `file_is_present` checks.
+- `file_is_present` and `file_is_missing` checks.
 - Matches whose value could not be extracted.
 - Numeric references that the calculated value would replace with `nan` or with text, such as a Fortran overflow `***`.
   A warning is printed instead.
@@ -1011,5 +1093,6 @@ A timeout is reported as `=== case_01.in: timed out after 600 s ===`.
 
 ### Unexpected updates
 
-- Matches with `protected: true` are never changed, and neither are `file_is_present` checks.
+- Matches with `protected: true` are never changed, and neither are `file_is_present` and
+  `file_is_missing` checks.
 - `--tolerance` and `--reference` only change failing matches; `--reference-all` changes all of them.

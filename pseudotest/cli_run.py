@@ -25,6 +25,7 @@ def run_test(test_file: str, args: argparse.Namespace, colors: Colors) -> RunSum
         update_output=args.output,
         inputs=args.inputs,
         check_only=args.check,
+        labels=args.labels,
     )
 
 

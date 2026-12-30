@@ -141,6 +141,7 @@ class ComparisonSummary:
     name: str
     enabled: bool = True
     inputs: list[InputComparison] = field(default_factory=list)
+    skip_reason: str | None = None
 
     @property
     def nothing_ran(self) -> bool:
@@ -321,6 +322,7 @@ class BuildComparator:
         report_file: str | None = None,
         inputs: Sequence[str] = (),
         streams: bool = False,
+        labels: Sequence[str] = (),
     ) -> ComparisonSummary:
         """Compare the two builds on every input of a test.
 
@@ -334,15 +336,18 @@ class BuildComparator:
             report_file: Optional path to write a YAML report
             inputs: Names of the inputs to run, or patterns such as ``"water_*"`` (default: all of them)
             streams: Whether to compare the standard output and error too
+            labels: Labels of which the test must have one to run (default: any test runs)
 
         Returns:
             The summary of the comparison, whose ``exit_code`` is the exit code of the command
         """
-        test_config = open_test(Path(test_file_path), [report_file], self.console)
+        test_config = open_test(Path(test_file_path), [report_file], self.console, labels)
         self.masks = load_masks(Path(masks_file)) if masks_file else []
         self.streams = streams
         self._previous = {}
-        summary = ComparisonSummary(test_config.name, enabled=test_config.enabled)
+        summary = ComparisonSummary(
+            test_config.name, enabled=test_config.enabled, skip_reason=test_config.disabled_reason()
+        )
 
         if summary.enabled:
             test_config.validate()
@@ -355,7 +360,7 @@ class BuildComparator:
                 self._run_inputs(test_config, names, builds, root, timeout, summary)
             self._print_summary(summary)
         else:
-            self.console.info("Test disabled: skipping test")
+            self.console.info(f"{summary.skip_reason}: skipping test")
 
         if report_file:
             _write_report(report_file, test_file_path, summary)
@@ -374,17 +379,24 @@ class BuildComparator:
         self.console.info("Inputs:")
         for side in SIDES:
             (root / side).mkdir()
+        # Inputs whose files can be missing, with the reason
+        skipped: dict[str, str] = {}
         for input_name in names:
             scope = test_config.input_scope(input_name)
-            if not scope.get("Enabled", True):
-                self.console.info(f"{input_name}: input disabled, skipping input", 1)
+            needed = next((name for name in scope.get("DependsOn", []) if name in skipped), None)
+            reason = test_config.disabled_reason(input_name)
+            if needed and not reason:
+                reason = f"Input '{needed}', which it needs, {skipped[needed]}"
+            if reason:
+                self.console.info(f"{input_name}: {reason}: skipping input", 1)
+                skipped[input_name] = "was skipped"
                 continue
             result = InputComparison(input_name, scope.get("ExpectedFailure", False), {})
             for side in SIDES:
                 # Both builds run in the same place, as some programs write the path of their working directory
                 work_dir = (root / side).rename(root / "run")
                 execution = self.executor.execute(
-                    scope, Path(input_name), test_config.directory, builds[side], work_dir, timeout
+                    scope, input_name, test_config.directory, builds[side], work_dir, timeout
                 )
                 result.exit_codes[side] = execution.exit_code
                 result.elapsed += execution.elapsed
@@ -394,6 +406,10 @@ class BuildComparator:
             self._compare_outputs(root, result)
             self._display(result)
             summary.inputs.append(result)
+            # Only depends on the baseline, so that its outputs can be compared with those of another run
+            exit_code = result.exit_codes["baseline"]
+            if exit_code is None or not is_expected_exit(exit_code, result.expected_failure):
+                skipped[input_name] = "failed with the baseline"
 
     def _compare_outputs(self, root: Path, result: InputComparison) -> None:
         """Compare the files of the working directories, and add their differences to *result*.
@@ -433,8 +449,9 @@ class BuildComparator:
         # The next inputs must not see the copy of this one
         for side in SIDES:
             make_writable(root / side)
-            (root / side / files.input_name).unlink(missing_ok=True)
-        current.pop(files.input_name, None)
+            if files.input_name:
+                (root / side / files.input_name).unlink(missing_ok=True)
+        current.pop(files.input_name or "", None)
         self._previous = current
 
     def _display(self, result: InputComparison) -> None:

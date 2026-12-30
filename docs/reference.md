@@ -16,12 +16,16 @@ an error where a bool is expected.
 |---|---|---|---|---|
 | `Name` | top | string | required | Name of the test, printed as a header and written to the report |
 | `Enabled` | both | bool | `true` | `false` skips the whole test file, which then passes, or only an input. It is not a default for the inputs: they cannot enable a disabled test file |
+| `Labels` | top | list of strings | `[]` | Labels of the test file, to select it with `--label` |
 | `Plugins` | top | list of strings | `[]` | Python files, relative to the directory of the test file, that register new match types, see [Match types of your own](user-guide.md#match-types-of-your-own) |
-| `Inputs` | top | mapping | required | Input files, relative to the directory of the test file, at least one, each with its parameters (which may be empty). They run in the order they are listed |
+| `Inputs` | top | mapping | required | Inputs, at least one, each with its parameters (which may be empty). They run in the order they are listed. The name of an input is that of its input file, relative to the directory of the test file, unless it has a `File` or the `InputMethod` is `none` |
+| `File` | input | string | name of the input | Input file, relative to the directory of the test file. Several inputs can have the same one |
+| `DependsOn` | input | list of strings | `[]` | Names of inputs, which must come before this one. If the execution of one of them failed, or if it did not run, this input is skipped, which is not a failure in itself. With `pseudotest-compare`, only the executions with the baseline count. Selecting an input with `--input` also selects those it needs |
+| `RequiresEnvironment` | both | list of strings | `[]` | Environment variables of the command, `NAME`, which must have a value, or `NAME=value`, which must have this one. Otherwise, as with `Enabled: false`, the test file or the input is skipped. The conditions of the test file and of the input must all be met |
 | `Executable` | both | string | required | Executable looked up in the `-D/--directory` directory, or without the option in the current directory and in those of `PATH`; an absolute path is used as is |
 | `Arguments` | both | list of strings or ints | `[]` | Arguments of the executable, as written, always before the input file |
 | `Environment` | both | mapping of strings or ints | `{}` | Environment variables of the executable, added to those of the command |
-| `InputMethod` | both | `argument`, `stdin` or `rename` | `argument` | How the executable receives the input file, see [Input methods](#input-methods) |
+| `InputMethod` | both | `argument`, `stdin`, `rename` or `none` | `argument` | How the executable receives the input file, see [Input methods](#input-methods) |
 | `RenameTo` | both | string | — | Name the input file is copied to, without a directory; required with `InputMethod: rename`, and an error without it |
 | `ExtraFiles` | both | list of strings | `[]` | Files, directories, or patterns such as `basis/*.gbs`, relative to the directory of the test file, copied into the working directory before the input runs. Directories are copied with their contents, including the targets of symbolic links. Two different files cannot have the same name there, nor be called `stdout` or `stderr`. In a pattern, `*` does not match the files starting with a dot, and `**` is the same as `*`. The files are copied again before each input |
 | `Processors` | both | int | `1` | Number of MPI processes; used only when `MPIEXEC` is set, although the report always gives it |
@@ -38,6 +42,7 @@ The value of an input replaces the top-level one as a whole, also for lists and 
 | `argument` | `solver.x case_01.in`, or `solver.x --fast -i case_01.in` with `Arguments: [--fast, -i]` |
 | `stdin` | `solver.x < case_01.in` |
 | `rename` | `solver.x`, with the input copied to the `RenameTo` name |
+| `none` | `solver.x`, without any input file |
 
 With `MPIEXEC` set, the command is prefixed by the launcher, see [Environment variables](#environment-variables).
 
@@ -54,8 +59,9 @@ which can override them. Any other match is a *leaf* and is evaluated; it can on
 | `regex` | content matches | Python regular expression to search for, instead of `grep`. Without `field`, `column` or `field_re`, the text matched by its first group is the value |
 | `occurrence` | content matches with `grep` or `regex` | Which of the lines containing the text is selected: 1-based, or counted from the end when negative (`-1` is the last one). The default is `1` |
 | `line` | content matches | Without `grep` or `regex`: 1-based line number, or counted from the end when negative (`-1` is the last line); `0` is an error. With them: offset from the line they select (`0` is that line, `1` the next one, `-1` the previous one) |
-| `field` | content and table matches | 1-based field of the selected line, or the only one compared in a table; fields are separated by whitespace or commas |
+| `field` | content and table matches | Field of the selected line, or the only one compared in a table: 1-based, or counted from the end when negative (`-1` is the last one); fields are separated by whitespace or commas |
 | `column` | content matches | 1-based character position in the selected line; the first token from there is extracted. The match fails if a number starts before that position and goes on after it |
+| `aggregate` | content matches | `sum`, `min` or `max` of the `field` of all the lines of the file, except for the empty ones and those starting with `#`. The lines are not selected in any other way, and `value` must be a number |
 | `field_re`, `field_im` | content matches | Fields holding the real and imaginary parts of a complex number, whose magnitude `sqrt(re² + im²)` is compared. They can be in parentheses, as in `(1.0,2.0)`, which `field` ignores too when `value` is a number |
 | `value` | content matches | Reference value: a number, a string or a bool |
 | `count` | content matches with `grep` or `regex` | Reference number of lines containing the text |
@@ -63,6 +69,7 @@ which can override them. Any other match is a *leaf* and is evaluated; it can on
 | `size` | file matches | Reference size of the file, in bytes |
 | `count_files` | directory matches | Reference number of files directly in the directory (subdirectories are not counted) |
 | `file_is_present` | directory matches | Name of a file that must be in the directory |
+| `file_is_missing` | directory matches | Name of a file that must not be in the directory, whichever input or copy put it there |
 | `tol` | numeric comparisons | Absolute tolerance: the match passes when `abs(calculated - reference) <= tol` |
 | `rtol` | numeric comparisons | Tolerance relative to the reference: with both, the larger of `tol` and `rtol * abs(reference)` is used |
 | `protected` | all matches | `true` prevents `pseudotest-update` from changing the match |
@@ -74,30 +81,32 @@ once per element, and all the lists must have the same length. The elements are 
 `name[0]`, `name[1]`, ... without one; the only element of lists of length one is then called `name`. The elements of a
 match cannot have the same name, but those of different matches can.
 
-A match has only one reference parameter, `value`, `count`, `size`, `reference_file`, `count_files` or
-`file_is_present`, including the inherited ones, and `value` needs exactly one of `field`, `column`, or `field_re` with
-`field_im`, unless `regex` has a group.
+A match has only one reference parameter, `value`, `count`, `size`, `reference_file`, `count_files`,
+`file_is_present` or `file_is_missing`, including the inherited ones, and `value` needs exactly one of `field`,
+`column`, or `field_re` with `field_im`, unless `regex` has a group.
 
 The parameters of a match replace the inherited ones that do the same thing: `file` and `directory` replace each other,
 `grep` and `regex` too, and so do `field`, `column`, `field_re` with `field_im`, and a `regex` with a group. In such a
-group, use `(?:...)` for the parentheses that do not contain the value. This does not apply to the parameters of a
+group, use `(?:...)` for the parentheses that do not contain the value. An inherited `aggregate` is ignored by a match
+that has another way to select a line or a value, or another reference. This does not apply to the parameters of a
 nested group, only to those of a match.
 
 A parameter written in the match itself, and not inherited, must have an effect: `field` is an error with `count`, and
-`tol` with `file_is_present` or when `value` is not a number.
+`tol` with `file_is_present`, `file_is_missing` or when `value` is not a number.
 
 ### How a match is evaluated
 
-1. With `directory`, a directory match: `file_is_present` or `count_files`.
+1. With `directory`, a directory match: `file_is_present`, `file_is_missing` or `count_files`.
 2. With `file` and `size`, a file size match.
 3. With `file` and `reference_file`, a table match: the two files must have the same number of lines, with the same
    number of fields, and each value, or only those of `field`, is compared with the reference one. Empty lines, those
    starting with `#`, and the parentheses of complex numbers are ignored. A reference file without values is an error.
 4. With `file`, a content match: with `count`, the lines containing `grep` or matching `regex` are counted. Otherwise a
    line is selected with `grep` or `regex`, `occurrence` and `line`, and a value is extracted from it with `field`,
-   `column`, `field_re`/`field_im`, or the first group of `regex`. It is compared with `value`.
+   `column`, `field_re`/`field_im`, or the first group of `regex`. It is compared with `value`. With `aggregate`, the
+   value is computed from the `field` of all the lines instead.
 
-A match fails when its value cannot be extracted: the file or directory does not exist, `grep` is not found, or the
+A match fails when its value cannot be extracted: the file or directory does not exist, except for `file_is_missing`, `grep` is not found, or the
 line, field or column is out of range. It also fails when the `file`, or the file of `file_is_present`, was written by a
 previous input or copied from `ExtraFiles`, and not changed by this one, unless `from_previous` is `true`. The output
 gives the reason.
@@ -112,7 +121,8 @@ gives the reason.
 - Without `tol` or `rtol`, numbers must be equal. With them, the tolerance must not be smaller than the precision of the
   calculated value as printed (`0.01` for `1.23`, `1e-6` for `1.234567E+00`), otherwise the match fails as an
   unreliable comparison. A zero printed in scientific notation, `inf`, `nan`, and an integer compared with an integer
-  are exact. The precision of a complex magnitude is the coarser one of its two parts. Differences are computed in
+  are exact. The precision of a complex magnitude is the coarser one of its two parts, and that of a sum the coarsest
+  one of its terms. Differences are computed in
   decimal arithmetic: `1.1` and `1.0` match with `tol: 0.1`.
 - In a table match, equal numbers match even if the tolerance is smaller than their precision.
 - Otherwise, the values are compared as strings.
@@ -126,7 +136,7 @@ gives the reason.
 | `size` | file | sets `tol` | replaces `size` |
 | `count_files` | directory | sets `tol` | replaces `count_files` |
 | `reference_file` | table | never | never |
-| `file_is_present` | directory | never | never |
+| `file_is_present`, `file_is_missing` | directory | never | never |
 
 `pseudotest-update` never changes a match that is `protected` (also when inherited from a group), a match whose value
 could not be extracted, or a numeric reference that the calculated value would replace with `nan` or with text, such as
@@ -164,8 +174,8 @@ the match fail; `-vv` shows its traceback. An exception in the predicate is a us
 ### `pseudotest`
 
 ```bash
-pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [-p] [-t TIMEOUT] [--timeout-factor FACTOR] [-j N] [--check]
-           [-r FILE] [--junit FILE] [-q] [--color WHEN] [-v | -vv]
+pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [--label LABEL] [-p] [-t TIMEOUT] [--timeout-factor FACTOR]
+           [-j N] [--check] [-r FILE] [--junit FILE] [-q] [--color WHEN] [-v | -vv]
 ```
 
 `python -m pseudotest` runs the same command.
@@ -174,7 +184,8 @@ pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [-p] [-t TIMEOUT] [--timeout
 |---|---|---|
 | `TEST_FILE` | — | YAML test files to run, or directories, of which every `.yaml` and `.yml` file is run, including those of the subdirectories. A file given twice is run once |
 | `-D, --directory DIRECTORY` | — | Directory containing the executables. Without it, they are looked up in the current directory, and then in those of `PATH` |
-| `-i, --input PATTERN` | all | Only run the inputs whose name matches `PATTERN`, in which `*`, `?` and `[abc]` have their usual meaning; the exact name of an input only matches this input. It can be repeated. It is an error if no input of any test file matches, whether or not other test files are disabled |
+| `-i, --input PATTERN` | all | Only run the inputs whose name matches `PATTERN`, in which `*`, `?` and `[abc]` have their usual meaning; the exact name of an input only matches this input. It can be repeated. The inputs that the selected ones need, with `DependsOn`, run too, but `pseudotest-update` does not change their matches. It is an error if no input of any test file matches, whether or not other test files are disabled |
+| `--label LABEL` | all | Only run the test files that have `LABEL` in their `Labels`. It can be repeated, for the files that have any of the labels. It is an error if there is none |
 | `-p, --preserve` | off | Keep the working directory after the run |
 | `-t, --timeout TIMEOUT` | `600` | Timeout of each input without its own `Timeout`, in seconds: a positive number |
 | `--timeout-factor FACTOR` | `1` | Multiply all the timeouts by a positive number, including the `Timeout` of the inputs |
@@ -190,8 +201,8 @@ pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [-p] [-t TIMEOUT] [--timeout
 ### `pseudotest-update`
 
 ```bash
-pseudotest-update TEST_FILE... (-t | -r | -R) [-D DIRECTORY] [-i PATTERN] [-o FILE] [-p] [--timeout TIMEOUT]
-                  [--timeout-factor FACTOR] [-j N] [--report FILE] [--junit FILE] [-q]
+pseudotest-update TEST_FILE... (-t | -r | -R) [-D DIRECTORY] [-i PATTERN] [--label LABEL] [-o FILE] [-p]
+                  [--timeout TIMEOUT] [--timeout-factor FACTOR] [-j N] [--report FILE] [--junit FILE] [-q]
                   [--color WHEN] [-v | -vv]
 ```
 
@@ -202,7 +213,7 @@ pseudotest-update TEST_FILE... (-t | -r | -R) [-D DIRECTORY] [-i PATTERN] [-o FI
 | `-r, --reference` | — | Replace the reference values of failing matches with the calculated values |
 | `-R, --reference-all` | — | Replace the reference values of all matches, passing or failing, with the calculated values |
 | `-D, --directory DIRECTORY` | — | As for `pseudotest` |
-| `-i, --input PATTERN` | all | As for `pseudotest` |
+| `-i, --input PATTERN`, `--label LABEL` | all | As for `pseudotest` |
 | `-o, --output FILE` | — | Write the updated test file to `FILE` instead of overwriting `TEST_FILE`, which must then be a single file |
 | `-p, --preserve` | off | Keep the working directory after the run |
 | `--timeout TIMEOUT` | `600` | Timeout of each input without its own `Timeout`, in seconds: a positive number |
@@ -217,7 +228,8 @@ long options, `--timeout` and `--report`, which are `-t` and `-r` for `pseudotes
 ### `pseudotest-compare`
 
 ```bash
-pseudotest-compare TEST_FILE... -b DIR -c DIR [-m FILE] [-s] [-j N] [-i PATTERN] [-p] [-t TIMEOUT]
+pseudotest-compare TEST_FILE... -b DIR -c DIR [-m FILE] [-s] [-j N] [-i PATTERN] [--label LABEL] [-p]
+                   [-t TIMEOUT]
                    [--timeout-factor FACTOR] [-r FILE] [--junit FILE] [-q] [--color WHEN] [-v | -vv]
 ```
 
@@ -229,7 +241,7 @@ pseudotest-compare TEST_FILE... -b DIR -c DIR [-m FILE] [-s] [-j N] [-i PATTERN]
 | `-m, --masks FILE` | — | YAML file describing the text to ignore, see [Masks file](#masks-file) |
 | `-s, --streams` | off | Compare `stdout` and `stderr` too |
 | `-j, --jobs N` | `1` | Number of test files run at the same time, or `0` for one per processor that the command can use. The messages and the reports are in the order of the test files |
-| `-i, --input PATTERN` | all | As for `pseudotest` |
+| `-i, --input PATTERN`, `--label LABEL` | all | As for `pseudotest` |
 | `-p, --preserve` | off | Keep the working directories, `baseline` and `candidate`, after the run |
 | `-t, --timeout TIMEOUT` | `600` | Timeout of each execution of an input without its own `Timeout`, in seconds: a positive number |
 | `--timeout-factor FACTOR` | `1` | As for `pseudotest` |
@@ -355,7 +367,8 @@ tests/solver.yaml:
   value. Then come the `status` of the match, `pass` or `fail`, and the `reason` of a failure. Groups are nested
   mappings, and broadcast elements appear under their own names. If two matches of a group have elements with the same
   names, the elements are nested under the names of the matches.
-- A disabled test has `Enabled: false` and no inputs. A disabled input only has `Enabled: false`, and the inputs that
+- A disabled test has `Enabled: false` and no inputs. An input that did not run only has the `reason`, and
+  `Enabled: false` if it is disabled, or `Execution: skip` if an input it needs failed or did not run. The inputs that
   are not selected with `--input` are absent.
 - A test file stopped by an error, e.g. a mistake in it, has no document.
 
@@ -363,7 +376,7 @@ tests/solver.yaml:
 
 With `--junit FILE`, `FILE` has a `testsuite` for each test file. Each input has a `testcase` called `Execution`, with
 its time, and one for each match, called after its groups, e.g. `results > energy`. Its `classname` is the test file
-followed by the input. A failed case has a `failure` with the reason, a disabled test or input, and a test file without
+followed by the input. A failed case has a `failure` with the reason, a disabled test or an input that did not run, and a test file without
 any selected input, a `skipped`, and a test file that could not be run an `error`. A failed execution also has its
 standard output and error, or their last 100,000 characters, in `system-out` and `system-err`.
 
@@ -454,6 +467,7 @@ summary = runner.run(
     update_mode=None,  # None, or an UpdateMode, e.g. UpdateMode.TOLERANCE, or its value, e.g. "tolerance"
     update_output=None,  # optional path for the updated test file
     inputs=["case_*"],  # optional names or patterns of the inputs to run
+    labels=["fast"],  # optional labels, of which the test must have one
     check_only=False,  # True to check the test file without running it
 )
 
@@ -470,7 +484,7 @@ for result in summary.match_results:
 | `name`, `enabled` | Name of the test, and whether it is enabled; a disabled test is not run |
 | `failed_executions` | Number of inputs whose execution failed |
 | `match_results` | `MatchResult` of each evaluated match, in order: `name`, `passed`, `status`, `calculated`, `reference`, `reference_key`, `tolerance`, `difference`, `precision`, `reason` and `groups` |
-| `inputs` | `InputResult` of each selected input, in order: `name`, `enabled`, `passed_execution`, `execution_error`, `elapsed`, `match_results`, and `stdout` and `stderr` if the execution failed |
+| `inputs` | `InputResult` of each selected input, in order: `name`, `enabled`, `passed_execution`, `execution_error`, `skip_reason`, `elapsed`, `match_results`, and `stdout` and `stderr` if the execution failed |
 | `total_matches`, `failed_matches` | Numbers of evaluated and of failed matches |
 | `passed`, `exit_code` | Whether all executions and matches passed, and the corresponding exit code, `0` or `1` |
 | `updated_file` | Test file written by an update, if any |

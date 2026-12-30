@@ -67,7 +67,7 @@ def suite_xml(path: str, summary: RunSummary | ComparisonSummary) -> str:
     """Return the test suite of a test file that was run."""
     suite = ET.Element("testsuite", name=_clean(path))
     if not summary.enabled:
-        _add_case(suite, path, summary.name, "skipped", "Test disabled")
+        _add_case(suite, path, summary.name, "skipped", summary.skip_reason)
     elif isinstance(summary, ComparisonSummary):
         for comparison in summary.inputs:
             details = comparison.details()
@@ -95,8 +95,8 @@ def _with_counts(suite: ET.Element, elapsed: float = 0.0) -> ET.Element:
 
 def _add_input(suite: ET.Element, class_name: str, result: InputResult) -> None:
     """Add the test cases of an input: its execution and its matches."""
-    if not result.enabled:
-        _add_case(suite, class_name, "Execution", "skipped", "Input disabled")
+    if result.skip_reason:
+        _add_case(suite, class_name, "Execution", "skipped", result.skip_reason)
         return
     case = _add_case(
         suite, class_name, "Execution", None if result.passed_execution else "failure", result.execution_error

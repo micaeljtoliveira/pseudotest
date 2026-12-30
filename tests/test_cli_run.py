@@ -32,6 +32,7 @@ class TestMain:
             update_output=None,
             inputs=[],
             check_only=False,
+            labels=[],
         )
 
     def test_short_options(self):
@@ -55,6 +56,7 @@ class TestMain:
             update_output=None,
             inputs=[],
             check_only=False,
+            labels=[],
         )
 
 

@@ -16,7 +16,7 @@ from typing import Any
 from pseudotest.config import write_file, yaml
 from pseudotest.config_updater import cast_like
 from pseudotest.matchers import internal_keys, reserved_keys
-from pseudotest.results import MatchResult
+from pseudotest.results import InputResult, MatchResult
 
 
 class ReportWriter:
@@ -71,11 +71,18 @@ class ReportWriter:
         return entry
 
     @staticmethod
+    def build_skipped_entry(result: InputResult) -> dict[str, Any]:
+        """Build the report dict of an input that was not run."""
+        entry = {"Enabled": False} if not result.enabled else {"Execution": "skip"}
+        return entry | {"reason": result.skip_reason}
+
+    @staticmethod
     def write(
         report_file: str,
         test_file_path: str,
         test_config_data: dict[str, Any],
         report_inputs: dict[str, Any],
+        enabled: bool | None = None,
     ) -> None:
         """Serialise the full report to *report_file*.
 
@@ -84,12 +91,13 @@ class ReportWriter:
             test_file_path: Original test file path as passed on the CLI.
             test_config_data: Parsed top-level test configuration dict.
             report_inputs: Per-input result dicts keyed by input filename.
+            enabled: Whether the test is enabled (default: as in its configuration).
         """
         test_file_key = test_file_path.removeprefix("./")
         report = {
             test_file_key: {
                 "Name": test_config_data["Name"],
-                "Enabled": test_config_data.get("Enabled", True),
+                "Enabled": test_config_data.get("Enabled", True) if enabled is None else enabled,
                 "Executable": test_config_data.get("Executable", ""),
                 "Inputs": report_inputs,
             }
