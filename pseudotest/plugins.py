@@ -2,7 +2,6 @@
 
 import importlib
 import importlib.util
-import re
 import sys
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -10,8 +9,7 @@ from pathlib import Path
 
 from pseudotest.exceptions import Interrupted, UsageError
 from pseudotest.matchers import PLUGIN_PREFIX, preserve_registry, registering_modules
-
-_MODULE = re.compile(r"[^\W\d]\w*(\.[^\W\d]\w*)*")
+from pseudotest.schema import is_module_name
 
 
 @contextmanager
@@ -34,7 +32,7 @@ def load_plugins(names: Iterable[str], directory: Path) -> Iterator[None]:
         try:
             for name in names:
                 file = directory / name
-                if _MODULE.fullmatch(name) and file.suffix != ".py" and not file.is_file():
+                if is_module_name(name, directory):
                     modules.add(name)
                     _import_module(name)
                 else:

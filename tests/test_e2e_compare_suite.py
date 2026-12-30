@@ -105,13 +105,19 @@ def test_file_given_with_two_paths(ws, suite, monkeypatch):
 def test_other_files_of_a_directory(ws, suite):
     """Only the files that are meant as test files are run, with their mistakes."""
     hidden = [".hidden.yaml", ".git/test.yaml", "a/.b/c/test.yaml"]
-    others = ["masks.yaml", "list.yml", "empty.yaml", "nested.yaml", "report.yaml"]
+    others = ["masks.yaml", "list.yml", "empty.yaml", "nested.yaml", "report.yaml", "typo.yaml"]
     for name in hidden:
         ws.input(f"suite/{name}", "Name: Hidden\n")
-    for name, content in zip(others, ["masks: []\n", "- Name\n", "", "a: {Name: b}\n", REPORT], strict=True):
+    for name, content in zip(
+        others, ["masks: []\n", "- Name\n", "", "a: {Name: b}\n", REPORT, "Executable: x\nTimout: 1\n"], strict=True
+    ):
         ws.input(f"suite/{name}", content)
     for name, content in [
-        ("no_name.yaml", "Executable: x\n"),
+        ("no_name.yaml", "Executable: x\nInputs: {a: }\n"),
+        (
+            "defaults.yaml",
+            "---\n# Shared\nExecutable: x\nx-energy: &e\n  tol: 1\nLabels:\n- a\nEnvironment: {\n  A: b\n}\n",
+        ),
         ("quotes.yaml", '"Inputs": {}\n'),
         ("bad.yaml", "Name: [\n"),
         ("flow.yaml", "{Name: A}\n"),

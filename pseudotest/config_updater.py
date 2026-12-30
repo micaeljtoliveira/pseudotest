@@ -282,8 +282,8 @@ class MatchUpdater:
         for index, result in enumerate(results):
             if not self._is_selected(path, result.name):
                 continue
-            # Skip protected matches, extraction failures and non-updatable references
-            if result.params.get("protected") or result.calculated is None or result.reference_key in fixed_keys:
+            # Skip protected matches, known and extraction failures, and non-updatable references
+            if _is_kept(result) or result.calculated is None or result.reference_key in fixed_keys:
                 continue
             if self.mode is UpdateMode.TOLERANCE:
                 self.modified |= self._update_tolerance(match_def, index, results)
@@ -318,7 +318,7 @@ class MatchUpdater:
         """
         for result in results:
             params = result.params
-            if self.mode is UpdateMode.TOLERANCE or not is_table_match(result.name, params) or params.get("protected"):
+            if self.mode is UpdateMode.TOLERANCE or not is_table_match(result.name, params) or _is_kept(result):
                 continue
             file, reference = work_dir / params["file"], test_dir / params["reference_file"]
             if not file.is_file() or (left_files and is_left_over(params, work_dir, left_files)):
@@ -474,6 +474,11 @@ class MatchUpdater:
 def _match_names(path: Sequence[str], element: str) -> set[str]:
     """Return the names by which a match can be selected: its own ones, those of its groups, and its whole path."""
     return {*path, element, " > ".join(path), " > ".join([*path[:-1], element])}
+
+
+def _is_kept(result: MatchResult) -> bool:
+    """Whether a match must stay as it is."""
+    return bool(result.params.get("protected")) or result.status == "known failure"
 
 
 def _read_text(file: Path) -> str:

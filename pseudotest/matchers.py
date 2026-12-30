@@ -40,7 +40,7 @@ from pseudotest.comparator import (
 from pseudotest.exceptions import CliError, ExtractionError, Interrupted, UsageError
 from pseudotest.left_files import LeftFiles
 from pseudotest.results import MatchResult
-from pseudotest.schema import check_match_parameters, drop_overridden
+from pseudotest.schema import MATCH_PARAMETERS, check_match_parameters, drop_overridden
 from pseudotest.tables import Row, TableFormat, find_table_difference, read_rows
 from pseudotest.value_extractors import (
     extract_column_from_line,
@@ -114,7 +114,7 @@ _REGISTERED_TYPES: list[MatchType] = []
 _BUILTIN_TYPES: list[MatchType] = []
 
 # Parameters of all the types, of which the last one is internal
-_COMMON_KEYS = frozenset({"tol", "rtol", "protected", "from_previous", "match"})
+_COMMON_KEYS = frozenset({"tol", "rtol", "protected", "known_failure", "from_previous", "match"})
 _COMMON_INTERNAL_KEYS = frozenset({"match"})
 
 
@@ -635,6 +635,9 @@ def check_parameters(params: ChainMap[str, Any], path: str, own_keys: Collection
         UsageError: If no match type accepts the parameters, or they are invalid
     """
     match_type = find_match_type(path, params)
+    known_failure = MATCH_PARAMETERS["known_failure"]
+    if not known_failure.accepts(params.get("known_failure")):
+        raise UsageError(f"Match '{path}': 'known_failure' must be {known_failure.description}")
     if match_type.module is None:
         params = drop_overridden(params, own_keys)
         # A 'file' instead of an inherited 'directory' changes the type

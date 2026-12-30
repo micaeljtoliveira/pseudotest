@@ -1,6 +1,7 @@
 """Test configuration loading and parameter broadcasting for pseudotest."""
 
 import difflib
+import glob
 import io
 import logging
 import os
@@ -19,7 +20,7 @@ from ruamel.yaml.scalarfloat import ScalarFloat
 from ruamel.yaml.scalarint import BinaryInt, HexCapsInt, HexInt, OctalInt, ScalarInt
 
 from pseudotest.exceptions import CliError, NoInputError, UsageError
-from pseudotest.schema import INPUT_KEYS, TOP_LEVEL_KEYS, check_keys
+from pseudotest.schema import DEFAULT_KEYS, INPUT_KEYS, TEST_FILE_KEYS, TOP_LEVEL_KEYS, check_keys, is_module_name
 
 
 class _Constructor(RoundTripConstructor):
@@ -76,8 +77,11 @@ def _make_yaml() -> YAML:
 yaml = _make_yaml()
 
 # Any of these keys tells a test file from the other YAML files of a directory
-_TEST_FILE_KEYS = {"Name", "Executable", "Inputs"}
+_TEST_FILE_KEYS = {"Name", "Inputs"}
 _TEST_FILE_KEY = re.compile(rf"""^["']?({"|".join(sorted(_TEST_FILE_KEYS))})["']?\s*:""", re.MULTILINE)
+# Lines of a file with default keys, which is not a mistake
+_DEFAULTS_KEY = re.compile(rf"({'|'.join(DEFAULT_KEYS)})\s*:")
+_DEFAULTS_LINE = re.compile(rf"{_DEFAULTS_KEY.pattern}|x-|[\s#\]}}-]|\.\.\.|$")
 
 
 def load_yaml(file: Path, description: str) -> tuple[str, Any]:
@@ -158,6 +162,8 @@ class TestConfig:
     def __init__(self) -> None:
         """Initialize a new TestConfig instance"""
         self.data: dict[str, Any] = {}
+        # Top-level keys that come from other files
+        self.defaults: dict[str, Any] = {}
         # Directory containing the test file, to which the other files are relative
         self.directory = Path()
         self._text = ""
@@ -175,7 +181,13 @@ class TestConfig:
             raise UsageError(f"Test file {file} has no 'Name'")
         check_keys(data, TOP_LEVEL_KEYS, f"test file {file}")
         self.data = data
+        self.defaults = _load_defaults(data, file)
         self.directory = file.resolve().parent
+
+    @property
+    def settings(self) -> ChainMap[str, Any]:
+        """Top-level keys, including those that only the files of 'Defaults' have"""
+        return ChainMap(self.data, self.defaults)
 
     @property
     def name(self) -> Any:
@@ -189,7 +201,7 @@ class TestConfig:
 
     def disabled_reason(self, input_name: str | None = None) -> str | None:
         """Return why the test, or one of its inputs, does not run, or None if it does"""
-        what, keys = ("Test", self.data) if input_name is None else ("Input", self.data["Inputs"][input_name] or {})
+        what, keys = ("Test", self.settings) if input_name is None else ("Input", self.data["Inputs"][input_name] or {})
         if not keys.get("Enabled", True):
             return f"{what} disabled"
         for condition in keys.get("RequiresEnvironment", []):
@@ -205,7 +217,7 @@ class TestConfig:
         Raises:
             NoInputError: If it does not
         """
-        own_labels = self.data.get("Labels", [])
+        own_labels = self.settings.get("Labels", [])
         if labels and not set(labels).intersection(own_labels):
             raise NoInputError("The test has none of the selected labels")
         if set(excluded).intersection(own_labels):
@@ -259,7 +271,7 @@ class TestConfig:
 
         input_cfg = self.data["Inputs"].get(input_name) or {}
 
-        return ChainMap(input_cfg, self.data)
+        return ChainMap(input_cfg, self.data, self.defaults)
 
     def select_inputs(
         self, patterns: Sequence[str] = (), needed: bool = True, passed: Collection[str] = ()
@@ -333,6 +345,41 @@ class TestConfig:
         return "\r\n" in self._text and not re.search(r"\r(?!\n)|(?<!\r)\n", self._text)
 
 
+def _load_defaults(data: Mapping[str, Any], test_file: Path) -> dict[str, Any]:
+    """Return the keys that a test file takes from the file of its 'Defaults', which can have 'Defaults' too
+
+    Raises:
+        UsageError: If one of the files is missing or not valid
+    """
+    defaults: dict[str, Any] = {}
+    files = [test_file.resolve()]
+    while "Defaults" in data:
+        file = (files[-1].parent / data["Defaults"]).resolve()
+        if file in files:
+            raise UsageError(f"The 'Defaults' of {files[-1]} refer to {file}, which uses them")
+        files.append(file)
+        _, data = load_yaml(file, "defaults file")
+        if not isinstance(data, Mapping):
+            raise UsageError(f"Defaults file {file} must contain a mapping of test parameters")
+        for key in TEST_FILE_KEYS:
+            if key in data:
+                raise UsageError(f"'{key}' can only be in a test file, and not in the defaults file {file}")
+        check_keys(data, DEFAULT_KEYS, f"defaults file {file}")
+        defaults = {key: _from_directory(key, value, file.parent) for key, value in data.items()} | defaults
+    return defaults
+
+
+def _from_directory(key: str, value: Any, directory: Path) -> Any:
+    """Return the value of a key, in which the files relative to a directory have absolute paths"""
+    if key == "Plugins":
+        return [name if is_module_name(name, directory) else str(directory / name) for name in value]
+    if key == "ExtraFiles":
+        # Only the names written in the file are patterns
+        parent = glob.escape(str(directory)) if glob.has_magic(str(directory)) else directory
+        return [str(Path(parent, name)) for name in value]
+    return value
+
+
 def text_changes(file: Path, old: str, new: str) -> str:
     """Return the differences between two versions of a file, in the unified format"""
     # These lines keep their endings, which can be the only change
@@ -379,6 +426,12 @@ def _is_test_file(file: Path) -> bool:
     return isinstance(content, Mapping) and not _TEST_FILE_KEYS.isdisjoint(content)
 
 
+def _has_defaults(file: Path) -> bool:
+    """Whether a YAML file only seems to have keys that test files can take from it"""
+    lines = file.read_text(encoding="utf-8").splitlines()
+    return any(map(_DEFAULTS_KEY.match, lines)) and all(map(_DEFAULTS_LINE.match, lines))
+
+
 def _files_of_directory(directory: Path) -> Iterator[Path]:
     """Yield the YAML files of a directory that are not hidden, in the order of their names"""
     for file in sorted(directory.rglob("*")):
@@ -391,7 +444,8 @@ def find_test_files(paths: Sequence[str]) -> list[str]:
     """Return the test files given on the command line, with each directory replaced by the test files it contains
 
     The files of a directory, and of its subdirectories, are in the order of their names. A file is only returned once,
-    with the first of its paths. The YAML files of a directory that are not test files are skipped, with a warning.
+    with the first of its paths. The YAML files of a directory that are not test files are skipped, with a warning,
+    unless they only have default keys.
 
     Raises:
         UsageError: If a directory has no test file
@@ -413,8 +467,8 @@ def find_test_files(paths: Sequence[str]) -> list[str]:
             raise UsageError(f"No test file in directory: {path}")
     for resolved, file in skipped.items():
         # One that is also named on the command line is run
-        if resolved not in files:
-            logging.warning(f"Skipping {file}, which is not a test file: it has no Name, Executable or Inputs")
+        if resolved not in files and not _has_defaults(file):
+            logging.warning(f"Skipping {file}, which is not a test file: it has no Name or Inputs")
     return list(files.values())
 
 

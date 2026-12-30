@@ -8,7 +8,7 @@ from pathlib import Path
 
 from pseudotest.build_comparator import ComparisonSummary
 from pseudotest.config import write_file
-from pseudotest.results import STOPPED, InputResult, RunSummary
+from pseudotest.results import STOPPED, InputResult, MatchResult, RunSummary
 
 # Characters that XML does not allow, even escaped
 _INVALID = re.compile("[^\t\n\r\u0020-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
@@ -108,9 +108,7 @@ def _add_input(suite: ET.Element, class_name: str, result: InputResult) -> None:
     if result.skip_reason:
         _add_case(suite, class_name, "Execution", "skipped", result.skip_reason)
         return
-    case = _add_case(
-        suite, class_name, "Execution", None if result.passed_execution else "failure", result.execution_error
-    )
+    case = _add_case(suite, class_name, "Execution", *_outcome(result, result.execution_error))
     case.set("time", f"{result.elapsed:.3f}")
     for tag, text in [("system-out", result.stdout), ("system-err", result.stderr)]:
         if text:
@@ -119,9 +117,14 @@ def _add_input(suite: ET.Element, class_name: str, result: InputResult) -> None:
         message = match.reason
         if match.calculated is not None:
             message = f"{match.reason}: {match.calculated} instead of {match.reference}"
-        _add_case(
-            suite, class_name, " > ".join([*match.groups, match.name]), None if match.passed else "failure", message
-        )
+        _add_case(suite, class_name, " > ".join([*match.groups, match.name]), *_outcome(match, message))
+
+
+def _outcome(result: InputResult | MatchResult, message: str | None) -> tuple[str | None, str | None]:
+    """Return the outcome of an execution or a match, and its message. A known failure counts as skipped."""
+    if result.status == "known failure":
+        return "skipped", f"Known failure: {result.known_failure} ({message})"
+    return None if result.status == "pass" else "failure", message
 
 
 def _add_case(suite: ET.Element, class_name: str, name: str, outcome: str | None, message: str | None) -> ET.Element:

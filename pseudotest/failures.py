@@ -7,6 +7,9 @@ from typing import Any
 from pseudotest.exceptions import UsageError
 from pseudotest.report import load_report
 
+# A known failure is not one to fix
+_PASSED = ("pass", "known failure")
+
 
 def passed_inputs(report: Path) -> dict[str, list[str]]:
     """Return the names of the inputs that passed the last time they ran, by test file.
@@ -29,20 +32,20 @@ def passed_inputs(report: Path) -> dict[str, list[str]]:
 
 
 def _has_passed(entry: Mapping[str, Any]) -> bool:
-    """Whether an input was run, and its execution and all its matches passed.
+    """Whether an input was run, and its execution and all its matches passed, or are known to fail.
 
     Raises:
         KeyError: If the entry is not that of an input that was run or skipped by ``pseudotest``
     """
     if entry.get("Enabled") is False:
         return False
-    return entry["Execution"] == "pass" and _matches_passed(entry.get("Matches") or {})
+    return entry["Execution"] in _PASSED and _matches_passed(entry.get("Matches") or {})
 
 
 def _matches_passed(entries: Mapping[str, Any]) -> bool:
     """Whether all the matches of a mapping, which can be groups, passed."""
     # The status of a match is a text, and a group can contain a match called 'status'
     return all(
-        entry["status"] == "pass" if isinstance(entry.get("status"), str) else _matches_passed(entry)
+        entry["status"] in _PASSED if isinstance(entry.get("status"), str) else _matches_passed(entry)
         for entry in entries.values()
     )

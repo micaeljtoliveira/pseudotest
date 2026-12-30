@@ -58,6 +58,12 @@ def is_regex(value: Any) -> bool:
         return False
 
 
+def is_module_name(plugin: str, directory: Path) -> bool:
+    """Whether an entry of 'Plugins' is an installed module, and not a file relative to *directory*."""
+    is_name = all(part.isidentifier() for part in plugin.split("."))
+    return is_name and not plugin.endswith(".py") and not (directory / plugin).is_file()
+
+
 def _is_environment(value: Any) -> bool:
     return isinstance(value, Mapping) and all(
         _is_system_text(name) and name and "=" not in name and _is_word(text) for name, text in value.items()
@@ -114,6 +120,10 @@ FIELD_TOLERANCES = Kind(
     lambda v: isinstance(v, Mapping)
     and all(FIELD.accepts(f) and t is not None and TOLERANCE.accepts(t) for f, t in v.items()),
 )
+# An empty reason cancels an inherited one
+KNOWN_FAILURE = Kind(
+    "a string saying why it fails (write a number in quotes)", lambda v: v is None or (_is_text(v) and v.strip() != "")
+)
 INPUTS = Kind("a mapping of input files to their parameters", lambda v: isinstance(v, Mapping))
 MATCHES = Kind("a mapping of matches", lambda v: v is None or isinstance(v, Mapping))
 INPUT_METHOD = Kind(f"one of {', '.join(INPUT_METHODS)}", lambda v: v in INPUT_METHODS)
@@ -136,9 +146,20 @@ _SHARED_KEYS = {
     "Matches": MATCHES,
 }
 
-INPUT_KEYS = {"File": PATH, "DependsOn": INPUT_NAMES, **_SHARED_KEYS}
+INPUT_KEYS = {"File": PATH, "DependsOn": INPUT_NAMES, "KnownFailure": KNOWN_FAILURE, **_SHARED_KEYS}
 
-TOP_LEVEL_KEYS = {"Name": VALUE, "Labels": LABELS, "Plugins": FILE_NAMES, "Inputs": INPUTS, **_SHARED_KEYS}
+TOP_LEVEL_KEYS = {
+    "Name": VALUE,
+    "Defaults": PATH,
+    "Labels": LABELS,
+    "Plugins": FILE_NAMES,
+    "Inputs": INPUTS,
+    **_SHARED_KEYS,
+}
+
+# Keys of the file that a test file takes its other keys from
+TEST_FILE_KEYS = ("Name", "Inputs", "Matches")
+DEFAULT_KEYS = {key: kind for key, kind in TOP_LEVEL_KEYS.items() if key not in TEST_FILE_KEYS}
 
 # Parameters of the built-in match types
 MATCH_PARAMETERS = {
@@ -167,6 +188,7 @@ MATCH_PARAMETERS = {
     "tol": TOLERANCE,
     "rtol": TOLERANCE,
     "protected": BOOLEAN,
+    "known_failure": KNOWN_FAILURE,
     "from_previous": BOOLEAN,
     "match": VALUE,
 }

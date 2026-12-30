@@ -29,8 +29,8 @@ most cases, such a test was not checking what it seemed to check:
 - Two different files that would be copied to the same name in the working directory, e.g. `ExtraFiles: [a/x, b/x]`, are
   an error. One of them silently replaced the other. ([#41])
 - Matches and groups cannot be named `regex`, `rtol`, `occurrence`, `reference_file`, `from_previous`, `aggregate`,
-  `file_is_missing`, `field_tol`, `comment`, `skip_lines` or `lines`, which are now match parameters. ([#24], [#32],
-  [#33], [#36], [#61], [#69], [#97])
+  `file_is_missing`, `field_tol`, `comment`, `skip_lines`, `lines` or `known_failure`, which are now match
+  parameters. ([#24], [#32], [#33], [#36], [#61], [#69], [#96], [#97])
 - `ExpectedFailure: 1` needs the exit code 1, and any other integer that exit code. They accepted any failure.
   ([#40])
 - `pseudotest-compare` fails when no file was compared, and giving the same directory for both builds is an error.
@@ -101,8 +101,8 @@ Other changes:
 - `pseudotest-compare --streams` compares the standard output and error too. ([#42])
 - `pseudotest`, `pseudotest-update` and `pseudotest-compare` accept several test files, and directories containing them,
   and `-j/--jobs N` runs several at the same time. `--junit` works with all three. The summary counts the test files
-  that are skipped. The hidden files of a directory are not run, nor its YAML files with none of `Name`, `Executable`
-  and `Inputs`. ([#57], [#60], [#86], [#87])
+  that are skipped. The hidden files of a directory are not run, nor its YAML files with neither `Name` nor
+  `Inputs`. ([#57], [#60], [#86], [#87], [#91])
 - `pseudotest --check` only checks the test files, and that the files they use exist. ([#57])
 - `Labels`, and `--label` to only run the test files that have one of them. ([#57])
 - `File`, the input file of an input, whose name is then free, so that several inputs can have the same file, and
@@ -134,6 +134,9 @@ Other changes:
 - `pseudotest --tolerance-factor` multiplies all the tolerances, e.g. for a build in single precision. ([#92])
 - `--max-processors` limits the number of processors used by the test files that run at the same time. ([#93])
 - `--preserve-failed DIR` moves the working directories of the failures to `DIR`. ([#95])
+- `Defaults`, a file with the top-level keys that several test files share. ([#91])
+- `KnownFailure`, for an input, and `known_failure`, for a match or a group, give the reason of a failure that does not
+  fail the test. A message says when it passes. ([#96])
 - `grep` or `regex`, with `occurrence`, `line` and the new `lines`, find a table inside a file, for `reference_file` and
   `aggregate`. ([#97])
 - `Plugins` accepts the modules of installed packages. ([#98])
@@ -410,10 +413,12 @@ First release:
 [#87]: https://github.com/micaeljtoliveira/pseudotest/issues/87
 [#88]: https://github.com/micaeljtoliveira/pseudotest/issues/88
 [#89]: https://github.com/micaeljtoliveira/pseudotest/issues/89
+[#91]: https://github.com/micaeljtoliveira/pseudotest/issues/91
 [#92]: https://github.com/micaeljtoliveira/pseudotest/issues/92
 [#93]: https://github.com/micaeljtoliveira/pseudotest/issues/93
 [#94]: https://github.com/micaeljtoliveira/pseudotest/issues/94
 [#95]: https://github.com/micaeljtoliveira/pseudotest/issues/95
+[#96]: https://github.com/micaeljtoliveira/pseudotest/issues/96
 [#97]: https://github.com/micaeljtoliveira/pseudotest/issues/97
 [#98]: https://github.com/micaeljtoliveira/pseudotest/issues/98
 [#99]: https://github.com/micaeljtoliveira/pseudotest/issues/99

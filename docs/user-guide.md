@@ -316,6 +316,33 @@ Inputs:
       energy: {<<: *energy, value: -42.5000}
 ```
 
+### Share settings between test files
+
+The test files of a suite often have the same `Executable`, `Environment`, `Plugins` or `Timeout`. They can take them
+from a file:
+
+```yaml
+# defaults.yaml
+Executable: solver.x
+Environment: {OMP_NUM_THREADS: 1}
+ExtraFiles: [basis/*.gbs]      # relative to the directory of defaults.yaml
+Timeout: 300
+```
+
+```yaml
+# water/test.yaml
+Name: Water
+Defaults: ../defaults.yaml     # relative to the directory of this file
+Timeout: 900                   # replaces that of defaults.yaml
+Inputs:
+  water.in:
+    Matches:
+      energy: {file: results.txt, grep: "Total energy:", field: 3, value: -42.5000, tol: 1e-4}
+```
+
+The file can have any top-level key except `Name`, `Inputs` and `Matches`. It is not a test file, so
+`pseudotest tests/` does not run it. See the [reference](reference.md#defaults-file) for the details.
+
 ## Match types
 
 ### Extract a field from a line found by keyword
@@ -837,7 +864,7 @@ pseudotest tests/ -D ./bin --label fast
 
 Several test files are listed with their outcomes at the end, `[SKIP]` being for those that are disabled or have none of
 the selected inputs. The test files of a directory are its `.yaml` and `.yml` files, and those of its subdirectories,
-except the hidden ones and those with none of `Name`, `Executable` and `Inputs`, such as masks files.
+except the hidden ones and those with neither `Name` nor `Inputs`, such as masks files.
 `--junit` writes a report that GitLab, Jenkins and other continuous integration systems can display.
 
 The test files run one after the other, or several at the same time with `--jobs`, one per processor with `0`. The
@@ -875,6 +902,40 @@ pseudotest tests/ --check
 
 `--check` finds the mistakes in the test files, and the input, extra and reference files that are missing. The program
 does not have to be built.
+
+### Known failures
+
+A test that fails because of a known problem can say so, instead of being disabled or having larger tolerances:
+
+```yaml
+Inputs:
+  metal.in:
+    KnownFailure: "The mixing does not converge, issue 12"   # the execution, or any of the matches
+  water.in:
+    Matches:
+      energy: {file: results.txt, grep: "Total energy:", field: 3, value: -42.5000, tol: 1e-4}
+      forces:
+        known_failure: "Wrong sign on the last atom, issue 34"   # any match of the group
+        file: forces.txt
+        first: {line: 1, field: 2, value: 0.123, tol: 1e-3}
+        last: {line: -1, field: 2, value: -0.123, tol: 1e-3}
+```
+
+These failures are shown as `[KNOWN]`, with the reason, and do not make the test fail:
+
+```
+      last                                                 [KNOWN]
+        ---------------------------------------------
+        Known failure: Wrong sign on the last atom, issue 34
+        Calculated value : 0.1230
+```
+
+Once the problem is solved, everything in the input, the group or the match passes, and a message says so, even with
+`-q`. Remove then the key, as the test would not notice if it failed again:
+
+```
+      'forces' passes, although it is a known failure: Wrong sign on the last atom, issue 34
+```
 
 ### Inspecting failures
 
@@ -999,6 +1060,7 @@ mode. Nothing is updated if one of them is missing or is not a test file.
     ```
 
 - `file_is_present` and `file_is_missing` checks.
+- [Known failures](#known-failures).
 - Matches whose value could not be extracted.
 - Numeric references that the calculated value would replace with `nan` or with text, such as a Fortran overflow `***`.
   A warning is printed instead.
