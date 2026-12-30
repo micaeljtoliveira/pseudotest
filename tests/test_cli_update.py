@@ -38,6 +38,10 @@ def test_update_mode(flag, mode):
         check_only=False,
         labels=[],
         dry_run=False,
+        excluded_labels=[],
+        passed_inputs=[],
+        fail_fast=False,
+        matches=[],
     )
 
 
@@ -73,6 +77,10 @@ def test_options_passed_to_runner():
         check_only=False,
         labels=[],
         dry_run=False,
+        excluded_labels=[],
+        passed_inputs=[],
+        fail_fast=False,
+        matches=[],
     )
 
 

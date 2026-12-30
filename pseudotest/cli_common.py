@@ -126,6 +126,13 @@ def _positive_number(text: str) -> float:
     return int(value) if value.is_integer() else value
 
 
+def _positive_integer(text: str) -> int:
+    """Return a positive integer given on the command line."""
+    if not text.isdecimal() or int(text) == 0:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a positive integer")
+    return int(text)
+
+
 def _jobs(text: str) -> int:
     """Return the number of jobs given on the command line, 0 being one per processor."""
     if not text.isdecimal():
@@ -152,6 +159,25 @@ def add_logging_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def add_failed_argument(parser: argparse.ArgumentParser) -> None:
+    """Add the option running the failures of a report again to *parser*."""
+    parser.add_argument(
+        "--failed",
+        default=None,
+        metavar="REPORT",
+        help="Do not run the inputs that passed the last time that they are in the YAML report REPORT",
+    )
+    # In the reports that this option can read
+    parser.set_defaults(reports_unfinished=True)
+
+
+def add_fail_fast_argument(parser: argparse.ArgumentParser) -> None:
+    """Add the option stopping at the first failure to *parser*."""
+    parser.add_argument(
+        "-x", "--fail-fast", action="store_true", help="Do not run anything else after the first failure"
+    )
+
+
 def add_common_arguments(
     parser: argparse.ArgumentParser,
     *,
@@ -171,6 +197,8 @@ def add_common_arguments(
         directory: Whether to add the option giving the directory of the executables
     """
     add_logging_arguments(parser)
+    # Those that only some commands have
+    parser.set_defaults(failed=None, fail_fast=False, matches=[], reports_unfinished=False)
     parser.add_argument("test_files", nargs="+", metavar="test_file", help="YAML files describing the tests to run")
     parser.add_argument(
         "-i",
@@ -188,6 +216,14 @@ def add_common_arguments(
         dest="labels",
         metavar="LABEL",
         help="Only run the test files that have LABEL in their 'Labels' (can be repeated, for any of the labels)",
+    )
+    parser.add_argument(
+        "--exclude-label",
+        action="append",
+        default=[],
+        dest="excluded_labels",
+        metavar="LABEL",
+        help="Do not run the test files that have LABEL in their 'Labels' (can be repeated, for any of the labels)",
     )
     if directory:
         parser.add_argument(
@@ -221,6 +257,9 @@ def add_common_arguments(
     )
     parser.add_argument(
         *report_flags, dest="report", default=None, metavar="FILE", help="Append a YAML execution report to FILE"
+    )
+    parser.add_argument(
+        "--durations", type=_positive_integer, default=0, metavar="N", help="List the N slowest inputs at the end"
     )
     parser.add_argument(
         "-q", "--quiet", action="store_true", help="Only show the failures, and the summary if there are some"

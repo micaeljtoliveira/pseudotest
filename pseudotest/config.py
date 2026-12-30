@@ -8,7 +8,7 @@ import re
 import shutil
 import tempfile
 from collections import ChainMap
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
@@ -111,6 +111,14 @@ def _with_newlines(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def matches_pattern(name: str, patterns: Collection[str], names: Collection[str]) -> bool:
+    """Whether a name matches one of the *patterns*
+
+    A pattern that is one of the *names*, which can contain brackets, only matches this name.
+    """
+    return name in patterns or any(fnmatchcase(name, pattern) for pattern in patterns if pattern not in names)
+
+
 def broadcast_params(params: ChainMap[str, Any]) -> list[ChainMap[str, Any]]:
     """Broadcast parameters containing lists to multiple parameter sets"""
     lengths = {len(value) for value in params.values() if isinstance(value, list)}
@@ -191,14 +199,17 @@ class TestConfig:
                 return f"{what} disabled, as the environment variable {name} is not {expected}"
         return None
 
-    def check_labels(self, labels: Sequence[str]) -> None:
-        """Check that the test has one of the *labels*, unless there is none
+    def check_labels(self, labels: Sequence[str], excluded: Sequence[str] = ()) -> None:
+        """Check that the test has one of the *labels*, unless there is none, and none of the *excluded* ones
 
         Raises:
             NoInputError: If it does not
         """
-        if labels and not set(labels).intersection(self.data.get("Labels", [])):
+        own_labels = self.data.get("Labels", [])
+        if labels and not set(labels).intersection(own_labels):
             raise NoInputError("The test has none of the selected labels")
+        if set(excluded).intersection(own_labels):
+            raise NoInputError("The test has one of the excluded labels")
 
     def validate(self) -> None:
         """Check the structure of the inputs of an enabled test
@@ -250,25 +261,25 @@ class TestConfig:
 
         return ChainMap(input_cfg, self.data)
 
-    def select_inputs(self, patterns: Sequence[str] = (), needed: bool = True) -> list[str]:
+    def select_inputs(
+        self, patterns: Sequence[str] = (), needed: bool = True, passed: Collection[str] = ()
+    ) -> list[str]:
         """Return the names of the inputs matching one of the *patterns*, or of all of them without patterns
 
-        A pattern that is the name of an input, which can contain brackets, only matches this input. The inputs that
-        the selected ones need are selected too, if *needed*.
+        A pattern that is the name of an input, which can contain brackets, only matches this input. Those that already
+        *passed* are left out. The inputs that the selected ones need are selected too, if *needed*.
 
         Raises:
-            NoInputError: If no input matches
+            NoInputError: If no input matches, or all those that do already passed
         """
         names = list(self.data["Inputs"])
-        if not patterns:
-            return names
-        selected = [
-            name
-            for name in names
-            if name in patterns or any(fnmatchcase(name, pattern) for pattern in patterns if pattern not in names)
-        ]
+        selected = [name for name in names if matches_pattern(name, patterns, names)] if patterns else names
         if not selected:
             raise NoInputError(f"No input matches {' or '.join(map(repr, patterns))}")
+        matching = len(selected)
+        selected = [name for name in selected if name not in passed]
+        if not selected:
+            raise NoInputError("All the selected inputs already passed", matching)
         # The inputs that one needs come before it
         for name in reversed(names if needed else []):
             if name in selected:

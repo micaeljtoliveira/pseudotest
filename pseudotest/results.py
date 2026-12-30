@@ -14,6 +14,9 @@ from typing import Any
 
 from pseudotest.exceptions import ExitCode
 
+# Why an input was not run, with the option --fail-fast
+STOPPED = "Stopped after a failure"
+
 
 @dataclass
 class MatchResult:

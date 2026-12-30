@@ -10,11 +10,15 @@ report writer owns serialisation.
 import io
 import logging
 from collections import ChainMap
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from ruamel.yaml import YAML
+
 from pseudotest.config import write_file, yaml
 from pseudotest.config_updater import cast_like
+from pseudotest.exceptions import UsageError
 from pseudotest.matchers import internal_keys, reserved_keys
 from pseudotest.results import InputResult, MatchResult
 
@@ -103,6 +107,26 @@ class ReportWriter:
             }
         }
         append_report(report_file, report)
+
+
+def load_report(file: Path, command: str) -> list[Mapping[str, Any]]:
+    """Return the documents of a report.
+
+    Args:
+        file: Report
+        command: Command that wrote it, for the error messages
+
+    Raises:
+        UsageError: If the file cannot be read, or does not have mappings
+    """
+    try:
+        # Much faster than the reader of the test files, which keeps their format
+        documents = list(YAML(typ="safe").load_all(file.read_text(encoding="utf-8")))
+    except Exception as e:
+        raise UsageError(f"Failed to load report {file}: {e}") from e
+    if not all(isinstance(document, Mapping) for document in documents):
+        raise UsageError(f"{file} is not a report of {command}")
+    return documents
 
 
 def append_report(report_file: str, report: dict[str, Any]) -> None:

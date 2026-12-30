@@ -3,12 +3,12 @@
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from pseudotest.build_comparator import ComparisonSummary
 from pseudotest.config import write_file
-from pseudotest.results import InputResult, RunSummary
+from pseudotest.results import STOPPED, InputResult, RunSummary
 
 # Characters that XML does not allow, even escaped
 _INVALID = re.compile("[^\t\n\r\u0020-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
@@ -25,6 +25,8 @@ class TestFileResult:
         error: Message of this error
         suite: Its test suite in the JUnit report, if there is one, see :func:`suite_xml`
         skipped: Whether nothing was run, as the test is disabled or none of its inputs is selected
+        skip_reason: Why nothing was run, if no input is selected or, with ``--fail-fast``, another test file failed
+        durations: Elapsed time of each input, in seconds
     """
 
     # Not a test class, although its name matches pytest's discovery pattern
@@ -36,11 +38,18 @@ class TestFileResult:
     error: str | None = None
     suite: str | None = None
     skipped: bool = False
+    skip_reason: str | None = None
+    durations: dict[str, float] = field(default_factory=dict)
+
+    @property
+    def stopped(self) -> bool:
+        """Whether it was not run because of the failure of another one."""
+        return self.skip_reason == STOPPED
 
     @property
     def unselected(self) -> bool:
-        """Whether the ``--input`` option selects no input of the test file."""
-        return self.inputs is None and self.error is None
+        """Whether the options select no input of the test file."""
+        return self.inputs is None and self.error is None and not self.stopped
 
 
 def write_junit(file: Path, results: Iterable[TestFileResult]) -> None:
@@ -58,7 +67,7 @@ def write_junit(file: Path, results: Iterable[TestFileResult]) -> None:
             root.append(ET.fromstring(result.suite))
             continue
         suite = ET.Element("testsuite", name=_clean(result.path))
-        outcome, message = ("error", result.error) if result.error is not None else ("skipped", "No input selected")
+        outcome, message = ("error", result.error) if result.error is not None else ("skipped", result.skip_reason)
         _add_case(suite, result.path, "pseudotest", outcome, message)
         root.append(_with_counts(suite))
     ET.indent(root)

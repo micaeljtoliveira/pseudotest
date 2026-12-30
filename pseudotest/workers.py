@@ -37,6 +37,11 @@ class _Processes:
         output, errors = process.communicate()
         return subprocess.CompletedProcess(command, process.returncode, output, errors)
 
+    def start_no_other(self) -> None:
+        """Let the processes that are running end, and do not start any other."""
+        with self._lock:
+            self._stopped = True
+
     def stop(self) -> None:
         """Ask the processes that are still running to end, and do not start any other."""
         with self._lock:
@@ -47,7 +52,10 @@ class _Processes:
 
 
 def run_commands(
-    commands: Sequence[Sequence[str]], jobs: int, on_end: Callable[[int, subprocess.CompletedProcess[str]], None]
+    commands: Sequence[Sequence[str]],
+    jobs: int,
+    on_end: Callable[[int, subprocess.CompletedProcess[str]], None],
+    is_last: Callable[[int], bool] = lambda index: False,
 ) -> None:
     """Run *commands*, at most *jobs* of them at the same time.
 
@@ -57,11 +65,20 @@ def run_commands(
         commands: Commands to run
         jobs: Number of commands run at the same time
         on_end: Called with the index and the outcome of each command, in their order, as soon as possible
+        is_last: Called with the index of each command that ends, in any order and by several threads: if it is true, no
+            other command is started, and *on_end* is not called for those left
     """
     processes = _Processes()
+
+    def run(index: int) -> subprocess.CompletedProcess[str] | None:
+        outcome = processes.run(commands[index])
+        if outcome is not None and is_last(index):
+            processes.start_no_other()
+        return outcome
+
     with ThreadPoolExecutor(jobs) as pool:
         try:
-            for index, outcome in enumerate(pool.map(processes.run, commands)):
+            for index, outcome in enumerate(pool.map(run, range(len(commands)))):
                 if outcome is not None:
                     on_end(index, outcome)
         finally:

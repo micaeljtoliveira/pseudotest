@@ -7,7 +7,7 @@ does not change any result.
 import argparse
 
 from pseudotest.build_comparator import BuildComparator, ComparisonSummary
-from pseudotest.cli_common import add_common_arguments
+from pseudotest.cli_common import add_common_arguments, add_fail_fast_argument
 from pseudotest.formatting import Colors
 from pseudotest.suite import run_suite
 
@@ -25,6 +25,8 @@ def compare_builds(test_file: str, args: argparse.Namespace, colors: Colors) -> 
         inputs=args.inputs,
         streams=args.streams,
         labels=args.labels,
+        excluded_labels=args.excluded_labels,
+        fail_fast=args.fail_fast,
     )
 
 
@@ -48,6 +50,7 @@ def main(command_line_args: list[str] | None = None) -> int:
         report_flags=("-r", "--report"),
         directory=False,
     )
+    add_fail_fast_argument(argument_parser)
     argument_parser.add_argument(
         "-b", "--baseline", required=True, metavar="DIR", help="Directory containing the executables of the baseline"
     )

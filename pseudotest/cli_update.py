@@ -16,7 +16,7 @@ The updated config is written back to the original file unless
 import argparse
 from pathlib import Path
 
-from pseudotest.cli_common import add_common_arguments
+from pseudotest.cli_common import add_common_arguments, add_failed_argument
 from pseudotest.cli_run import run_test
 from pseudotest.config_updater import UpdateMode
 from pseudotest.suite import run_suite
@@ -38,6 +38,16 @@ def main(command_line_args: list[str] | None = None) -> int:
     )
     # -t and -r select the update mode, so the timeout and the report only have long options
     add_common_arguments(argument_parser, timeout_flags=("--timeout",), report_flags=("--report",))
+
+    add_failed_argument(argument_parser)
+    argument_parser.add_argument(
+        "--match",
+        action="append",
+        default=[],
+        dest="matches",
+        metavar="PATTERN",
+        help="Only update the matches and the groups whose name matches PATTERN (can be repeated)",
+    )
 
     mode_group = argument_parser.add_mutually_exclusive_group(required=True)
     mode_group.add_argument(

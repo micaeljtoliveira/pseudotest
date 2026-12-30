@@ -24,7 +24,16 @@ class UsageError(CliError):
 
 
 class NoInputError(UsageError):
-    """Raised when no input of a test file is selected, which is not an error if another test file has some."""
+    """Raised when no input of a test file is selected, which is not an error if another test file has some.
+
+    Args:
+        message: Message of the error
+        matching: Number of inputs that match the options, but do not have to run again
+    """
+
+    def __init__(self, message: str, matching: int = 0):
+        super().__init__(message)
+        self.matching = matching
 
 
 class Interrupted(SystemExit):

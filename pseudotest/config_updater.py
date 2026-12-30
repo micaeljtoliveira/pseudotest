@@ -17,7 +17,7 @@ Updates are applied directly to the in-memory YAML data structure
 import logging
 import math
 import re
-from collections.abc import Iterable, Mapping, MutableMapping
+from collections.abc import Iterable, Mapping, MutableMapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, Context, Decimal
@@ -39,10 +39,10 @@ from pseudotest.comparator import (
     number_text,
     parse_number,
 )
-from pseudotest.config import check_writable, merged_mappings, own_keys, yaml
-from pseudotest.exceptions import CliError
+from pseudotest.config import check_writable, matches_pattern, merged_mappings, own_keys, yaml
+from pseudotest.exceptions import CliError, NoInputError
 from pseudotest.left_files import LeftFiles
-from pseudotest.match_tree import MatchGroup, MatchLeaf, leaves
+from pseudotest.match_tree import MatchGroup, MatchLeaf, leaves, named_leaves
 from pseudotest.matchers import is_left_over, is_table_match, non_updatable_keys, reference_keys
 from pseudotest.results import MatchResult
 from pseudotest.tables import TableFormat, find_lost_number, has_values
@@ -192,13 +192,20 @@ class _Table:
 class MatchUpdater:
     """Updates the matches of a test file, in memory.
 
+    Args:
+        mode: What is updated
+        patterns: Names of the matches and groups to update, or patterns (default: all of them)
+
     Attributes:
         mode: What is updated
         modified: Whether something was updated
     """
 
-    def __init__(self, mode: UpdateMode | str):
+    def __init__(self, mode: UpdateMode | str, patterns: Sequence[str] = ()):
         self.mode = UpdateMode(mode)
+        self._patterns = patterns
+        # Names of all the matches, which a pattern can also be
+        self._names: set[str] = set()
         self.modified = False
         # New references, by the identity of the match and the index of the element. Inputs can share their matches.
         self._references: dict[tuple[int, int], Any] = {}
@@ -224,6 +231,33 @@ class MatchUpdater:
                 for source in (scope, *merged_mappings(scope)):
                     self._users.setdefault(id(source), []).append((leaf.definition, len(leaf.elements)))
 
+    def check_patterns(self, trees: Iterable[list[MatchGroup | MatchLeaf]]) -> None:
+        """Check that there is a match to update in the *trees* of the inputs to run.
+
+        Raises:
+            NoInputError: If no match has one of the names given to the updater
+        """
+        matches = [
+            ((*groups, leaf.name), element)
+            for tree in trees
+            for leaf, groups in named_leaves(tree)
+            for element, _ in leaf.elements
+        ]
+        self._names = {name for match in matches for name in _match_names(*match)}
+        if self._patterns and not any(self._is_selected(*match) for match in matches):
+            raise NoInputError(f"No match is called {' or '.join(map(repr, self._patterns))}")
+
+    def _is_selected(self, path: Sequence[str], element: str) -> bool:
+        """Whether a match must be updated.
+
+        Args:
+            path: Names of its groups, from the outermost one, and its own name
+            element: Name of the element of the match
+        """
+        return not self._patterns or any(
+            matches_pattern(name, self._patterns, self._names) for name in _match_names(path, element)
+        )
+
     def _needs_scalar(self, match_def: MutableMapping[str, Any], key: str, size: int) -> bool:
         """Whether a parameter must have a single value, as a list would change another match using it.
 
@@ -234,24 +268,26 @@ class MatchUpdater:
             for user, count in self._users.get(id(match_def), [])
         )
 
-    def apply(self, match_def: MutableMapping[str, Any], results: list[MatchResult]) -> None:
+    def apply(self, match_def: MutableMapping[str, Any], results: list[MatchResult], path: Sequence[str] = ()) -> None:
         """Update a match.
 
         Args:
             match_def: The raw YAML dict for this match entry (modified in-place)
             results: Result of each broadcast element, in order
+            path: Names of its groups, from the outermost one, and its own name
         """
         fixed_keys = non_updatable_keys()
         shared = {key for key in reference_keys() if key in match_def and not isinstance(match_def[key], list)}
         for index, result in enumerate(results):
+            is_selected = self._is_selected(path, result.name)
             # Skip protected matches, extraction failures and non-updatable references
             if result.params.get("protected") or result.calculated is None or result.reference_key in fixed_keys:
                 continue
             if self.mode is UpdateMode.TOLERANCE:
-                self.modified |= self._update_tolerance(match_def, index, results)
-            elif not result.passed or self.mode is UpdateMode.REFERENCE_ALL:
+                self.modified |= is_selected and self._update_tolerance(match_def, index, results)
+            elif is_selected and (not result.passed or self.mode is UpdateMode.REFERENCE_ALL):
                 self.modified |= self._update_reference(match_def, index, results)
-            else:
+            elif result.passed:
                 # Another input sharing the match must not change a reference that suits this one
                 slot = 0 if self._needs_scalar(match_def, result.reference_key or "", len(results)) else index
                 self._references.setdefault((id(match_def), slot), result.reference)
@@ -262,12 +298,18 @@ class MatchUpdater:
                 self._own_lists.discard((id(match_def), key))
 
     def apply_tables(
-        self, results: list[MatchResult], work_dir: Path, test_dir: Path, left_files: LeftFiles | None = None
+        self,
+        results: list[MatchResult],
+        path: Sequence[str],
+        work_dir: Path,
+        test_dir: Path,
+        left_files: LeftFiles | None = None,
     ) -> None:
         """Keep the files that differ from their reference files, before another input changes them.
 
         Args:
-            results: Results of matches
+            results: Results of the elements of a match
+            path: Names of its groups, from the outermost one, and its own name
             work_dir: Working directory, containing the files
             test_dir: Directory of the test file, containing the reference files
             left_files: Files that were in the working directory before the input ran
@@ -280,7 +322,9 @@ class MatchUpdater:
             if not file.is_file() or (left_files and is_left_over(params, work_dir, left_files)):
                 continue
             new = _read_text(file)
-            is_needed = not result.passed or self.mode is UpdateMode.REFERENCE_ALL
+            is_needed = self._is_selected(path, result.name) and (
+                not result.passed or self.mode is UpdateMode.REFERENCE_ALL
+            )
             problem = self._table_problem(new, reference, params, test_dir) if is_needed else None
             table = self._tables.get(reference.resolve())
             if problem is None and table and is_needed and table.new != new:
@@ -421,6 +465,12 @@ class MatchUpdater:
         else:
             match_def["tol"] = new_tol
         return True
+
+
+def _match_names(path: Sequence[str], element: str) -> set[str]:
+    """Return the names by which a match can be selected: its own ones, those of its groups, and its whole path."""
+    paths = [" > ".join(path[:end]) for end in range(1, len(path) + 1)]
+    return {*path, element, *paths, " > ".join([*path[:-1], element])}
 
 
 def _read_text(file: Path) -> str:

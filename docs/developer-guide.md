@@ -32,6 +32,7 @@ pseudotest/
   build_comparator.py   # Comparison of the files written by two builds (BuildComparator)
   masks.py              # Text ignored by the comparison of two builds
   workers.py            # Processes running several test files at the same time
+  failures.py           # Inputs that passed according to a report, for --failed
   baseline_record.py    # Record of the outputs of a baseline: format, hashes and comparison
   config.py             # YAML loading, validation and writing, scope helpers, and broadcast expansion
   formatting.py         # Terminal output (Console): match results, failed executions, colors, and indentation
@@ -46,6 +47,7 @@ tests/
   test_e2e_compare_suite.py # End-to-end tests: pseudotest-compare with several test files
   test_e2e_record.py       # End-to-end tests: pseudotest-record
   test_e2e_suite.py        # End-to-end tests: selected inputs, several test files, plugins, JUnit report
+  test_e2e_selection.py    # End-to-end tests: options selecting and listing the tests
   test_docs.py             # Checks of the YAML examples of the documentation
   test_runner.py           # Unit tests for the match tree and its evaluation
   test_left_files.py       # Unit tests for the files left by previous inputs
@@ -83,12 +85,17 @@ tests/
    entry points exit with its `exit_code`.
 
 The entry points give `suite.run_suite` a function that runs a test file: `cli_run.run_test`, with its own
-`PseudoTestRunner`, or `cli_compare.compare_builds`. It is called once per test file, and a `TestFileResult` is collected
-for each, from which the list of the test files and the JUnit report are written.
+`PseudoTestRunner`, or `cli_compare.compare_builds`. It is called once per test file, and a `TestFileResult` is
+collected for each, from which the list of the test files and the JUnit report are written.
 
 With `--jobs`, `workers.run_commands` runs one process per test file, which writes its report and its `TestFileResult`
 to files of its own. The command prints and appends them in the order of the test files. When it is interrupted, it asks
-the processes to end, and each one stops its executable and removes its working directory.
+the processes to end, and each one stops its executable and removes its working directory. With `--fail-fast`, it only
+starts no other process.
+
+`suite.py` reads the report of `--failed` once, and gives each test file the names of its own inputs that passed. With
+the patterns and the labels, they make a `Selection` (`preparation.py`). A test file without any selected input raises
+`NoInputError`, which is only an error if no other test file has one.
 
 Key design choices:
 
@@ -108,7 +115,8 @@ Key design choices:
    so that programs writing the path of their working directory give the same output with both.
 2. For each input, run both builds, and compare the exit codes and the files. The digests of the files left by the
    previous input are kept, so that a file neither build touched is skipped, as are unchanged copies of the input and of
-   the extra files. Those that `LeftFiles` knows are not even read, as they can be large. The outputs in the report are chosen from the files of the baseline alone, for `pseudotest-record`.
+   the extra files. Those that `LeftFiles` knows are not even read, as they can be large. The outputs in the report are
+   chosen from the files of the baseline alone, for `pseudotest-record`.
 3. Compare files with `compare_contents`: `masks.mask_text` replaces the masked text by a null byte, which a text file
    does not contain, and the lines are then compared exactly, or with the tolerances of the file.
 
@@ -147,8 +155,8 @@ configured in `pyproject.toml`. Warnings are errors. Add `--cov-report=html` for
 User errors raise `UsageError` (a `CliError` with exit code 2):
 
 - `TestConfig.load`: missing or invalid test file, no `Name`, invalid top-level key.
-- `TestConfig.validate`: missing `Inputs`, invalid key of an input, `rename` without `RenameTo`, a needed input that does
-  not come before.
+- `TestConfig.validate`: missing `Inputs`, invalid key of an input, `rename` without `RenameTo`, a needed input that
+  does not come before.
 - `match_tree.parse_matches`: a match that is not a mapping, an unknown match parameter, parameters without a match, a
   match named after a parameter, or two matches with the same name.
 - `matchers.check_parameters`: no `file` or `directory`, and, for the built-in match types, missing, conflicting or
@@ -247,8 +255,9 @@ def my_handler(work_dir: Path, params: ChainMap[str, Any]) -> tuple[str | float,
     ...
 ```
 
-The handler finds its files from its parameters, relative to the working directory. To read a reference file too, give it
-a third parameter called `test_dir`, without a default value, which receives the directory of the test file. Register it:
+The handler finds its files from its parameters, relative to the working directory. To read a reference file too, give
+it a third parameter called `test_dir`, without a default value, which receives the directory of the test file. Register
+it:
 
 ```python
 from pseudotest import register_match_handler
@@ -403,8 +412,9 @@ failures are skipped.
 
 **Tolerance mode** (`_update_tolerance`):
 
-1. Computes `compute_tolerance(difference)`, except between integers, whose difference is exact, and takes the precision of the calculated value if it is larger, so that
-   the match passes on the next run. Infinite or nan differences are skipped with a warning.
+1. Computes `compute_tolerance(difference)`, except between integers, whose difference is exact, and takes the precision
+   of the calculated value if it is larger, so that the match passes on the next run. Infinite or nan differences are
+   skipped with a warning.
 2. For a broadcast match, ensures `tol` in `match_def` is a list, in which each element starts with its own tolerance,
    then sets the element at the failing index. Otherwise, sets `tol` directly.
 
@@ -559,9 +569,9 @@ that release:
 
 1. Work on a `feature/` branch, see [Git workflow](#git-workflow).
 2. Keep the [public API](reference.md#public-api) backward-compatible: an incompatible change needs a new major
-   version. New public names are exported by `pseudotest/__init__.py`, and new public members of a class are listed in the
-   reference. A new match parameter is not an incompatible change, as long as its name only has lowercase letters and
-   underscores.
+   version. New public names are exported by `pseudotest/__init__.py`, and new public members of a class are listed in
+   the reference. A new match parameter is not an incompatible change, as long as its name only has lowercase letters
+   and underscores.
 3. Add or update tests for new logic and edge cases.
 4. Run `pytest`, `ruff check .`, `ruff format --check .` and `mypy`.
 5. Update the user guide, the reference, and the changelog for any user-facing behavior change.
