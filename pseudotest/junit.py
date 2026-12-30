@@ -24,6 +24,7 @@ class TestFileResult:
         inputs: Number of inputs of the run, or None if it was stopped by an error or no input was selected
         error: Message of this error
         suite: Its test suite in the JUnit report, if there is one, see :func:`suite_xml`
+        skipped: Whether nothing was run, as the test is disabled or none of its inputs is selected
     """
 
     # Not a test class, although its name matches pytest's discovery pattern
@@ -34,6 +35,7 @@ class TestFileResult:
     inputs: int | None = None
     error: str | None = None
     suite: str | None = None
+    skipped: bool = False
 
     @property
     def unselected(self) -> bool:

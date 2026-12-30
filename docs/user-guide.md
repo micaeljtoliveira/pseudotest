@@ -791,7 +791,8 @@ pseudotest test.yaml -D ./bin -i 'water_*' -i methane.in
 pseudotest tests/ -D ./bin --label fast
 ```
 
-Several test files are listed with their outcomes at the end. Every `.yaml` and `.yml` file of a directory, and of its
+Several test files are listed with their outcomes at the end, `[SKIP]` being for those that are disabled or have none of
+the selected inputs. Every `.yaml` and `.yml` file of a directory, and of its
 subdirectories, is taken for a test file: if some are not, give the test files one by one, e.g. with
 `tests/*/test.yaml`. `--junit` writes a report that GitLab, Jenkins and other continuous integration systems can
 display.
@@ -839,7 +840,8 @@ pseudotest-update test.yaml -D ./bin --tolerance
 ```
 
 For each failing numeric match, sets `tol` to `|calculated - reference| × 1.1` rounded up to two significant figures,
-e.g. `0.0038` for a difference of `0.0034`. The tolerance is never smaller than the precision of the calculated value,
+e.g. `0.0038` for a difference of `0.0034`. Between integers, such as the number of lines of a `count`, it is the exact
+difference. The tolerance is never smaller than the precision of the calculated value,
 so that the match passes on the next run. Reference values are not changed. If the values are equal, and the match only
 fails because `tol` is smaller than the precision, `tol` becomes `0.0`.
 
@@ -853,7 +855,8 @@ pseudotest-update test.yaml -D ./bin --reference-all   # all matches
 Replaces the reference values of the failing matches (`--reference`, `-r`) or of all matches (`--reference-all`,
 `-R`) with the calculated values. Tolerances are not changed. The new values keep the format of the old ones: a
 reference written as `1.25568282E-01` stays in scientific notation with the same number of digits, and `-42.5000`
-keeps four decimals. If the match would still fail with these digits, the value is written as the program printed it.
+keeps four decimals. If rounding to these digits would use more than half of the tolerance, the value is written as the
+program printed it, so that the match does not fail with a small difference.
 
 When several inputs share the same matches, at the top level or with YAML anchors, a reference cannot have the values of
 all of them. The value of the first one is kept, with a warning.

@@ -4,7 +4,7 @@ A match containing other matches (mappings under names that are not match parame
 inherited by its children. Any other match is a leaf, which must only contain match parameters.
 """
 
-from collections import ChainMap
+from collections import ChainMap, Counter
 from collections.abc import Iterator, Mapping, MutableMapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -106,8 +106,8 @@ def leaves(
 
 def _find_duplicate(nodes: list[MatchGroup | MatchLeaf]) -> str | None:
     """Return a name that appears several times in the report, if any."""
-    names = [name for node in nodes for name in node.report_names]
-    return next((name for name in names if names.count(name) > 1), None)
+    names = Counter(name for node in nodes for name in node.report_names)
+    return next((name for name, count in names.items() if count > 1), None)
 
 
 def _parse_match(name: str, definition: Any, inherited: dict[str, Any], scope_path: str) -> MatchGroup | MatchLeaf:

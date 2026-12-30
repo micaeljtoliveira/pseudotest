@@ -213,6 +213,19 @@ class TestSeveralFiles:
         output = subprocess.run(command, cwd=source, capture_output=True, text=True, check=True).stdout
         assert output.count(str(source / "pseudotest")) == 2
 
+    @pytest.mark.parametrize("jobs", ["1", "2"])
+    def test_skipped_test_files(self, ws, jobs):
+        """They are not shown as if they had passed."""
+        ws.mock()
+        good, *_ = self.files(ws)
+        off = str(ws.config("Name: Off\nEnabled: false\n", "off.yaml"))
+        other = str(ws.config("Name: Other\nInputs: {other: }\n", "other.yaml"))
+        result = ws._call(main, [good, off, other, "-D", str(ws.bin), "-i", "input*", "-j", jobs])
+        summary = [" ".join(line.split()) for line in result.out.partition("\nTest files:\n")[2].splitlines()]
+        assert summary[:3] == [f"{good} [ OK ]", f"{off} [SKIP]", f"{other} [SKIP]"]
+        assert summary[3:] == ["Total test files : 3", "Skipped test files: 2", "Failed test files : 0"]
+        assert result.rc == ExitCode.OK
+
     def test_updated_file_needs_a_single_test_file(self, ws, capsys):
         for files in (self.files(ws), [str(ws.root)]):
             with pytest.raises(SystemExit) as exit_info:
@@ -579,7 +592,12 @@ class TestOutput:
         ws.config(self.CONFIG.replace("VALUE", "-42.5").replace("EXECUTABLE", "fails"))
         out = ws._call(main, [str(good), str(ws.test_file), *args]).out
         summary = [" ".join(line.split()) for line in out.partition("\nTest files:\n")[2].splitlines()]
-        assert summary == [f"{ws.test_file} [FAIL]", "Total test files : 2", "Failed test files : 1"]
+        assert summary == [
+            f"{ws.test_file} [FAIL]",
+            "Total test files : 2",
+            "Skipped test files: 0",
+            "Failed test files : 1",
+        ]
 
     def test_preserved_directory_shown(self, ws):
         ws.mock()

@@ -169,7 +169,7 @@ def test_worker(ws, suite, tmp_path):
         "pseudotest.cli_compare:compare_builds", path, json.dumps(options), "false", str(tmp_path / "outcome")
     )
     outcome = json.loads((tmp_path / "outcome").read_text())
-    assert outcome == {"path": path, "exit_code": 0, "inputs": 1, "error": None, "suite": None}
+    assert outcome == {"path": path, "exit_code": 0, "inputs": 1, "error": None, "suite": None, "skipped": False}
 
 
 def test_worker_that_stops(suite, monkeypatch):

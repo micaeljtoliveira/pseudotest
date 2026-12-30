@@ -7,9 +7,19 @@ on:
 env:
   PY_VERSION: 3.12
 
+permissions:
+  contents: read
+
 jobs:
+  tests:
+    name: Tests
+    if: github.repository == 'micaeljtoliveira/pseudotest'  # exclude forks
+    uses: ./.github/workflows/ci.yml
+    secrets: inherit
+
   pypi-build:
     name: Build package for PyPI
+    needs: ['tests']
     if: github.repository == 'micaeljtoliveira/pseudotest'  # exclude forks
     runs-on: ubuntu-latest
     steps:

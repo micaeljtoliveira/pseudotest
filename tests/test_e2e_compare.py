@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from pseudotest import compare_main
+from pseudotest import build_comparator, compare_main
 from pseudotest.build_comparator import compare_contents
 from pseudotest.exceptions import ExitCode
 from pseudotest.masks import hide_numbers
@@ -466,6 +466,31 @@ def test_outputs_do_not_depend_on_the_candidate(ws, builds, change):
     inputs = ws.load_report()["Inputs"]
     assert [list(result["Outputs"]) for result in inputs.values()] == [["f"], []]
     assert list(inputs["input.txt"]["Differences"]) == ([change] if change else [])
+
+
+def test_extra_files_are_not_read(ws, builds, monkeypatch):
+    """They can be large. The last input writes one again with the same content, which does not make it an output."""
+    ws.config("""\
+        Name: T
+        Executable: mock.py
+        Inputs:
+          first: {File: input.txt, ExtraFiles: [extra]}
+          second: {File: input.txt, ExtraFiles: [extra]}
+          third: {File: input.txt}
+          last: {File: input.txt, Arguments: [write]}
+    """)
+    ws.input("extra", "content")
+    builds({}, {})
+    script = "#!/usr/bin/env python3\nimport sys\nopen('f', 'a').write('1')\n"
+    script += "if 'write' in sys.argv:\n    open('extra', 'w').write('content')\n"
+    for name in ("mock.py", "../new/mock.py"):
+        ws.executable(script, name)
+    read = []
+    original = build_comparator._read_output
+    monkeypatch.setattr(build_comparator, "_read_output", lambda file: read.append(file.name) or original(file))
+    assert ws.compare("--report", str(ws.report)).rc == OK
+    assert read.count("extra") == 2
+    assert [list(result["Outputs"]) for result in ws.load_report()["Inputs"].values()] == [["f"]] * 4
 
 
 def test_file_removed_by_the_candidate(ws, builds):

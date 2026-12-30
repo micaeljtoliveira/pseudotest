@@ -73,6 +73,12 @@ Other changes:
 - Large tables that differ from their reference are compared about three times faster. ([#55])
 - A failed execution gives its exit code. ([#40])
 - `pseudotest-update -o FILE` always writes `FILE`. ([#26])
+- `pseudotest-update -t` gives integers, e.g. a `count`, the exact difference as tolerance, instead of adding 10%. ([#88])
+- `pseudotest-update -r` and `-R` only keep the number of digits of a reference if the rounding uses at most half of the
+  tolerance. ([#88])
+- The control characters of the values are escaped in the details of a failure. ([#87])
+- The matches that several inputs share are read once, which makes a test with many of them about three times faster, and
+  `pseudotest-compare` does not read the extra files that the programs leave as they are. ([#89])
 
 ### Added
 
@@ -93,7 +99,8 @@ Other changes:
 - `ExtraFiles` accepts directories and patterns. ([#41])
 - `pseudotest-compare --streams` compares the standard output and error too. ([#42])
 - `pseudotest`, `pseudotest-update` and `pseudotest-compare` accept several test files, and directories containing them,
-  and `-j/--jobs N` runs several at the same time. `--junit` works with all three. ([#57], [#60])
+  and `-j/--jobs N` runs several at the same time. `--junit` works with all three. The summary counts the test files
+  that are skipped. ([#57], [#60], [#87])
 - `pseudotest --check` only checks the test files, and that the files they use exist. ([#57])
 - `Labels`, and `--label` to only run the test files that have one of them. ([#57])
 - `File`, the input file of an input, whose name is then free, so that several inputs can have the same file, and
@@ -385,6 +392,9 @@ First release:
 [#83]: https://github.com/micaeljtoliveira/pseudotest/issues/83
 [#84]: https://github.com/micaeljtoliveira/pseudotest/issues/84
 [#85]: https://github.com/micaeljtoliveira/pseudotest/issues/85
+[#87]: https://github.com/micaeljtoliveira/pseudotest/issues/87
+[#88]: https://github.com/micaeljtoliveira/pseudotest/issues/88
+[#89]: https://github.com/micaeljtoliveira/pseudotest/issues/89
 
 [Unreleased]: https://github.com/micaeljtoliveira/pseudotest/compare/v1.1.0...HEAD
 [1.1.0]: https://github.com/micaeljtoliveira/pseudotest/compare/v1.0.0...v1.1.0

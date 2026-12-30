@@ -52,6 +52,10 @@ from pseudotest.tables import TableFormat, find_lost_number, has_values
 # ---------------------------------------------------------------------------
 
 
+# Integers below it have an exact floating-point value
+_LARGEST_INTEGER = 2**53
+
+
 def compute_tolerance(difference: float) -> float:
     """Return a tolerance that covers *difference* with a 10 % safety margin.
 
@@ -132,14 +136,15 @@ def format_like(value_str: str, reference: float) -> Any:
 
 
 def _new_reference(result: MatchResult, reference: Any) -> Any:
-    """Return the calculated value in the format of *reference*, or with all its digits if the match would then fail."""
+    """Return the calculated value in the format of *reference*, or with all its digits if too much would be lost."""
     calculated = str(result.calculated)
     if isinstance(reference, float) and math.isfinite(reference) and math.isfinite(parse_number(calculated) or 0.0):
         formatted = format_like(calculated, reference)
         difference = compare(calculated, formatted).difference
         # A relative tolerance changes with the reference
         tolerance = absolute_tolerance(result.params.get("tol"), result.params.get("rtol"), formatted) or 0.0
-        if difference is not None and difference <= tolerance:
+        # The other half of the tolerance is for the differences of the next runs
+        if difference is not None and difference <= tolerance / 2:
             return formatted
     return cast_like(calculated, reference)
 
@@ -395,9 +400,12 @@ class MatchUpdater:
         # Equal values only fail because the tolerance is smaller than the precision of the calculated value, and need
         # none, unless there is also a relative one. Otherwise, a tolerance below that precision would make the match
         # fail anyway.
-        new_tol = 0.0
+        new_tol: float = 0.0
         if difference or result.params.get("rtol"):
-            new_tol = max(compute_tolerance(difference), precision)
+            is_whole = float(difference).is_integer() and difference < _LARGEST_INTEGER
+            is_exact = isinstance(result.reference, int) and not precision and is_whole
+            # Integers have no rounding error, for which the others have a margin
+            new_tol = int(difference) if is_exact else max(compute_tolerance(difference), precision)
         if needs_scalar:
             # A larger tolerance also suits the other elements, which can inherit one
             match_def["tol"] = max(new_tol, *(other.params.get("tol") or 0 for other in results))

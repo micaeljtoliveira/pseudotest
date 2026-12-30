@@ -207,8 +207,7 @@ class TestExecutor:
     """Execute a single test input in a temporary directory.
 
     Args:
-        keep_input: Whether to leave the copy of the input in the working directory, for the caller to remove. The
-            caller then finds the outputs by itself, so ``left_files`` is not set in the results.
+        keep_input: Whether to leave the copy of the input in the working directory, for the caller to remove
         timeout_factor: Factor multiplying all the timeouts
     """
 
@@ -259,7 +258,7 @@ class TestExecutor:
         input_copy = temp_dir / self.files.input_name if self.files.input_name else None
         stdin_file = input_copy if input_copy and input_method == "stdin" else Path(os.devnull)
         # After the copies, so that an extra file is only an output if the program changes it
-        left_files = None if self.keep_input else LeftFiles(temp_dir, ignored=input_copy)
+        left_files = LeftFiles(temp_dir, ignored=input_copy)
 
         try:
             timeout = input_config.get("Timeout", timeout) * self.timeout_factor

@@ -51,8 +51,10 @@ def _run_file(
         except NoInputError:
             # Only an error if the other test files have no such input either, see _check_selection()
             Console(colors, args.quiet).info("No input selected: skipping test")
+            result.skipped = True
             return ExitCode.OK
         result.inputs = len(summary.inputs)
+        result.skipped = not summary.enabled
         if args.junit:
             result.suite = suite_xml(test_file, summary)
         return summary.exit_code
@@ -132,6 +134,7 @@ def _check_selection(results: list[TestFileResult], patterns: list[str], labels:
         for result in unselected:
             result.error = message
             result.exit_code = ExitCode.USAGE
+            result.skipped = False
 
 
 def _print_summary(results: list[TestFileResult], console: Console) -> None:
@@ -140,8 +143,12 @@ def _print_summary(results: list[TestFileResult], console: Console) -> None:
     write = console.show if failed else console.info
     write("\nTest files:")
     for result in results:
-        console.status(result.path, result.exit_code == ExitCode.OK, 1)
+        if result.skipped:
+            console.skipped(result.path, 1)
+        else:
+            console.status(result.path, result.exit_code == ExitCode.OK, 1)
     write(f"Total test files  : {len(results):-5}", 1)
+    write(f"Skipped test files: {sum(result.skipped for result in results):-5}", 1)
     write(f"Failed test files : {failed:-5}", 1)
 
 
