@@ -77,6 +77,7 @@ yaml = _make_yaml()
 
 # Any of these keys tells a test file from the other YAML files of a directory
 _TEST_FILE_KEYS = {"Name", "Executable", "Inputs"}
+_TEST_FILE_KEY = re.compile(rf"""^["']?({"|".join(sorted(_TEST_FILE_KEYS))})["']?\s*:""", re.MULTILINE)
 
 
 def load_yaml(file: Path, description: str) -> tuple[str, Any]:
@@ -352,9 +353,18 @@ def check_writable(file: Path) -> None:
 def _is_test_file(file: Path) -> bool:
     """Whether a YAML file of a directory is meant as a test file, even an incorrect one, whose errors are reported"""
     try:
+        text = file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return True
+    # Most files are told apart without the long parsing, which the test files need again when they run
+    if _TEST_FILE_KEY.search(text):
+        return True
+    if not any(key in text for key in _TEST_FILE_KEYS):
+        return False
+    try:
         _, content = load_yaml(file, "test file")
     except UsageError:
-        return True
+        return False
     return isinstance(content, Mapping) and not _TEST_FILE_KEYS.isdisjoint(content)
 
 
@@ -376,6 +386,7 @@ def find_test_files(paths: Sequence[str]) -> list[str]:
         UsageError: If a directory has no test file
     """
     files: dict[Path, str] = {}
+    skipped: dict[Path, Path] = {}
     for path in paths:
         if not Path(path).is_dir():
             files.setdefault(Path(path).resolve(), path)
@@ -386,9 +397,13 @@ def find_test_files(paths: Sequence[str]) -> list[str]:
                 files.setdefault(file.resolve(), str(file))
                 found = True
             else:
-                logging.warning(f"Skipping {file}, which is not a test file: it has no Name, Executable or Inputs")
+                skipped.setdefault(file.resolve(), file)
         if not found:
             raise UsageError(f"No test file in directory: {path}")
+    for resolved, file in skipped.items():
+        # One that is also named on the command line is run
+        if resolved not in files:
+            logging.warning(f"Skipping {file}, which is not a test file: it has no Name, Executable or Inputs")
     return list(files.values())
 
 

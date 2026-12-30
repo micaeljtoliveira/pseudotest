@@ -212,8 +212,8 @@ The test files of a directory, and of its subdirectories, are its `.yaml` and `.
 except:
 
 - those that are hidden or in a hidden subdirectory, i.e. whose name starts with a dot;
-- those with none of the top-level keys `Name`, `Executable` and `Inputs`, such as a masks file. A warning gives the name
-  of each one.
+- those with none of the top-level keys `Name`, `Executable` and `Inputs`, such as a masks file or a report. A warning gives the name
+  of each one. A file with one of them is run even if it has errors, which are reported.
 
 It is an error if there is no test file. A file named on the command line is always taken for a test file.
 
@@ -485,8 +485,8 @@ API either.
 
 A minor release can add new keys, new match parameters, new options, new keys in the reports and new attributes. A match
 cannot have the name of a parameter, so a new parameter could clash with the name of one of your matches. The parameters
-only have lowercase letters and underscores, now and in the future: a name with a capital, a space or a digit, such as
-`Total energy`, never clashes.
+of `pseudotest` only have lowercase letters and underscores, now and in the future: a name with a capital, a space or a
+digit, such as `Total energy`, never clashes with them. Follow the same rule for the parameters of your plugins.
 
 ## Python API
 
@@ -540,7 +540,7 @@ it into exit code 2.
 
 | Class | Public members |
 |---|---|
-| `PseudoTestRunner` | `PseudoTestRunner(colors=None, quiet=False)`, and `run()` with the arguments above |
+| `PseudoTestRunner` | `PseudoTestRunner(colors=None, *, quiet=False)`, and `run()` with the arguments above |
 | `RunSummary`, `InputResult`, `MatchResult` | The attributes listed above. `run()` creates these objects: the arguments of the classes are internal |
 | `UpdateMode` | `TOLERANCE`, `REFERENCE` and `REFERENCE_ALL`, and their values |
 | `Colors` | `Colors(enabled=None)`, and the attributes `enabled`, `BLUE`, `RED`, `GREEN` and `RESET` |

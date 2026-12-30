@@ -47,6 +47,7 @@ most cases, such a test was not checking what it seemed to check:
 - An input or extra file cannot be copied to `stdout` or `stderr`, which are overwritten by the output of the executable.
   ([#48])
 
+- In the Python interface, the argument `executor` of `PseudoTestRunner` is internal, and must be given by name. ([#86])
 - The processes that an executable leaves in the background are stopped when it ends. ([#82])
 
 The [User Guide](docs/user-guide.md#upgrading-from-1x) says how to upgrade.

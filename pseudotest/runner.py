@@ -38,15 +38,16 @@ class PseudoTestRunner:
 
     Args:
         colors: Terminal colour helper (default: auto-detect TTY).
-        executor: Test execution engine (default: subprocess-based).
         quiet: Whether to only print the failures.
+        executor: Test execution engine (default: subprocess-based). Internal.
     """
 
     def __init__(
         self,
         colors: Colors | None = None,
-        executor: TestExecutor | None = None,
+        *,
         quiet: bool = False,
+        executor: TestExecutor | None = None,
     ):
         self.console = Console(colors, quiet)
         self.executor = executor or TestExecutor()

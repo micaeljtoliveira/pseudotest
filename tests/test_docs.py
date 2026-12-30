@@ -93,6 +93,11 @@ def test_names_of_the_parameters():
 def test_attributes_of_the_results(result):
     """The attributes that are not in the reference are internal, and must be known to be."""
     text = (ROOT / "docs" / "reference.md").read_text().partition("`run()` returns a `RunSummary`")[2]
+    rows = [line for line in text.partition("###")[0].splitlines() if line.startswith("|")]
+    if result is RunSummary:
+        text = " ".join(row.split("|")[1] for row in rows)
+    else:
+        text = next(row for row in rows if f"| `{result.__name__}` of each" in row)
     names = {field.name for field in fields(result)} | {k for k, v in vars(result).items() if isinstance(v, property)}
     internal = {"params"} if result is MatchResult else set()
     assert {name for name in names if f"`{name}`" not in text} == internal

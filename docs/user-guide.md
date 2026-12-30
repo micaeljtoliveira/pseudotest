@@ -300,7 +300,8 @@ Matches:
 A match is a group when it contains other matches, i.e. mappings under names that are not match parameters.
 Otherwise it is a leaf, and it can only contain match parameters: a misspelled parameter such as `fiel:` is reported
 as an error. For the same reason, a match cannot be named after a parameter, such as `count` or `value`. Later versions
-may add parameters: a name with a capital, a space or a digit, such as `Total energy`, will never be one.
+may add parameters: a name with a capital, a space or a digit, such as `Total energy`, will never be one,
+unless a plugin registers it.
 
 The whole test file is checked before the first input runs. To define YAML anchors, use a top-level key starting with
 `x-`, which is ignored:
@@ -1037,8 +1038,8 @@ Like `pseudotest`, `pseudotest-compare` accepts several test files and directori
 OMP_NUM_THREADS=1 pseudotest-compare tests/ -b ./bin-old -c ./bin-new -m masks.yaml --jobs 0 --report report.yaml
 ```
 
-A summary lists the files that differ. The masks and the report must not be in a directory given as an argument, where
-every YAML file is taken for a test file.
+A summary lists the files that differ. The masks and the report can be in a directory given as an argument, with
+a warning, as they are not test files.
 
 ### Keeping a record of the outputs
 
