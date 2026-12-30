@@ -183,8 +183,15 @@ class TestSave:
         b"\xef\xbb\xbf# title\n---\nName: t\n",
         b"Name: t\n...\n# after the end\n",
         b"Name: t\n... # end",
+        b"Name: t\n# before\n\n...\n# after\n",
+        b"Name: t\nx-a: |+\n  a\n\n",
+        b"Name: t\nx-a: |+\n  a\n\n...\n",
+        b"Name: t\nx-a:\n- |\n  a\n\n  # text\n...\n",
     ],
-    ids=["integers", "CRLF", "byte order mark", "end", "end without newline"],
+    ids=[
+        *("integers", "CRLF", "byte order mark", "end", "end without newline"),
+        *("comments around the end", "text without end", "text with end", "text like a comment"),
+    ],
 )
 def test_bytes_kept(tmp_path, text):
     file = tmp_path / "test.yaml"

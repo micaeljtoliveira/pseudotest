@@ -332,7 +332,7 @@ Without `MPIEXEC_NUMPROC_FLAG`, the flag giving the number of processes depends 
 | `1` | At least one execution or match failed, the two builds compared differ, the reports differ from the record, or a record is not written because the baseline failed |
 | `2` | Usage error: invalid command line, test file, masks file, record or report of a comparison missing or invalid, executable, input or extra file missing |
 | `3` | A report, a record or an updated test file cannot be written |
-| `128` + *n* | The command was asked to end by the signal *n*, e.g. `143` for `SIGTERM` and `130` for Ctrl-C; the executable is stopped too |
+| `128` + *n* | The command was asked to end by the signal *n*, e.g. `143` for `SIGTERM` and `130` for Ctrl-C; the executable is stopped too. It is `141` when nothing reads the output of the command any more, e.g. after `head` ends |
 | `99` | Internal error, i.e. a bug in pseudotest; use `-vv` to see the traceback |
 
 With several test files, the exit code is the largest one. An error in a file does not stop the others, and its

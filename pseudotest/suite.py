@@ -35,7 +35,8 @@ _WORKER = [
     "-c",
     "import sys; root = sys.argv.pop(1); root in sys.path or sys.path.insert(0, root); "
     "from pseudotest.suite import run_worker; run_worker(*sys.argv[1:])",
-    str(Path(__file__).resolve().parents[1]),
+    # As it is in sys.path, i.e. with its symbolic links
+    str(Path(__file__).absolute().parents[1]),
 ]
 
 

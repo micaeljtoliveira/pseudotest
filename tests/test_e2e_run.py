@@ -99,6 +99,27 @@ class TestMatches:
         assert "'step 9' not found in 'log'" in result.out
         assert "The group of 'step(x)?' is not in line 'step 1 E=1.50'" in result.out
 
+    @pytest.mark.parametrize("function", ["is_file", "open"])
+    def test_unreadable_files(self, ws, monkeypatch, function):
+        """Root can read everything, so the answers of the system are replaced."""
+        ws.mock()
+        ws.input("table", "1\n")
+        ws.matches("m: {file: results.txt, reference_file: table}")
+        original = getattr(Path, function)
+        unreadable = "table"
+
+        def fail(path, *args, **kwargs):
+            if path.name == unreadable:
+                raise PermissionError(13, "Permission denied")
+            return original(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, function, fail)
+        result = ws.run()
+        assert (result.rc, "table: Permission denied" in result.log) == (ExitCode.USAGE, True)
+        unreadable = ws.test_file.name
+        result = ws.run()
+        assert (result.rc, "Failed to load test file" in result.log) == (ExitCode.USAGE, True)
+
     def test_named_pipe(self, ws):
         """Reading a pipe that nothing writes to would wait for ever."""
         ws.executable("#!/bin/sh\nmkfifo pipe\n")

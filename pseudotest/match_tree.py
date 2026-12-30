@@ -150,7 +150,7 @@ def check_reference_files(nodes: list[MatchGroup | MatchLeaf], test_dir: Path) -
     """Check that the reference files of a tree of matches are in the directory of the test file, with values.
 
     Raises:
-        UsageError: If a file is missing, or has nothing to compare
+        UsageError: If a file is missing, cannot be read, or has nothing to compare
     """
     for node in nodes:
         if isinstance(node, MatchGroup):
@@ -160,7 +160,10 @@ def check_reference_files(nodes: list[MatchGroup | MatchLeaf], test_dir: Path) -
             if "reference_file" not in params:
                 continue
             file = test_dir / params["reference_file"]
-            if not file.is_file():
-                raise UsageError(f"Reference file not found: {file}")
-            if not has_values(read_table(file), TableFormat.of(params)):
-                raise UsageError(f"Reference file has no values: {file}")
+            try:
+                if not file.is_file():
+                    raise UsageError(f"Reference file not found: {file}")
+                if not has_values(read_table(file), TableFormat.of(params)):
+                    raise UsageError(f"Reference file has no values: {file}")
+            except OSError as e:
+                raise UsageError(f"Cannot read {file}: {e.strerror}") from e
