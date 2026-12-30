@@ -7,7 +7,7 @@ are not evaluated.
 
 import hashlib
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import islice, zip_longest
 from os.path import commonprefix
@@ -25,6 +25,7 @@ from pseudotest.executor import (
     working_directory,
 )
 from pseudotest.formatting import Colors, Console
+from pseudotest.left_files import LeftFiles
 from pseudotest.masks import Rule, hide_numbers, is_ignored, load_masks, mask_text, tolerances
 from pseudotest.preparation import open_test, select_inputs
 from pseudotest.report import append_report
@@ -327,6 +328,8 @@ class BuildComparator:
         self.streams = False
         # Digests of the files left by the previous input with each build, by path
         self._previous: dict[str, tuple[str | None, ...]] = {}
+        # Digests of the extra files, by their originals
+        self._source_digests: dict[Path, str] = {}
 
     def run(
         self,
@@ -362,6 +365,7 @@ class BuildComparator:
         self.masks = load_masks(Path(masks_file)) if masks_file else []
         self.streams = streams
         self._previous = {}
+        self._source_digests = {}
         summary = ComparisonSummary(
             test_config.name, enabled=test_config.enabled, skip_reason=test_config.disabled_reason()
         )
@@ -409,18 +413,20 @@ class BuildComparator:
                 skipped[input_name] = "was skipped"
                 continue
             result = InputComparison(input_name, scope.get("ExpectedFailure", False), {})
+            left_files: dict[str, LeftFiles | None] = {}
             for side in SIDES:
                 # Both builds run in the same place, as some programs write the path of their working directory
                 work_dir = (root / side).rename(root / "run")
                 execution = self.executor.execute(
                     scope, input_name, test_config.directory, builds[side], work_dir, timeout
                 )
+                left_files[side] = execution.left_files
                 result.exit_codes[side] = execution.exit_code
                 result.elapsed += execution.elapsed
                 if execution.error:
                     self.console.show(f"{input_name}: {side} {execution.error}", 1)
                 work_dir.rename(root / side)
-            self._compare_outputs(root, result)
+            self._compare_outputs(root, result, left_files)
             self._display(result)
             summary.inputs.append(result)
             # Only depends on the baseline, so that its outputs can be compared with those of another run
@@ -428,7 +434,25 @@ class BuildComparator:
             if exit_code is None or not is_expected_exit(exit_code, result.expected_failure):
                 skipped[input_name] = "failed with the baseline"
 
-    def _compare_outputs(self, root: Path, result: InputComparison) -> None:
+    def _unchanged_digests(
+        self, root: Path, path: str, left_files: Mapping[str, LeftFiles | None]
+    ) -> tuple[str | None, ...] | None:
+        """Return the digests of a file that no build wrote, without reading it, or None if it must be compared.
+
+        The extra files can be large, and are usually only read by the programs.
+        """
+        previous, source = self._previous.get(path), self.executor.files.sources.get(path)
+        untouched = [files is not None and files.is_untouched(root / side, path) for side, files in left_files.items()]
+        if path in STREAMS or not all(untouched):
+            return None
+        if source is None:
+            return previous
+        if source not in self._source_digests:
+            with source.open("rb") as f:
+                self._source_digests[source] = hashlib.file_digest(f, "sha256").hexdigest()
+        return (self._source_digests[source],) * len(SIDES)
+
+    def _compare_outputs(self, root: Path, result: InputComparison, left_files: Mapping[str, LeftFiles | None]) -> None:
         """Compare the files of the working directories, and add their differences to *result*.
 
         The inputs of a test share a working directory, so a file that both builds left as it was after the previous
@@ -441,31 +465,11 @@ class BuildComparator:
         for path in sorted(_output_files(root / "baseline") | _output_files(root / "candidate")):
             if is_ignored(path, self.masks):
                 continue
-            contents = [_read_output(root / side / path) for side in SIDES]
-            # They often hold times, so they are only compared when asked, and always exist, even if nothing is written
-            if path in STREAMS and (not self.streams or contents == [b"", b""]):
+            if unchanged := self._unchanged_digests(root, path, left_files):
+                current[path] = unchanged
                 continue
-            current[path] = tuple(None if c is None else hashlib.sha256(c).hexdigest() for c in contents)
-            source = files.sources.get(path)
-            original = source.read_bytes() if source else None
-            # Every input writes its own streams, even if they are the same as those of the previous one
-            previous = self._previous.get(path) if path not in STREAMS else None
-            # Whether each build changed the file, which is not an output otherwise
-            changed = [
-                (original is None or content != original) and (previous is None or digest != previous[i])
-                for i, (content, digest) in enumerate(zip(contents, current[path], strict=True))
-            ]
-            baseline, candidate = contents
-            # Whatever the candidate does, as the outputs of a baseline can be compared with those of another run
-            if baseline is not None and changed[0]:
-                result.outputs[path] = _masked_digest(path, baseline, self.masks)
-            if not any(changed):
-                continue
-            if baseline is None or candidate is None:
-                kind = "only in candidate" if baseline is None else "only in baseline"
-                result.differences.append(FileDifference(path, kind))
-            elif difference := compare_contents(path, baseline, candidate, self.masks):
-                result.differences.append(difference)
+            if digests := self._compare_file(root, path, result):
+                current[path] = digests
         # The next inputs must not see the copy of this one
         for side in SIDES:
             make_writable(root / side)
@@ -473,6 +477,35 @@ class BuildComparator:
                 (root / side / files.input_name).unlink(missing_ok=True)
         current.pop(files.input_name or "", None)
         self._previous = current
+
+    def _compare_file(self, root: Path, path: str, result: InputComparison) -> tuple[str | None, ...] | None:
+        """Compare a file, and return its digest with each build, or None if it is a stream that is not compared."""
+        contents = [_read_output(root / side / path) for side in SIDES]
+        # They often hold times, so they are only compared when asked, and always exist, even if nothing is written
+        if path in STREAMS and (not self.streams or contents == [b"", b""]):
+            return None
+        digests = tuple(None if c is None else hashlib.sha256(c).hexdigest() for c in contents)
+        source = self.executor.files.sources.get(path)
+        original = source.read_bytes() if source else None
+        # Every input writes its own streams, even if they are the same as those of the previous one
+        previous = self._previous.get(path) if path not in STREAMS else None
+        # Whether each build changed the file, which is not an output otherwise. An extra file is copied for each input
+        changed = [
+            content != original if original is not None else previous is None or digest != previous[i]
+            for i, (content, digest) in enumerate(zip(contents, digests, strict=True))
+        ]
+        baseline, candidate = contents
+        # Whatever the candidate does, as the outputs of a baseline can be compared with those of another run
+        if baseline is not None and changed[0]:
+            result.outputs[path] = _masked_digest(path, baseline, self.masks)
+        if not any(changed):
+            return digests
+        if baseline is None or candidate is None:
+            kind = "only in candidate" if baseline is None else "only in baseline"
+            result.differences.append(FileDifference(path, kind))
+        elif difference := compare_contents(path, baseline, candidate, self.masks):
+            result.differences.append(difference)
+        return digests
 
     def _display(self, result: InputComparison) -> None:
         """Print the outcome of an input and, when the builds differ, why."""

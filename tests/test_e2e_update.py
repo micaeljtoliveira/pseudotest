@@ -339,12 +339,33 @@ def test_tolerance_of_a_number_in_quotes(ws):
     assert "Not updating the tolerance of 'energy', whose reference is in quotes" in result.log
 
 
-def test_tolerance_of_a_count(ws):
+@pytest.mark.parametrize(
+    ("match", "tol"),
+    [
+        # The only other number of lines that is accepted is the one that was found
+        ("file: out, grep: E, count: 14", "tol: 11}"),
+        ("file: out, line: 1, field: 2, value: 1", "tol: 0.55}"),
+        ("file: out, line: 1, field: 2, value: 0.5", "tol: 1.1}"),
+        # A zero in scientific notation is exact too, but the next run can give another number
+        ("file: zero, line: 1, field: 1, value: 1", "tol: 1.1}"),
+    ],
+)
+def test_tolerance_of_an_integer(ws, match, tol):
     """Integers are exact, so only their difference matters."""
-    ws.mock(files={"out": "E\nE\n"})
-    ws.matches("lines: {file: out, grep: E, count: 1}")
+    ws.mock(files={"out": "E 1.5\nE\nE\n", "zero": "0.00E+00\n"})
+    ws.matches(f"lines: {{{match}}}")
     ws.update("-t")
-    assert ws.load_matches()["lines"]["tol"] == 1.1
+    assert tol in ws.test_file.read_text()
+    assert ws.run().rc == ExitCode.OK
+
+
+@pytest.mark.parametrize(("tol", "value"), [("0.06", "1.15"), ("0.1", "1.2"), ("0.2", "1.2")])
+def test_reference_keeps_half_of_the_tolerance(ws, tol, value):
+    """Rounding to the digits of the old reference could leave nothing for the differences of the next runs."""
+    ws.mock(files={"out": "1.15\n"})
+    ws.matches(f"m: {{file: out, line: 1, field: 1, value: 3.0, tol: {tol}}}")
+    ws.update("-r")
+    assert f"value: {value}," in ws.test_file.read_text()
 
 
 @pytest.mark.parametrize(("value", "tol"), [("1.23", 0.01), ("1.2", 0.033)])

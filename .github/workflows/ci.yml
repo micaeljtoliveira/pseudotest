@@ -8,6 +8,8 @@ on:
     branches: [ "main" ]
   # Also of those based on the branch of another one
   pull_request:
+  # Before the publication of a release, see cd.yml
+  workflow_call:
 
 permissions:
   contents: read

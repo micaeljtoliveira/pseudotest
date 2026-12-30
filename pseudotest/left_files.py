@@ -10,10 +10,10 @@ _SECOND = 1_000_000_000
 _CLOCK_RESOLUTION = _SECOND // 100
 
 
-def _identity(path: Path) -> tuple[tuple[int, int], int] | None:
+def _identity(path: Path, follow_symlinks: bool = True) -> tuple[tuple[int, int], int] | None:
     """Return the inode of a file and the date of its last change, or None if it is not a file or cannot be examined."""
     try:
-        status = path.stat()
+        status = path.stat(follow_symlinks=follow_symlinks)
     except OSError:
         return None
     return ((status.st_dev, status.st_ino), status.st_ctime_ns) if stat.S_ISREG(status.st_mode) else None
@@ -31,8 +31,10 @@ class LeftFiles:
     """
 
     def __init__(self, work_dir: Path, ignored: Path | None = None):
-        found = (_identity(path) for path in work_dir.rglob("*") if path != ignored)
-        self._files = dict(filter(None, found))
+        paths = [path for path in work_dir.rglob("*") if path != ignored]
+        self._files = dict(filter(None, map(_identity, paths)))
+        # The working directory can be renamed
+        self._places = {path.relative_to(work_dir): _identity(path, follow_symlinks=False) for path in paths}
         dates = self._files.values()
         resolution = _CLOCK_RESOLUTION if any(date % _SECOND for date in dates) else _SECOND
         # A change made just after the last one could have the same date
@@ -42,6 +44,15 @@ class LeftFiles:
     def __contains__(self, path: Path) -> bool:
         identity = _identity(path)
         return identity is not None and self._files.get(identity[0]) == identity[1]
+
+    def is_untouched(self, work_dir: Path, name: str) -> bool:
+        """Whether the file called *name* in the working directory is the same as before the input ran.
+
+        Contrary to one that is *in* the left files, it cannot be a link, nor have been moved there with its directory,
+        which does not change the date of the file.
+        """
+        identity = _identity(work_dir / name, follow_symlinks=False)
+        return identity is not None and self._places.get(Path(name)) == identity
 
     def __bool__(self) -> bool:
         return bool(self._files)

@@ -2,10 +2,14 @@
 
 import logging
 import os
+import re
 import sys
 
 from pseudotest.comparator import QUOTED_NUMBER, parse_number
 from pseudotest.results import MatchResult
+
+# Control characters, except for the tabulations and the ends of the lines
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 INDENT_STEP = 2
 STATUS_COLUMN = 58
@@ -103,6 +107,11 @@ class Console:
         write = self.info if success and not always else self.show
         write(f"{name:<{STATUS_COLUMN - len(indent(level))}} {text}", level)
 
+    def skipped(self, name: str, level: int = 2) -> None:
+        """Print the status of what did not run, with the same *name* and *level* as in :meth:`status`."""
+        text = f"[{self.colors.BLUE}SKIP{self.colors.RESET}]"
+        self.info(f"{name:<{STATUS_COLUMN - len(indent(level))}} {text}", level)
+
     def details(self, lines: list[str], level: int = 2) -> None:
         """Print the details of a failure between two separators.
 
@@ -111,7 +120,7 @@ class Console:
             level: Nesting level of what failed
         """
         separator = "-" * 45
-        for line in [separator, *lines, separator]:
+        for line in [separator, *map(_visible, lines), separator]:
             self.show(line, level + 1)
 
     def match_result(self, result: MatchResult, level: int = 2) -> None:
@@ -151,6 +160,11 @@ class Console:
         """Print a title in the output of a failed execution, under the heading of the input."""
         self.show("", under=2)
         self.show(f"{self.colors.RED}=== {text} ==={self.colors.RESET}")
+
+
+def _visible(text: str) -> str:
+    """Return *text*, which can come from an output, with its control characters escaped, as they can hide a part."""
+    return _CONTROL.sub(lambda found: f"\\x{ord(found.group()):02x}", text)
 
 
 def _failure_details(result: MatchResult) -> list[str]:

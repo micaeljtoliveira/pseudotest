@@ -99,6 +99,12 @@ class TestMatches:
         assert "'step 9' not found in 'log'" in result.out
         assert "The group of 'step(x)?' is not in line 'step 1 E=1.50'" in result.out
 
+    def test_control_characters_of_a_value(self, ws):
+        """They could hide the value in a terminal."""
+        ws.mock(files={"log": "E \x1b[2K\x9b1\n"})
+        ws.matches("e: {file: log, line: 1, field: 2, value: 1.0}")
+        assert r"Calculated value : '\x1b[2K\x9b1'" in ws.run().out
+
     @pytest.mark.parametrize("function", ["is_file", "open"])
     def test_unreadable_files(self, ws, monkeypatch, function):
         """Root can read everything, so the answers of the system are replaced."""

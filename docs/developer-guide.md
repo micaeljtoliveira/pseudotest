@@ -108,7 +108,7 @@ Key design choices:
    so that programs writing the path of their working directory give the same output with both.
 2. For each input, run both builds, and compare the exit codes and the files. The digests of the files left by the
    previous input are kept, so that a file neither build touched is skipped, as are unchanged copies of the input and of
-   the extra files. The outputs in the report are chosen from the files of the baseline alone, for `pseudotest-record`.
+   the extra files. Those that `LeftFiles` knows are not even read, as they can be large. The outputs in the report are chosen from the files of the baseline alone, for `pseudotest-record`.
 3. Compare files with `compare_contents`: `masks.mask_text` replaces the masked text by a null byte, which a text file
    does not contain, and the lines are then compared exactly, or with the tolerances of the file.
 
@@ -403,7 +403,7 @@ failures are skipped.
 
 **Tolerance mode** (`_update_tolerance`):
 
-1. Computes `compute_tolerance(difference)`, and takes the precision of the calculated value if it is larger, so that
+1. Computes `compute_tolerance(difference)`, except between integers, whose difference is exact, and takes the precision of the calculated value if it is larger, so that
    the match passes on the next run. Infinite or nan differences are skipped with a warning.
 2. For a broadcast match, ensures `tol` in `match_def` is a list, in which each element starts with its own tolerance,
    then sets the element at the failing index. Otherwise, sets `tol` directly.
@@ -413,7 +413,7 @@ failures are skipped.
 1. Skips, with a warning, a reference inherited from a group, a numeric reference that the calculated value would
    replace with text or nan, and a reference already updated to another value for a previous input.
 2. Writes the calculated value with `format_like`, i.e. in the notation and with the decimals of the reference, or with
-   `cast_like`, i.e. as printed, if the match would still fail.
+   `cast_like`, i.e. as printed, if the rounding would use more than half of the tolerance.
 
 `TestConfig.save` then writes the file. ruamel.yaml keeps the comments, but writes all the levels with the same
 indentation, which is taken from the first input and the first list, and drops what is above a `---` line, which is
@@ -531,8 +531,8 @@ taken from the git tags by setuptools_scm: no file holds the version.
    date of the release, add an empty `[Unreleased]` section above it, and update the links at the end of the file.
    Only fixes found while preparing the release go to the release branch; features go to `main`.
 3. Push the branch and open a pull request to `main`, so that CI runs on it.
-4. When CI passes, tag the tip of the release branch and push the tag. The CD workflow then builds the package from
-   the tag and publishes it to PyPI:
+4. When CI passes, tag the tip of the release branch and push the tag. The CD workflow then runs the CI again, builds
+   the package from the tag and publishes it to PyPI:
 
     ```bash
     git tag vX.Y.Z release/X.Y.Z

@@ -55,6 +55,10 @@ class PseudoTestRunner:
         self.updater: MatchUpdater | None = None
         # Whether the matches of the current input are updated
         self._updating = True
+        # Whether there is a report
+        self._reporting = True
+        # Matches of each input
+        self._matches: dict[str, list[MatchGroup | MatchLeaf]] = {}
 
     def run_matches(
         self,
@@ -97,8 +101,9 @@ class PseudoTestRunner:
                 if self.updater and self._updating:
                     self.updater.apply(node.definition, results)
                     self.updater.apply_tables(results, work_dir, test_dir, left_files)
-                entries = {result.name: ReportWriter.build_match_entry(result) for result in results}
-                report.update({node.name: entries} if node.nested else entries)
+                if self._reporting:
+                    entries = {result.name: ReportWriter.build_match_entry(result) for result in results}
+                    report.update({node.name: entries} if node.nested else entries)
         return report
 
     @staticmethod
@@ -163,8 +168,9 @@ class PseudoTestRunner:
         if result.passed_execution:
             self.console.heading("Matches:", 2)
             first = self.summary.total_matches
-            # Parsed again for each input, as an update can have changed the matches shared by the inputs
-            nodes = self._parse_matches(test_config, input_filename)
+            # An update can have changed the matches, which the inputs can share
+            is_modified = self.updater is not None and self.updater.modified
+            nodes = self._parse_matches(test_config, input_filename) if is_modified else self._matches[input_filename]
             input_report["Matches"] = self.run_matches(
                 nodes, work_dir, execution.left_files, test_dir=test_config.directory
             )
@@ -211,6 +217,8 @@ class PseudoTestRunner:
             CliError: If the report or the updated test file cannot be written
         """
         self.updater = MatchUpdater(update_mode) if update_mode else None
+        self._reporting = report_file is not None
+        self._matches = {}
 
         test_config_file = Path(test_file_path)
         updated_file = (update_output or test_config_file) if update_mode and not dry_run else None
@@ -280,16 +288,22 @@ class PseudoTestRunner:
         self, test_config: TestConfig, patterns: Sequence[str], executable_directories: list[Path | None]
     ) -> list[str]:
         """Check the matches of the test and the files it uses, and return the inputs to run."""
-        matches = {name: self._parse_matches(test_config, name) for name in test_config.data["Inputs"]}
+        # The matches that several inputs share are only parsed once
+        trees: dict[int, list[MatchGroup | MatchLeaf]] = {}
+        for name in test_config.data["Inputs"]:
+            key = id(test_config.input_scope(name).get("Matches"))
+            if key not in trees:
+                trees[key] = self._parse_matches(test_config, name)
+            self._matches[name] = trees[key]
         # Those that every input replaces must be valid too
         shared_matches = parse_matches(test_config.data.get("Matches") or {}, "Matches")
         if self.updater:
-            self.updater.register([*matches.values(), shared_matches])
+            self.updater.register([*trees.values(), shared_matches])
         selected = select_inputs(test_config, patterns, self.executor, executable_directories)
         for name in selected:
             # The files of a disabled input can be missing
             if not test_config.disabled_reason(name):
-                check_reference_files(matches[name], test_config.directory)
+                check_reference_files(self._matches[name], test_config.directory)
         return selected
 
     def _print_summary(self) -> None:

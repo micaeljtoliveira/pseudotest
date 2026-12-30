@@ -694,7 +694,9 @@ def match(
                 "The file was not written by this input, but by a previous one or copied from 'ExtraFiles': "
                 "use 'from_previous: true' if this is intended"
             )
-        calculated, reference_key = handler(work_dir, params)
+        # The parameters are used again for the other inputs, and a registered handler could change them
+        own_params = params if match_type.module is None else params.new_child()
+        calculated, reference_key = handler(work_dir, own_params)
         reference_value = params[reference_key]
     except ExtractionError as e:
         return _failed_match(name, params, str(e), e.reference_key)
