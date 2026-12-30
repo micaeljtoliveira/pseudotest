@@ -2,6 +2,7 @@
 
 import difflib
 import io
+import logging
 import os
 import re
 import shutil
@@ -73,6 +74,10 @@ def _make_yaml() -> YAML:
 
 
 yaml = _make_yaml()
+
+# Any of these keys tells a test file from the other YAML files of a directory
+_TEST_FILE_KEYS = {"Name", "Executable", "Inputs"}
+_TEST_FILE_KEY = re.compile(rf"""^["']?({"|".join(sorted(_TEST_FILE_KEYS))})["']?\s*:""", re.MULTILINE)
 
 
 def load_yaml(file: Path, description: str) -> tuple[str, Any]:
@@ -345,25 +350,60 @@ def check_writable(file: Path) -> None:
             raise CliError(f"Cannot write {file}: {problem}")
 
 
+def _is_test_file(file: Path) -> bool:
+    """Whether a YAML file of a directory is meant as a test file, even an incorrect one, whose errors are reported"""
+    try:
+        text = file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return True
+    # Most files are told apart without the long parsing, which the test files need again when they run
+    if _TEST_FILE_KEY.search(text):
+        return True
+    if not any(key in text for key in _TEST_FILE_KEYS):
+        return False
+    try:
+        _, content = load_yaml(file, "test file")
+    except UsageError:
+        return False
+    return isinstance(content, Mapping) and not _TEST_FILE_KEYS.isdisjoint(content)
+
+
+def _files_of_directory(directory: Path) -> Iterator[Path]:
+    """Yield the YAML files of a directory that are not hidden, in the order of their names"""
+    for file in sorted(directory.rglob("*")):
+        hidden = any(part.startswith(".") for part in file.relative_to(directory).parts)
+        if file.suffix in (".yaml", ".yml") and not hidden and file.is_file():
+            yield file
+
+
 def find_test_files(paths: Sequence[str]) -> list[str]:
-    """Return the test files given on the command line, with each directory replaced by the YAML files it contains
+    """Return the test files given on the command line, with each directory replaced by the test files it contains
 
     The files of a directory, and of its subdirectories, are in the order of their names. A file is only returned once,
-    with the first of its paths.
+    with the first of its paths. The YAML files of a directory that are not test files are skipped, with a warning.
 
     Raises:
-        UsageError: If a directory has no YAML file
+        UsageError: If a directory has no test file
     """
     files: dict[Path, str] = {}
+    skipped: dict[Path, Path] = {}
     for path in paths:
         if not Path(path).is_dir():
             files.setdefault(Path(path).resolve(), path)
             continue
-        found = sorted(file for file in Path(path).rglob("*") if file.suffix in (".yaml", ".yml") and file.is_file())
+        found = False
+        for file in _files_of_directory(Path(path)):
+            if file.resolve() in files or _is_test_file(file):
+                files.setdefault(file.resolve(), str(file))
+                found = True
+            else:
+                skipped.setdefault(file.resolve(), file)
         if not found:
-            raise UsageError(f"No YAML file in directory: {path}")
-        for file in found:
-            files.setdefault(file.resolve(), str(file))
+            raise UsageError(f"No test file in directory: {path}")
+    for resolved, file in skipped.items():
+        # One that is also named on the command line is run
+        if resolved not in files:
+            logging.warning(f"Skipping {file}, which is not a test file: it has no Name, Executable or Inputs")
     return list(files.values())
 
 

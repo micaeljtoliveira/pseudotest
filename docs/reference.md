@@ -190,7 +190,7 @@ pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [--label LABEL] [-p] [-t TIM
 
 | Option | Default | Description |
 |---|---|---|
-| `TEST_FILE` | — | YAML test files to run, or directories, of which every `.yaml` and `.yml` file is run, including those of the subdirectories. A file given twice is run once |
+| `TEST_FILE` | — | YAML test files to run, or directories, of which the test files are run, see [below](#directories-of-test-files). A file given twice is run once |
 | `-D, --directory DIRECTORY` | — | Directory containing the executables. Without it, they are looked up in the current directory, and then in those of `PATH` |
 | `-i, --input PATTERN` | all | Only run the inputs whose name matches `PATTERN`, in which `*`, `?` and `[abc]` have their usual meaning; the exact name of an input only matches this input. It can be repeated. The inputs that the selected ones need, with `DependsOn`, run too, but `pseudotest-update` does not change their matches. It is an error if no input of any test file matches, whether or not other test files are disabled |
 | `--label LABEL` | all | Only run the test files that have `LABEL` in their `Labels`. It can be repeated, for the files that have any of the labels. It is an error if there is none |
@@ -205,6 +205,17 @@ pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [--label LABEL] [-p] [-t TIM
 | `--color WHEN` | `auto` | Use colours `always` or `never`. `auto` does if the output is a terminal, see also [Environment variables](#environment-variables) |
 | `-v`, `-vv` | — | Show INFO or DEBUG messages; `-vv` also shows the full output of failed executions and the traceback of errors |
 | `-V, --version` | — | Show the version and exit |
+
+#### Directories of test files
+
+The test files of a directory, and of its subdirectories, are its `.yaml` and `.yml` files, in the order of their names,
+except:
+
+- those that are hidden or in a hidden subdirectory, i.e. whose name starts with a dot;
+- those with none of the top-level keys `Name`, `Executable` and `Inputs`, such as a masks file or a report. A warning gives the name
+  of each one. A file with one of them is run even if it has errors, which are reported.
+
+It is an error if there is no test file. A file named on the command line is always taken for a test file.
 
 ### `pseudotest-update`
 
@@ -245,7 +256,7 @@ pseudotest-compare TEST_FILE... -b DIR -c DIR [-m FILE] [-s] [-j N] [-i PATTERN]
 
 | Option | Default | Description |
 |---|---|---|
-| `TEST_FILE` | — | YAML test files to run, whose matches are ignored, or directories, of which every `.yaml` and `.yml` file is run, including those of the subdirectories. A file given twice is run once |
+| `TEST_FILE` | — | YAML test files to run, whose matches are ignored, or directories, as for `pseudotest`. A file given twice is run once |
 | `-b, --baseline DIR` | — | Directory containing the executables of the baseline |
 | `-c, --candidate DIR` | — | Directory containing the executables of the candidate |
 | `-m, --masks FILE` | — | YAML file describing the text, the files and the differences between numbers to ignore, see [Masks file](#masks-file) |
@@ -468,8 +479,14 @@ compatible needs a new major version. Its public API is:
   `UpdateMode`, `Colors`, `ReportWriter`, `main`, `update_main`, `compare_main` and `record_main`, and, for new
   match types, `register_match_handler` and `ExtractionError`, and `UsageError`.
 
-The modules of the package and everything they contain are internal, except for these names, and can change in any
-release. The texts of the messages are not part of the API either.
+Everything else in the package is internal, and can change in any release: the modules, and the members of the exported
+classes that are not in [this table](#members-of-the-exported-classes). The texts of the messages are not part of the
+API either.
+
+A minor release can add new keys, new match parameters, new options, new keys in the reports and new attributes. A match
+cannot have the name of a parameter, so a new parameter could clash with the name of one of your matches. The parameters
+of `pseudotest` only have lowercase letters and underscores, now and in the future: a name with a capital, a space or a
+digit, such as `Total energy`, never clashes with them. Follow the same rule for the parameters of your plugins.
 
 ## Python API
 
@@ -501,7 +518,7 @@ for result in summary.match_results:
 
 | Attribute | Description |
 |---|---|
-| `name`, `enabled` | Name of the test, and whether it is enabled; a disabled test is not run |
+| `name`, `enabled`, `skip_reason` | Name of the test, whether it is enabled, and why it was not run if it is disabled |
 | `failed_executions` | Number of inputs whose execution failed |
 | `match_results` | `MatchResult` of each evaluated match, in order: `name`, `passed`, `status`, `calculated`, `reference`, `reference_key`, `tolerance`, `difference`, `precision`, `reason` and `groups` |
 | `inputs` | `InputResult` of each selected input, in order: `name`, `enabled`, `passed_execution`, `execution_error`, `skip_reason`, `elapsed`, `match_results`, and `stdout` and `stderr` if the execution failed |
@@ -518,3 +535,15 @@ The update modes are `UpdateMode.TOLERANCE`, `UpdateMode.REFERENCE` and `UpdateM
 values `"tolerance"`, `"reference"` and `"reference_all"`, as for `-t`, `-r` and
 `-R`. `run()` raises `pseudotest.UsageError` for the usage errors listed above; the command-line tools turn
 it into exit code 2.
+
+### Members of the exported classes
+
+| Class | Public members |
+|---|---|
+| `PseudoTestRunner` | `PseudoTestRunner(colors=None, *, quiet=False)`, and `run()` with the arguments above |
+| `RunSummary`, `InputResult`, `MatchResult` | The attributes listed above. `run()` creates these objects: the arguments of the classes are internal |
+| `UpdateMode` | `TOLERANCE`, `REFERENCE` and `REFERENCE_ALL`, and their values |
+| `Colors` | `Colors(enabled=None)`, and the attributes `enabled`, `BLUE`, `RED`, `GREEN` and `RESET` |
+| `ReportWriter` | `write(report_file, test_file_path, test_config_data, report_inputs, enabled=None)`, which adds the report of a test file to `report_file` |
+| `ExtractionError` | `ExtractionError(reason, reference_key=None)`, and the attribute `reference_key` |
+| `UsageError` | `UsageError(message)` |

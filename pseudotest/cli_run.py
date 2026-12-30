@@ -15,7 +15,7 @@ from pseudotest.suite import run_suite
 
 def run_test(test_file: str, args: argparse.Namespace, colors: Colors) -> RunSummary:
     """Run a test file with the options of the command-line *args*, of ``pseudotest`` or ``pseudotest-update``."""
-    return PseudoTestRunner(colors, TestExecutor(timeout_factor=args.timeout_factor), args.quiet).run(
+    return PseudoTestRunner(colors, quiet=args.quiet, executor=TestExecutor(timeout_factor=args.timeout_factor)).run(
         test_file,
         args.directory,
         preserve_workdir=args.preserve,
@@ -42,7 +42,7 @@ def main(command_line_args: list[str] | None = None) -> int:
     argument_parser = argparse.ArgumentParser(
         prog="pseudotest",
         description="Regression testing utility for scientific software. "
-        "A test_file can also be a directory, of which every YAML file is run.",
+        "A test_file can also be a directory, of which the test files are run.",
     )
     add_common_arguments(argument_parser, timeout_flags=("-t", "--timeout"), report_flags=("-r", "--report"))
     argument_parser.add_argument(

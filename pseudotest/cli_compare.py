@@ -40,7 +40,7 @@ def main(command_line_args: list[str] | None = None) -> int:
     argument_parser = argparse.ArgumentParser(
         prog="pseudotest-compare",
         description="Run tests with two builds and check that their output files are identical. "
-        "A test_file can also be a directory, of which every YAML file is run.",
+        "A test_file can also be a directory, of which the test files are run.",
     )
     add_common_arguments(
         argument_parser,

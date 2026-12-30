@@ -34,7 +34,7 @@ def main(command_line_args: list[str] | None = None) -> int:
     argument_parser = argparse.ArgumentParser(
         prog="pseudotest-update",
         description="Run regression tests and update the YAML config to fix match failures. "
-        "A test_file can also be a directory, of which every YAML file is updated.",
+        "A test_file can also be a directory, of which the test files are updated.",
     )
     # -t and -r select the update mode, so the timeout and the report only have long options
     add_common_arguments(argument_parser, timeout_flags=("--timeout",), report_flags=("--report",))

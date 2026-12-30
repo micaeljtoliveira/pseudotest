@@ -559,7 +559,9 @@ that release:
 
 1. Work on a `feature/` branch, see [Git workflow](#git-workflow).
 2. Keep the [public API](reference.md#public-api) backward-compatible: an incompatible change needs a new major
-   version. New public names are exported by `pseudotest/__init__.py`.
+   version. New public names are exported by `pseudotest/__init__.py`, and new public members of a class are listed in the
+   reference. A new match parameter is not an incompatible change, as long as its name only has lowercase letters and
+   underscores.
 3. Add or update tests for new logic and edge cases.
 4. Run `pytest`, `ruff check .`, `ruff format --check .` and `mypy`.
 5. Update the user guide, the reference, and the changelog for any user-facing behavior change.
