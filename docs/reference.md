@@ -66,6 +66,9 @@ which can override them. Any other match is a *leaf* and is evaluated; it can on
 | `value` | content matches | Reference value: a number, a string or a bool |
 | `count` | content matches with `grep` or `regex` | Reference number of lines containing the text |
 | `reference_file` | table matches | Reference file, relative to the directory of the test file, whose values are compared with those of `file` |
+| `field_tol` | table matches | Mapping of field numbers, negative ones counting from the last field, to their absolute tolerances, which replace `tol`, e.g. `{2: 1e-4}` |
+| `comment` | table matches, `aggregate` | Characters that start a comment, by default `"#"`. Lines starting with one of them are ignored; `""` ignores none |
+| `skip_lines` | table matches, `aggregate` | Number of lines to ignore at the start of the files, by default 0 |
 | `size` | file matches | Reference size of the file, in bytes |
 | `count_files` | directory matches | Reference number of files directly in the directory (subdirectories are not counted) |
 | `file_is_present` | directory matches | Name of a file that must be in the directory |
@@ -99,17 +102,18 @@ A parameter written in the match itself, and not inherited, must have an effect:
 1. With `directory`, a directory match: `file_is_present`, `file_is_missing` or `count_files`.
 2. With `file` and `size`, a file size match.
 3. With `file` and `reference_file`, a table match: the two files must have the same number of lines, with the same
-   number of fields, and each value, or only those of `field`, is compared with the reference one. Empty lines, those
-   starting with `#`, and the parentheses of complex numbers are ignored. A reference file without values is an error.
+   number of fields, and each value, or only those of `field`, is compared with the reference one. The first
+   `skip_lines` lines, empty lines, those starting with a character of `comment`, and the parentheses of complex numbers
+   are ignored. A reference file without values is an error.
 4. With `file`, a content match: with `count`, the lines containing `grep` or matching `regex` are counted. Otherwise a
    line is selected with `grep` or `regex`, `occurrence` and `line`, and a value is extracted from it with `field`,
    `column`, `field_re`/`field_im`, or the first group of `regex`. It is compared with `value`. With `aggregate`, the
    value is computed from the `field` of all the lines instead.
 
-A match fails when its value cannot be extracted: the file or directory does not exist, except for `file_is_missing`, `grep` is not found, or the
-line, field or column is out of range. It also fails when the `file`, or the file of `file_is_present`, was written by a
-previous input or copied from `ExtraFiles`, and not changed by this one, unless `from_previous` is `true`. The output
-gives the reason.
+A match fails when its value cannot be extracted: the file or directory does not exist, except for `file_is_missing`,
+`grep` is not found, or the line, field or column is out of range. It also fails when the `file`, or the file of
+`file_is_present`, was written by a previous input or copied from `ExtraFiles`, and not changed by this one, unless
+`from_previous` is `true`. The output gives the reason.
 
 ### Comparison
 
@@ -135,15 +139,17 @@ gives the reason.
 | `count` | content | sets `tol` | replaces `count` |
 | `size` | file | sets `tol` | replaces `size` |
 | `count_files` | directory | sets `tol` | replaces `count_files` |
-| `reference_file` | table | never | never |
+| `reference_file` | table | never | copies `file` over the reference file, with its comments |
 | `file_is_present`, `file_is_missing` | directory | never | never |
 
 `pseudotest-update` never changes a match that is `protected` (also when inherited from a group), a match whose value
 could not be extracted, or a numeric reference that the calculated value would replace with `nan` or with text, such as
-a Fortran overflow `***`. With `-r` and `-R`, it does not change a reference inherited from a group either. When the
-elements of a broadcast match share a reference or a tolerance and need different ones, it becomes a list. If another
-match with a different number of elements uses the same parameters through a YAML anchor, `-t` writes a single tolerance
-that suits them all, and `-r` and `-R` do not change the reference.
+a Fortran overflow `***`. With `-r` and `-R`, it does not change a reference inherited from a group either, except for
+the content of a reference file. It replaces a reference file as a whole, even if the match only compares one `field`,
+unless the test file is written to another file with `-o`. When the elements of a broadcast match share a reference or a
+tolerance and need different ones, it becomes a list. If another match with a different number of elements uses the same
+parameters through a YAML anchor, `-t` writes a single tolerance that suits them all, and `-r` and `-R` do not change
+the reference.
 
 ### Match types of plugins
 
@@ -201,9 +207,9 @@ pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [--label LABEL] [-p] [-t TIM
 ### `pseudotest-update`
 
 ```bash
-pseudotest-update TEST_FILE... (-t | -r | -R) [-D DIRECTORY] [-i PATTERN] [--label LABEL] [-o FILE] [-p]
-                  [--timeout TIMEOUT] [--timeout-factor FACTOR] [-j N] [--report FILE] [--junit FILE] [-q]
-                  [--color WHEN] [-v | -vv]
+pseudotest-update TEST_FILE... (-t | -r | -R) [-D DIRECTORY] [-i PATTERN] [--label LABEL] [-o FILE]
+                  [--dry-run] [-p] [--timeout TIMEOUT] [--timeout-factor FACTOR] [-j N] [--report FILE]
+                  [--junit FILE] [-q] [--color WHEN] [-v | -vv]
 ```
 
 | Option | Default | Description |
@@ -215,6 +221,7 @@ pseudotest-update TEST_FILE... (-t | -r | -R) [-D DIRECTORY] [-i PATTERN] [--lab
 | `-D, --directory DIRECTORY` | — | As for `pseudotest` |
 | `-i, --input PATTERN`, `--label LABEL` | all | As for `pseudotest` |
 | `-o, --output FILE` | — | Write the updated test file to `FILE` instead of overwriting `TEST_FILE`, which must then be a single file |
+| `--dry-run` | off | Show the changes of the test files and of the reference files, in the unified diff format, without writing them. The reports are still written |
 | `-p, --preserve` | off | Keep the working directory after the run |
 | `--timeout TIMEOUT` | `600` | Timeout of each input without its own `Timeout`, in seconds: a positive number |
 | `--timeout-factor FACTOR`, `-j, --jobs N` | `1` | As for `pseudotest` |
@@ -238,7 +245,7 @@ pseudotest-compare TEST_FILE... -b DIR -c DIR [-m FILE] [-s] [-j N] [-i PATTERN]
 | `TEST_FILE` | — | YAML test files to run, whose matches are ignored, or directories, of which every `.yaml` and `.yml` file is run, including those of the subdirectories. A file given twice is run once |
 | `-b, --baseline DIR` | — | Directory containing the executables of the baseline |
 | `-c, --candidate DIR` | — | Directory containing the executables of the candidate |
-| `-m, --masks FILE` | — | YAML file describing the text to ignore, see [Masks file](#masks-file) |
+| `-m, --masks FILE` | — | YAML file describing the text, the files and the differences between numbers to ignore, see [Masks file](#masks-file) |
 | `-s, --streams` | off | Compare `stdout` and `stderr` too |
 | `-j, --jobs N` | `1` | Number of test files run at the same time, or `0` for one per processor that the command can use. The messages and the reports are in the order of the test files |
 | `-i, --input PATTERN`, `--label LABEL` | all | As for `pseudotest` |
@@ -268,7 +275,15 @@ A YAML list, each element of which has these parameters:
 |---|---|---|---|
 | `file` | string | required | Pattern for the paths of the files, relative to the working directory, in which `*` also matches `/`, `?` any character and `[abc]` one of a set; case-sensitive |
 | `line` | int | every line | 1-based number of the only line masked |
-| `mask` | string | required | Python regular expression, searched in the line. The text matched by its groups is ignored, for every match in the line; it must have at least one |
+| `mask` | string | — | Python regular expression, searched in the line. The text matched by its groups is ignored, for every match in the line; it must have at least one |
+| `ignore` | `true` | — | The files are not compared, nor listed in the report |
+| `tol` | number | — | Largest difference allowed between two numbers |
+| `rtol` | number | — | The same, relative to the number of the baseline: with both, the larger one is used |
+
+Each element has one of `mask`, `ignore`, and `tol` or `rtol`; `line` is only for a `mask`. With a tolerance, a line is
+the same if its text is, whatever the spacing, and if each number is close enough to that at the same position. Two
+lines are compared if they have the same line number. The masks apply first. Several tolerances can apply to a file, and
+one of them must accept the line.
 
 ### `pseudotest-record`
 
@@ -376,9 +391,9 @@ tests/solver.yaml:
 
 With `--junit FILE`, `FILE` has a `testsuite` for each test file. Each input has a `testcase` called `Execution`, with
 its time, and one for each match, called after its groups, e.g. `results > energy`. Its `classname` is the test file
-followed by the input. A failed case has a `failure` with the reason, a disabled test or an input that did not run, and a test file without
-any selected input, a `skipped`, and a test file that could not be run an `error`. A failed execution also has its
-standard output and error, or their last 100,000 characters, in `system-out` and `system-err`.
+followed by the input. A failed case has a `failure` with the reason, a disabled test or an input that did not run, and
+a test file without any selected input, a `skipped`, and a test file that could not be run an `error`. A failed
+execution also has its standard output and error, or their last 100,000 characters, in `system-out` and `system-err`.
 
 With `pseudotest-compare`, each enabled input has a single `testcase` called `Comparison`, with the time of both
 executions, whose `failure` has the differences. A comparison that shows nothing has another one, called after the test.
@@ -417,7 +432,8 @@ tests/solver.yaml:
   in both files, empty when a file is shorter; `binary`, with the first `byte` that differs and the `count` of bytes; or
   `only in baseline` or `only in candidate`.
 - `Outputs` has the SHA-256 of each file that the input wrote or changed with the baseline, whatever the candidate does,
-  computed after replacing the masked text, so that it does not depend on it.
+  computed after replacing the masked text, so that it does not depend on it. Neither does it depend on the numbers and
+  the spacing of the files with a tolerance.
 
 ## Record of a baseline
 
@@ -469,6 +485,7 @@ summary = runner.run(
     inputs=["case_*"],  # optional names or patterns of the inputs to run
     labels=["fast"],  # optional labels, of which the test must have one
     check_only=False,  # True to check the test file without running it
+    dry_run=False,  # True to show the changes of update_mode without writing them
 )
 
 print(summary.failed_matches, "of", summary.total_matches, "matches failed")

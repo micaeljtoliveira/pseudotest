@@ -72,6 +72,9 @@ def main(command_line_args: list[str] | None = None) -> int:
         metavar="FILE",
         help="Write updated config to FILE instead of overwriting the original",
     )
+    argument_parser.add_argument(
+        "--dry-run", action="store_true", help="Show what would change, without writing the test files"
+    )
     argument_parser.set_defaults(check=False)
     args = argument_parser.parse_args(command_line_args)
     if args.output and (len(args.test_files) > 1 or Path(args.test_files[0]).is_dir()):

@@ -2,12 +2,14 @@
 
 import hashlib
 import sys
+import time
 
 import pytest
 
 from pseudotest import compare_main
 from pseudotest.build_comparator import compare_contents
 from pseudotest.exceptions import ExitCode
+from pseudotest.masks import hide_numbers
 
 OK = ExitCode.OK
 FAIL = ExitCode.TEST_FAILURE
@@ -373,12 +375,74 @@ class TestMasks:
             ("- {file: f, mask: (a), line: true}", "must be a positive integer"),
             ("- {file: f, mask: '(a'}", "not a valid regular expression"),
             ("- {file: f, mask: a}", "has no group"),
+            ("- {file: f, ignore: false}", "The 'ignore' of mask 1 of"),
+            ("- {file: f, ignore: true, mask: (a)}", "cannot be used with 'ignore'"),
+            ("- {file: f, tol: 1, line: 1}", "'line' of mask 1 of"),
+            ("- {file: f, tol: -1}", "must be a number, 0 or larger"),
+            ("- {file: f, tol: }", "must be a number, 0 or larger"),
         ],
     )
     def test_invalid_masks(self, ws, builds, masks, message):
         result = self.compare(ws, builds, {}, {}, masks)
         assert result.rc == USAGE
         assert message in result.log
+
+    def test_ignored_files(self, ws, builds):
+        masks = "- {file: 'log/*', ignore: true}"
+        files = {"log/a": "a", "b": "b"}
+        assert self.compare(ws, builds, files, {"log/c": "\0", "b": "b"}, masks).rc == OK
+        assert list(ws.load_report()["Inputs"]["input.txt"]["Outputs"]) == ["b"]
+        assert self.compare(ws, builds, files, {"b": "c"}, masks).rc == FAIL
+        assert "wrote anything that is compared" in self.compare(ws, builds, {"log/a": "a"}, {}, masks).out
+
+    @pytest.mark.parametrize(
+        ("tolerance", "old", "new", "rc"),
+        [
+            ("tol: 0.1", "E =  9.95 eV", "E = 10.05 eV", OK),
+            ("tol: 0.1", "E = 9.95 eV", "E = 10.06 eV", FAIL),
+            ("tol: 0.1", "E = 1.0 eV", "E = 1.0 Ry", FAIL),
+            ("tol: 0.1", "H2 1", "H3 1", FAIL),
+            ("tol: 0.1", "1.0 2.0", "1.0", FAIL),
+            ("tol: 0.1", "1.0", "1.0\n1.0", FAIL),
+            ("tol: 0.1", "1.0\n1.0", "1.0", FAIL),
+            ("tol: 0.1", "1.0", "nan", FAIL),
+            ("rtol: 1e-3", "-1.0D+02, 2", "-1.0001e2, 2", OK),
+            ("rtol: 1e-3", "1.000-100", "1.002-100", FAIL),
+            ("tol: 0.3", "1.0", "1.3", OK),
+            ("rtol: 0.03", "10", "10.3", OK),
+            ("tol: 1", "10-200", "10-300", FAIL),
+            ("tol: 1", "1e9999999999999999999", "2e9999999999999999999", FAIL),
+            ("tol: 1, rtol: 1e-3", "10000 1", "10010 2", OK),
+            ("tol: 1", "\0 1", "\0 2", FAIL),
+        ],
+    )
+    def test_tolerance(self, ws, builds, tolerance, old, new, rc):
+        assert self.compare(ws, builds, {"f": old}, {"f": new}, f"- {{file: f, {tolerance}}}").rc == rc
+
+    def test_lines_that_differ_more_than_the_tolerance(self, ws, builds):
+        """Masks apply first, and any of the tolerances is enough."""
+        masks = "[{file: f, tol: 0.1}, {file: '*', tol: 0.2}, {file: f, mask: 'on (.*)'}]"
+        old, new = "on Monday 1.0\n1.0\n1.0\n", "on Friday\n1.2\n1.3\n"
+        out = self.compare(ws, builds, {"f": old}, {"f": new}, masks).out
+        assert "f:3: first of 1 different lines" in out
+
+    def test_mask_and_tolerance(self, ws, builds):
+        """A masked text is not a number."""
+        masks = "[{file: f, mask: 'time (.\\..+)'}, {file: f, tol: 0.1}]"
+        assert self.compare(ws, builds, {"f": "time 9.99"}, {"f": "time 10.01"}, masks).rc == FAIL
+
+    def test_long_numbers(self):
+        """The time does not depend on the square of their length."""
+        start = time.perf_counter()
+        hide_numbers("1" * 50_000 + "a")
+        assert time.perf_counter() - start < 1
+
+    def test_digest_with_a_tolerance(self, ws, builds):
+        """It does not depend on the numbers, so that it is the same for a run with others."""
+        masks = "- {file: f, tol: 0.1}"
+        self.compare(ws, builds, {"f": "E = 1.0"}, {"f": "E = 1.0"}, masks)
+        digest = ws.load_report()["Inputs"]["input.txt"]["Outputs"]["f"]
+        assert digest == hashlib.sha256(b"E =\0#").hexdigest()
 
     def test_missing_masks_file(self, ws, builds):
         result = ws.compare("--masks", "missing.yaml")

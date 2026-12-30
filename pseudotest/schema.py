@@ -84,6 +84,8 @@ VARIABLES = Kind(
     lambda v: isinstance(v, list) and all(map(_is_variable, v)),
 )
 INTEGER = Kind("an integer", _is_integer)
+CHARACTERS = Kind("a string of characters, in quotes, e.g. '#!'", _is_text)
+NUMBER_OF_LINES = Kind("an integer, 0 or larger", lambda v: _is_integer(v) and v >= 0)
 WORDS = Kind(
     "a list of strings or integers (write other numbers in quotes)",
     lambda v: isinstance(v, list) and all(map(_is_word, v)),
@@ -107,6 +109,11 @@ COUNT = Kind("a number, 0 or larger", lambda v: _is_number(v) and v >= 0)
 # An empty tolerance cancels an inherited one
 TOLERANCE = Kind("a number, 0 or larger, e.g. 1e-4", lambda v: v is None or (_is_number(v) and v >= 0))
 VALUE = Kind("a number or a string", lambda v: v is not None and not isinstance(v, Mapping | list))
+FIELD_TOLERANCES = Kind(
+    "a mapping of field numbers to tolerances, e.g. '{2: 1e-4}'",
+    lambda v: isinstance(v, Mapping)
+    and all(FIELD.accepts(f) and t is not None and TOLERANCE.accepts(t) for f, t in v.items()),
+)
 INPUTS = Kind("a mapping of input files to their parameters", lambda v: isinstance(v, Mapping))
 MATCHES = Kind("a mapping of matches", lambda v: v is None or isinstance(v, Mapping))
 INPUT_METHOD = Kind(f"one of {', '.join(INPUT_METHODS)}", lambda v: v in INPUT_METHODS)
@@ -147,6 +154,9 @@ MATCH_PARAMETERS = {
     "field_re": FIELD,
     "field_im": FIELD,
     "aggregate": AGGREGATE,
+    "comment": CHARACTERS,
+    "skip_lines": NUMBER_OF_LINES,
+    "field_tol": FIELD_TOLERANCES,
     "value": VALUE,
     "count": COUNT,
     "size": COUNT,
@@ -160,6 +170,9 @@ MATCH_PARAMETERS = {
     "match": VALUE,
 }
 
+# Those whose value is a mapping, which is a match otherwise
+MAPPING_PARAMETERS = {"field_tol"}
+
 # Ways of extracting a value from a line, of which a match has exactly one
 _EXTRACTIONS = {"field": "field", "column": "column", "field_re": "field_re/field_im", "field_im": "field_re/field_im"}
 
@@ -171,15 +184,18 @@ _LOCATIONS = {"file", "directory"}
 
 # Parameters selecting what is checked, and those used with each reference other than 'value', which can use them all
 _SELECTIONS = {"file", "directory", "grep", "regex", "occurrence", "line", *_EXTRACTIONS, "aggregate", "from_previous"}
+# Those that 'value' alone cannot use either
+_TABLE_FORMAT = {"comment", "skip_lines"}
+_SELECTIONS |= _TABLE_FORMAT | {"field_tol"}
 _USED_PARAMETERS = {
     "count": {"file", "grep", "regex", "from_previous"},
     "size": {"file", "from_previous"},
-    "reference_file": {"file", "field", "from_previous"},
+    "reference_file": {"file", "field", "from_previous", "field_tol", *_TABLE_FORMAT},
     "count_files": {"directory"},
     "file_is_present": {"directory", "from_previous"},
     "file_is_missing": {"directory"},
     # Of all the lines of the file, whose reference is 'value'
-    "aggregate": {"file", "field", "aggregate", "from_previous"},
+    "aggregate": {"file", "field", "aggregate", "from_previous", *_TABLE_FORMAT},
 }
 
 _CONTENT_REFERENCES = {"value", "count", "size", "reference_file"}
@@ -220,6 +236,9 @@ def drop_overridden(params: ChainMap[str, Any], own_keys: Collection[str]) -> Ch
     if not _PATTERNS.intersection(params):
         # Without a text to search for, there is only one line to select
         overridden.add("occurrence")
+    if "field" in params:
+        # There is only one tolerance to choose
+        overridden.add("field_tol")
     overridden.difference_update(own_keys)
     if overridden.isdisjoint(params):
         return params
@@ -243,6 +262,12 @@ def check_match_parameters(params: ChainMap[str, Any], path: str, own_keys: Coll
         for key in own_keys:
             if reference in params and key in _SELECTIONS - used:
                 raise UsageError(f"Match '{path}': '{key}' has no effect with '{reference}'")
+    needed = {"field_tol": ["reference_file"], **dict.fromkeys(_TABLE_FORMAT, ["reference_file", "aggregate"])}
+    for key, references in needed.items():
+        if key in own_keys and params.keys().isdisjoint(references):
+            raise UsageError(f"Match '{path}': '{key}' has no effect without {' or '.join(map(repr, references))}")
+    if "field" in params and "field_tol" in own_keys:
+        raise UsageError(f"Match '{path}': 'field_tol' has no effect with 'field': use 'tol'")
 
 
 def _match_problems(params: ChainMap[str, Any]) -> Iterator[str]:

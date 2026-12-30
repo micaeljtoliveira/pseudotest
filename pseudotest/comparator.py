@@ -200,6 +200,18 @@ def absolute_tolerance(tolerance: float | None, relative: float | None, referenc
     return max(tolerance or 0.0, float(DECIMAL.multiply(Decimal(repr(float(relative))), abs(number))))
 
 
+def number_difference(calculated: str, reference: str) -> Decimal:
+    """Return the absolute difference of two texts, which is infinite unless they are numbers.
+
+    >>> print(number_difference("1.1", "1.0D+00"))
+    0.1
+    """
+    first, second = parse_decimal(calculated), parse_decimal(reference)
+    if first is None or second is None:
+        return Decimal("inf")
+    return DECIMAL.abs(DECIMAL.subtract(first, second))
+
+
 def compare(calculated_value: str, reference_value: Any, tolerance: float | None = None) -> Comparison:
     """Compare *calculated_value* against *reference_value*.
 

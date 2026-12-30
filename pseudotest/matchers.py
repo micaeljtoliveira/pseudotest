@@ -37,7 +37,7 @@ from pseudotest.exceptions import CliError, ExtractionError, Interrupted, UsageE
 from pseudotest.left_files import LeftFiles
 from pseudotest.results import MatchResult
 from pseudotest.schema import check_match_parameters, drop_overridden
-from pseudotest.tables import find_table_difference, read_rows
+from pseudotest.tables import Row, TableFormat, find_table_difference, read_rows
 from pseudotest.value_extractors import (
     extract_column_from_line,
     extract_field_from_line,
@@ -337,10 +337,10 @@ def _extract_group(line: str, regex: str) -> str:
     return text.strip()
 
 
-def _aggregate(lines: list[str], function: str, field: int, file: str) -> str:
+def _aggregate(rows: list[Row], function: str, field: int, file: str) -> str:
     """Return the sum, or the smallest or largest value, of a field of all the lines of a table."""
     numbers: list[tuple[Decimal, str]] = []
-    for row in read_rows(lines):
+    for row in rows:
         if abs(field) > len(row.fields):
             raise ExtractionError(f"No field {field} in line {row.line} of '{file}'", "value")
         text = complex_part(row.fields[field - 1 if field > 0 else field])
@@ -382,7 +382,9 @@ def handle_content_matches(lines: list[str], params: ChainMap[str, Any]) -> tupl
         return str(sum(1 for line in lines if contains(line))), "count"
 
     if "aggregate" in params:
-        return _aggregate(lines, params["aggregate"], params["field"], params["file"]), "value"
+        return _aggregate(
+            read_rows(lines, TableFormat.of(params)), params["aggregate"], params["field"], params["file"]
+        ), "value"
 
     line = _select_line(lines, params, "value")
 
@@ -472,7 +474,13 @@ def handle_table_matches(work_dir: Path, params: ChainMap[str, Any], test_dir: P
         raise _cannot_read(file, e, "reference_file") from e
 
     difference = find_table_difference(
-        calculated, reference, params.get("field"), params.get("tol"), params.get("rtol")
+        calculated,
+        reference,
+        params.get("field"),
+        params.get("tol"),
+        params.get("rtol"),
+        params.get("field_tol"),
+        TableFormat.of(params),
     )
     if difference:
         raise ExtractionError(f"'{file}' differs from '{reference_file}': {difference}", "reference_file")
@@ -500,7 +508,7 @@ _BUILTIN_TYPES += [
     MatchType(
         predicate=lambda params: "file" in params and "reference_file" in params,
         handler=handle_table_matches,
-        keys=frozenset({"file", "field", "reference_file"}),
+        keys=frozenset({"file", "field", "reference_file", "field_tol", "comment", "skip_lines"}),
         reference_keys=frozenset({"reference_file"}),
         non_updatable_keys=frozenset({"reference_file"}),
     ),
@@ -511,6 +519,7 @@ _BUILTIN_TYPES += [
             {
                 *("file", "grep", "regex", "occurrence", "line"),
                 *("field", "column", "field_re", "field_im", "aggregate", "value", "count"),
+                *("comment", "skip_lines"),
             }
         ),
         reference_keys=frozenset({"value", "count"}),
@@ -538,6 +547,11 @@ def find_match_type(name: str, params: ChainMap[str, Any]) -> MatchType:
                 f"Match '{name}': a predicate registered by '{match_type.origin}' raised {type(e).__name__}: {e}"
             ) from e
     raise UsageError(f"Match '{name}' requires a 'file' or 'directory' parameter")
+
+
+def is_table_match(name: str, params: ChainMap[str, Any]) -> bool:
+    """Whether a match compares a file with a reference file, and is not of a registered type."""
+    return find_match_type(name, params).handler is handle_table_matches
 
 
 def check_parameters(params: ChainMap[str, Any], path: str, own_keys: Collection[str] = ()) -> ChainMap[str, Any]:
@@ -600,7 +614,7 @@ def _has_tolerance(params: ChainMap[str, Any], path: str) -> bool:
     return "value" not in params or is_number(params["value"])
 
 
-def _is_left_over(params: ChainMap[str, Any], work_dir: Path, left_files: LeftFiles) -> bool:
+def is_left_over(params: ChainMap[str, Any], work_dir: Path, left_files: LeftFiles) -> bool:
     """Whether the match checks a file that the input did not write, without saying so with 'from_previous'."""
     if params.get("from_previous"):
         return False
@@ -652,7 +666,7 @@ def match(
     match_type = find_match_type(name, params)
     handler = partial(match_type.handler, test_dir=test_dir) if match_type.needs_test_dir else match_type.handler
     try:
-        if left_files and _is_left_over(params, work_dir, left_files):
+        if left_files and is_left_over(params, work_dir, left_files):
             raise ExtractionError(
                 "The file was not written by this input, but by a previous one or copied from 'ExtraFiles': "
                 "use 'from_previous: true' if this is intended"

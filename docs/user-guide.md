@@ -455,19 +455,26 @@ Intensity:
   reference_file: reference/spectrum.dat
   field: 2                                 # only this column
   rtol: 1e-3
+Bands:
+  file: bands.dat
+  reference_file: reference/bands.dat
+  skip_lines: 2                            # titles
+  comment: "#!"                            # comments start with one of these characters
+  tol: 1e-6
+  field_tol: {1: 0, -1: 1e-3}              # other tolerances for the first and the last columns
 ```
 
-The two files must have the same lines and fields. Spacing, empty lines, lines starting with `#`, and the parentheses of
-complex numbers are ignored. The reference file must have at least one value. A failure gives the number of values that
-differ, the largest difference, and the first of them:
+The two files must have the same lines and fields. Spacing, empty lines, lines starting with `#`, or with the characters
+of `comment`, and the parentheses of complex numbers are ignored. The reference file must have at least one value. A
+failure gives the number of values that differ, the largest difference, and the first of them:
 
 ```
 'spectrum.dat' differs from 'reference/spectrum.dat': 2 values differ, by up to 0.01. The first one is in line 3,
 field 2: 0.71 instead of 0.70 (Difference larger than the tolerance)
 ```
 
-`pseudotest-update` does not change these matches or the reference file. To update it, run the test with `-p` and copy
-the new file from the working directory.
+`pseudotest-update --reference` replaces the reference file with the new one, see
+[Reference files](#reference-files).
 
 ### Sum or extremum of a column
 
@@ -846,14 +853,43 @@ keeps four decimals. If the match would still fail with these digits, the value 
 When several inputs share the same matches, at the top level or with YAML anchors, a reference cannot have the values of
 all of them. The value of the first one is kept, with a warning.
 
+### Reference files
+
+`--reference` and `--reference-all` also replace the reference files of the
+[table matches](#compare-a-table-with-a-reference-file)
+with the files that the test wrote. A whole file is replaced, with its comments, even if the match only compares one
+`field`. Nothing is replaced, and a warning is printed, if the new file has no values, or has `nan` or text instead of a
+number. The same applies to a reference file that a match with `protected: true` also uses. When several matches use a
+reference file for different files, only the first one is taken into account, with a warning. Several test files should
+not share a reference file, as the last one of them would replace it.
+
+### Preview the changes
+
+`--dry-run` shows how the test file and the reference files would change, and does not write them:
+
+```bash
+pseudotest-update test.yaml -D ./bin --reference --dry-run
+```
+
+```diff
+--- test.yaml
++++ test.yaml
+@@ -7,4 +7,4 @@
+         file: results.txt
+         grep: "Total energy:"
+         field: 3
+-        value: -42.5000
++        value: -42.5123
+```
+
 ### Write to a different file
 
 ```bash
 pseudotest-update test.yaml -D ./bin --reference --output updated.yaml
 ```
 
-The original file is left untouched; `updated.yaml` is written even if there is nothing to update. Comments, numbers,
-quotes and indentation are preserved in both cases, except that:
+The original file is left untouched, and so are the reference files; `updated.yaml` is written even if there is nothing
+to update. Comments, numbers, quotes and indentation are preserved in both cases, except that:
 
 - a file indented in several ways gets the indentation of its first input and of its first list;
 - the spaces that align the values are removed;
@@ -965,6 +1001,22 @@ compared:
 ```
 
 A line that the expression does not match is compared as it is. Without `line`, every line of the file is masked.
+
+### Ignoring files and small differences
+
+A masks file can also give the files that are not compared, such as a log or a binary file with a date, and tolerances
+for the numbers of a file:
+
+```yaml
+- file: "*.log"
+  ignore: true
+- file: "*.dat"
+  tol: 1e-10
+  rtol: 1e-8
+```
+
+The rest of a line must still be the same, except for its spacing. A record does not check the numbers of the files with
+a tolerance.
 
 ### Comparing a whole test suite
 

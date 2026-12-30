@@ -1,5 +1,6 @@
 """Test configuration loading and parameter broadcasting for pseudotest."""
 
+import difflib
 import io
 import os
 import re
@@ -260,6 +261,14 @@ class TestConfig:
         Raises:
             CliError: If the file cannot be written
         """
+        write_file(file, self._dump())
+
+    def changes(self, file: Path) -> str:
+        """Return the differences between the loaded file and what :meth:`save` would write to *file*"""
+        return text_changes(file, self._text, self._dump())
+
+    def _dump(self) -> str:
+        """Return the text of the configuration"""
         writer = _make_yaml()
         # A disabled test can have no inputs
         inputs = self.data.get("Inputs") or CommentedMap()
@@ -269,7 +278,6 @@ class TestConfig:
         sequence_offset = _sequence_offset(self.data) or 0
         writer.indent(sequence=sequence_offset + 2, offset=sequence_offset)
 
-        # Written in memory first, so that an error does not leave an incomplete file
         out = io.StringIO()
         writer.dump(self.data, out)
         start, text = _document_start(self._text), out.getvalue()
@@ -277,7 +285,16 @@ class TestConfig:
         comment = start.rpartition("---")[2].strip()
         if comment and text.lstrip().startswith(comment):
             text = text.partition("\n")[2]
-        write_file(file, start + text)
+        return start + text
+
+
+def text_changes(file: Path, old: str, new: str) -> str:
+    """Return the differences between two versions of a file, in the unified format"""
+    # These lines keep their endings, which can be the only change
+    lines = difflib.unified_diff(list(io.StringIO(old)), list(io.StringIO(new)), str(file), str(file))
+    return "\n".join(
+        line.removesuffix("\n") if line.endswith("\n") else f"{line}\n\\ No newline at end of file" for line in lines
+    )
 
 
 def check_writable(file: Path) -> None:
@@ -324,6 +341,8 @@ def find_test_files(paths: Sequence[str]) -> list[str]:
 def write_file(file: Path, text: str, mode: str = "w") -> None:
     """Write *text* to a file, or append it with the mode ``"a"``
 
+    The bytes that were read with the error handler ``surrogateescape`` are written back.
+
     Raises:
         CliError: If the file cannot be written
     """
@@ -331,7 +350,7 @@ def write_file(file: Path, text: str, mode: str = "w") -> None:
         if mode == "w" and _is_replaceable(file):
             _replace_file(file.resolve(), text)
             return
-        with file.open(mode, encoding="utf-8") as f:
+        with file.open(mode, encoding="utf-8", errors="surrogateescape", newline="") as f:
             f.write(text)
     except OSError as e:
         raise CliError(f"Cannot write {file}: {e.strerror}") from e
@@ -353,7 +372,7 @@ def _replace_file(file: Path, text: str) -> None:
     descriptor, name = tempfile.mkstemp(prefix=".pseudotest_", dir=file.parent)
     temporary = Path(name)
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as f:
+        with os.fdopen(descriptor, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
             f.write(text)
         os.chown(temporary, -1, file.stat().st_gid)
         shutil.copymode(file, temporary)

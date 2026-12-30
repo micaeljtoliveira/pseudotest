@@ -95,6 +95,12 @@ Other changes:
 - `DependsOn` skips an input if one that it needs failed, and `--input` also selects those that an input needs. ([#66])
 - `field: -1` is the last field, `aggregate` compares the sum or an extremum of a column, and `file_is_missing` checks
   that there is no such file. ([#69])
+- In a table match, `field_tol` gives the tolerance of each field. `comment` and `skip_lines` tell which lines are not
+  values, also for `aggregate`. ([#61])
+- `pseudotest-update -r` and `-R` replace the reference files of table matches. ([#61])
+- `pseudotest-update --dry-run` shows the changes without writing them. ([#70])
+- An element of the masks file of `pseudotest-compare` can have `ignore: true`, for files that are not compared, or
+  `tol` and `rtol`, the tolerances of the numbers of a file, instead of a `mask`. ([#59])
 - `--timeout-factor` multiplies all the timeouts, including those of the inputs. ([#58])
 - `MPIEXEC_NUMPROC_FLAG`, an environment variable with the flag of the MPI launcher. ([#64])
 - `-q/--quiet` only shows the failures, and `--color`, `NO_COLOR` and `FORCE_COLOR` select when to use colours. ([#68])
@@ -344,7 +350,9 @@ First release:
 [#55]: https://github.com/micaeljtoliveira/pseudotest/issues/55
 [#57]: https://github.com/micaeljtoliveira/pseudotest/issues/57
 [#58]: https://github.com/micaeljtoliveira/pseudotest/issues/58
+[#59]: https://github.com/micaeljtoliveira/pseudotest/issues/59
 [#60]: https://github.com/micaeljtoliveira/pseudotest/issues/60
+[#61]: https://github.com/micaeljtoliveira/pseudotest/issues/61
 [#62]: https://github.com/micaeljtoliveira/pseudotest/issues/62
 [#63]: https://github.com/micaeljtoliveira/pseudotest/issues/63
 [#64]: https://github.com/micaeljtoliveira/pseudotest/issues/64
@@ -353,6 +361,7 @@ First release:
 [#67]: https://github.com/micaeljtoliveira/pseudotest/issues/67
 [#68]: https://github.com/micaeljtoliveira/pseudotest/issues/68
 [#69]: https://github.com/micaeljtoliveira/pseudotest/issues/69
+[#70]: https://github.com/micaeljtoliveira/pseudotest/issues/70
 
 [Unreleased]: https://github.com/micaeljtoliveira/pseudotest/compare/v1.1.0...HEAD
 [1.1.0]: https://github.com/micaeljtoliveira/pseudotest/compare/v1.0.0...v1.1.0
