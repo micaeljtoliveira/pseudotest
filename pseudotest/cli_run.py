@@ -59,7 +59,7 @@ def list_inputs(test_file: str, args: argparse.Namespace, colors: Colors) -> Run
     if reason is None:
         test_config.validate()
         names = test_config.select_inputs(selection.patterns, passed=selection.passed_inputs)
-    labels = f" [{', '.join(test_config.data.get('Labels', []))}]" if test_config.data.get("Labels") else ""
+    labels = f" [{', '.join(test_config.settings['Labels'])}]" if test_config.settings.get("Labels") else ""
     console = Console(colors)
     console.show(f"{test_file}: {test_config.name}{labels}{f' ({reason})' if reason else ''}")
     for name in names:

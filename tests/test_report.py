@@ -5,7 +5,7 @@ from collections import ChainMap
 from pseudotest.config import yaml
 from pseudotest.config_updater import cast_like
 from pseudotest.report import ReportWriter
-from pseudotest.results import MatchResult
+from pseudotest.results import InputResult, MatchResult
 
 
 class TestCastLike:
@@ -70,7 +70,7 @@ class TestBuildEntries:
 
     def test_input_entry(self):
         scope = ChainMap({"Processors": 4}, {"InputMethod": "stdin"})
-        assert ReportWriter.build_input_entry(scope, False, True, 1.23456) == {
+        assert ReportWriter.build_input_entry(scope, False, InputResult("a", elapsed=1.23456)) == {
             "InputMethod": "stdin",
             "Processors": 4,
             "ExpectedFailure": False,

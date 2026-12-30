@@ -14,6 +14,7 @@ from pseudotest.config import TestConfig, text_changes, write_file
 from pseudotest.config_updater import MatchUpdater, UpdateMode
 from pseudotest.executor import FailedDirectory, TestExecutor, read_streams, working_directory
 from pseudotest.formatting import Colors, Console
+from pseudotest.known_failures import KnownFailures
 from pseudotest.left_files import LeftFiles
 from pseudotest.match_tree import MatchGroup, MatchLeaf, check_reference_files, parse_matches
 from pseudotest.matchers import match
@@ -61,6 +62,10 @@ class PseudoTestRunner:
         # Matches of each input
         self._matches: dict[str, list[MatchGroup | MatchLeaf]] = {}
         self._tolerance_factor: float = 1
+        # Name of the current input, and why it is known to fail
+        self._input_name = ""
+        self._known_failure: str | None = None
+        self._known_failures = KnownFailures()
 
     def run_matches(
         self,
@@ -91,9 +96,11 @@ class PseudoTestRunner:
                 self.console.heading(node.name, indent_level)
                 nested_level += 1
             if isinstance(node, MatchGroup):
+                first = self.summary.total_matches
                 report[node.name] = self.run_matches(
                     node.children, work_dir, left_files, nested_level, test_dir, (*groups, node.name)
                 )
+                results = self.summary.match_results[first:]
             else:
                 results = [
                     match(name, params, work_dir, left_files, test_dir, self._tolerance_factor)
@@ -101,6 +108,7 @@ class PseudoTestRunner:
                 ]
                 for result in results:
                     result.groups = (*groups, node.name) if node.nested else groups
+                    result.known_failure = result.params.get("known_failure", self._known_failure)
                     self.console.match_result(result, nested_level)
                 self.summary.match_results += results
                 if self.updater and self._updating:
@@ -109,6 +117,7 @@ class PseudoTestRunner:
                 if self._reporting:
                     entries = {result.name: ReportWriter.build_match_entry(result) for result in results}
                     report.update({node.name: entries} if node.nested else entries)
+            self._known_failures.add(node.name, node.definition, results, self._input_name)
         return report
 
     @staticmethod
@@ -146,6 +155,8 @@ class PseudoTestRunner:
         result = InputResult(input_filename, enabled=disabled is None, skip_reason=disabled or needed)
         if result.skip_reason:
             return self._skip_input(result)
+        self._input_name = input_filename
+        self._known_failure = result.known_failure = input_scope.get("KnownFailure")
         self.summary.inputs.append(result)
         self.console.heading(f"{input_filename}:", 1)
 
@@ -159,21 +170,18 @@ class PseudoTestRunner:
         result.execution_error = execution.problem(expected_failure)
         result.passed_execution = result.execution_error is None
         if result.execution_error:
-            self.console.execution_error(input_filename, result.execution_error)
-            streams = read_streams(work_dir)
-            result.stdout, result.stderr = (_end(streams.get(name)) for name in ("stdout", "stderr"))
-            # The output of an execution that succeeded instead of failing does not explain anything
-            if execution.exit_code != 0:
-                self.console.execution_output(input_filename, streams)
+            self._show_failure(result, execution.exit_code, work_dir)
 
         self.console.info(f"Elapsed time: {execution.elapsed:.3f}s", 2)
         status_name = "Failed execution" if expected_failure else "Execution"
-        self.console.status(status_name, result.passed_execution, 2)
-        self.summary.failed_executions += not result.passed_execution
+        if result.passed_execution or result.failed_execution:
+            self.console.status(status_name, result.passed_execution, 2)
+        else:
+            self.console.known_failure(status_name, 2)
+            self.console.info(f"Known failure: {result.known_failure}", 2)
+        self.summary.failed_executions += result.failed_execution
 
-        input_report = ReportWriter.build_input_entry(
-            input_scope, expected_failure, result.passed_execution, execution.elapsed, result.execution_error
-        )
+        input_report = ReportWriter.build_input_entry(input_scope, expected_failure, result)
 
         if result.passed_execution:
             self.console.heading("Matches:", 2)
@@ -185,8 +193,23 @@ class PseudoTestRunner:
                 nodes, work_dir, execution.left_files, test_dir=test_config.directory
             )
             result.match_results = self.summary.match_results[first:]
+            definitions = input_scope.get("Matches") or {}
+            self._known_failures.add("Matches", definitions, result.match_results, input_filename)
 
+        definition = test_config.data["Inputs"][input_filename] or {}
+        self._known_failures.add(input_filename, definition, [result, *result.match_results])
         return input_report
+
+    def _show_failure(self, result: InputResult, exit_code: int | None, work_dir: Path) -> None:
+        """Print why an execution did not pass, and keep its output."""
+        streams = read_streams(work_dir)
+        result.stdout, result.stderr = (_end(streams.get(name)) for name in ("stdout", "stderr"))
+        if self.console.quiet and not result.failed_execution:
+            return
+        self.console.execution_error(result.name, result.execution_error or "")
+        # The output of an execution that succeeded instead of failing does not explain anything
+        if exit_code != 0:
+            self.console.execution_output(result.name, streams)
 
     def run(
         self,
@@ -241,6 +264,7 @@ class PseudoTestRunner:
         self.updater = MatchUpdater(update_mode, matches) if update_mode else None
         self._reporting = report_file is not None
         self._matches = {}
+        self._known_failures = KnownFailures()
         self._tolerance_factor = tolerance_factor
 
         selection = Selection(inputs, labels, excluded_labels, passed_inputs)
@@ -256,7 +280,7 @@ class PseudoTestRunner:
         report_inputs: dict[str, Any] = {}
         if self.summary.enabled:
             test_config.validate()
-            with load_plugins(test_config.data.get("Plugins", []), test_config.directory):
+            with load_plugins(test_config.settings.get("Plugins", []), test_config.directory):
                 selected = self._check(test_config, selection, [] if check_only else [directory])
                 if check_only:
                     self.summary.inputs = [InputResult(name) for name in selected]
@@ -277,6 +301,8 @@ class PseudoTestRunner:
                             continue
                         self._updating = name in updated
                         report_inputs[name] = self._run_input(test_config, name, directory, work_dir, timeout)
+            for message in self._known_failures.messages():
+                self.console.show(message)
             self._print_summary()
         else:
             self.console.info(f"{self.summary.skip_reason}: skipping test")
@@ -286,7 +312,7 @@ class PseudoTestRunner:
             self._write_updates(self.updater, test_config, test_config_file, update_output, dry_run)
         if report_file:
             ReportWriter.write(
-                report_file, test_file_path, test_config.data, report_inputs, self.summary.enabled, tolerance_factor
+                report_file, test_file_path, test_config.settings, report_inputs, self.summary.enabled, tolerance_factor
             )
 
         return self.summary
@@ -350,5 +376,7 @@ class PseudoTestRunner:
         write(f"Failed executions : {self.summary.failed_executions:-5}", 1)
         write(f"Total matches     : {self.summary.total_matches:-5}", 1)
         write(f"Failed matches    : {self.summary.failed_matches:-5}", 1)
-        if self.summary.passed and not self.summary.match_results:
+        if self.summary.known_failures:
+            write(f"Known failures    : {self.summary.known_failures:-5}", 1)
+        if self.summary.passed and not self.summary.match_results and not self.summary.known_failures:
             self.console.show("Warning: no match was evaluated, only the executions were checked")

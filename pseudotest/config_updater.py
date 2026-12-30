@@ -228,6 +228,8 @@ class MatchUpdater:
         # Reference files, by their path without symbolic links, and those of the protected matches as they are written
         self._tables: dict[Path, _Table] = {}
         self._protected: set[str] = set()
+        # Those of the known failures
+        self._kept_tables: set[Path] = set()
         self._warnings: set[str] = set()
 
     def register(self, trees: Iterable[list[MatchGroup | MatchLeaf]]) -> None:
@@ -289,8 +291,8 @@ class MatchUpdater:
         shared = {key for key in reference_keys() if key in match_def and not isinstance(match_def[key], list)}
         for index, result in enumerate(results):
             is_selected = self._is_selected(path, result.name)
-            # Skip protected matches, extraction failures and non-updatable references
-            if result.params.get("protected") or result.calculated is None or result.reference_key in fixed_keys:
+            # Skip protected matches, known and extraction failures, and non-updatable references
+            if _is_kept(result) or result.calculated is None or result.reference_key in fixed_keys:
                 continue
             if self.mode is UpdateMode.TOLERANCE:
                 self.modified |= is_selected and self._update_tolerance(match_def, index, results)
@@ -328,6 +330,9 @@ class MatchUpdater:
             if self.mode is UpdateMode.TOLERANCE or not is_table_match(result.name, params) or params.get("protected"):
                 continue
             file, reference = work_dir / params["file"], test_dir / params["reference_file"]
+            if _is_kept(result):
+                self._kept_tables.add(reference.resolve())
+                continue
             if not file.is_file() or (left_files and is_left_over(params, work_dir, left_files)):
                 continue
             new = _read_table_text(file, params)
@@ -373,7 +378,10 @@ class MatchUpdater:
     @property
     def tables(self) -> dict[Path, tuple[str, str]]:
         """The old and the new text of each reference file to change."""
-        texts = {table.file: (_read_text(table.file), table.new) for table in self._tables.values() if table.is_needed}
+        needed = {path: table for path, table in self._tables.items() if table.is_needed}
+        for path in self._kept_tables & needed.keys():
+            self._warn(f"Not replacing the reference file {needed.pop(path).file}, as a known failure uses it")
+        texts = {table.file: (_read_text(table.file), table.new) for table in needed.values()}
         return {file: (old, new) for file, (old, new) in texts.items() if old != new}
 
     def _own_list(self, match_def: MutableMapping[str, Any], key: str) -> list[Any]:
@@ -482,6 +490,11 @@ def _match_names(path: Sequence[str], element: str) -> set[str]:
     """Return the names by which a match can be selected: its own ones, those of its groups, and its whole path."""
     paths = [" > ".join(path[:end]) for end in range(1, len(path) + 1)]
     return {*path, element, *paths, " > ".join([*path[:-1], element])}
+
+
+def _is_kept(result: MatchResult) -> bool:
+    """Whether a match must stay as it is."""
+    return bool(result.params.get("protected")) or result.status == "known failure"
 
 
 def _read_text(file: Path) -> str:

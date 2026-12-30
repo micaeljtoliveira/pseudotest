@@ -41,12 +41,14 @@ class Colors:
             self.BLUE = "\033[34m"
             self.RED = "\033[31m"
             self.GREEN = "\033[32m"
+            self.YELLOW = "\033[33m"
             self.RESET = "\033[0m"
         else:
             # No colors for non-TTY output (files, pipes, etc.)
             self.BLUE = ""
             self.RED = ""
             self.GREEN = ""
+            self.YELLOW = ""
             self.RESET = ""
 
 
@@ -109,24 +111,36 @@ class Console:
 
     def skipped(self, name: str, level: int = 2) -> None:
         """Print the status of what did not run, with the same *name* and *level* as in :meth:`status`."""
-        text = f"[{self.colors.BLUE}SKIP{self.colors.RESET}]"
-        self.info(f"{name:<{STATUS_COLUMN - len(indent(level))}} {text}", level)
+        self._other_status(name, f"{self.colors.BLUE}SKIP", level)
 
-    def details(self, lines: list[str], level: int = 2) -> None:
+    def known_failure(self, name: str, level: int = 2) -> None:
+        """Print the status of what is known to fail, and did. It is not a failure for a quiet console."""
+        self._other_status(name, f"{self.colors.YELLOW}KNOWN", level)
+
+    def _other_status(self, name: str, status: str, level: int) -> None:
+        self.info(f"{name:<{STATUS_COLUMN - len(indent(level))}} [{status}{self.colors.RESET}]", level)
+
+    def details(self, lines: list[str], level: int = 2, known: bool = False) -> None:
         """Print the details of a failure between two separators.
 
         Args:
             lines: Detail lines to display
             level: Nesting level of what failed
+            known: Whether it is known to fail, which a quiet console does not show
         """
         separator = "-" * 45
+        write = self.info if known else self.show
         for line in [separator, *map(_visible, lines), separator]:
-            self.show(line, level + 1)
+            write(line, level + 1)
 
     def match_result(self, result: MatchResult, level: int = 2) -> None:
         """Print the status of a match and, when it failed, why."""
+        if not result.passed and not result.failed:
+            self.known_failure(result.name, level)
+            self.details([f"Known failure: {result.known_failure}", *_failure_details(result)], level, known=True)
+            return
         self.status(result.name, result.passed, level)
-        if not result.passed:
+        if result.failed:
             self.details(_failure_details(result), level)
 
     def execution_error(self, input_file: str, message: str) -> None:

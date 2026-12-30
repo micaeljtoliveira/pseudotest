@@ -34,6 +34,7 @@ class MatchResult:
         precision: Precision of the calculated value, set when the tolerance is smaller than it
         reason: Why the match failed
         groups: Names of the groups containing the match, from the outermost one
+        known_failure: Why the match is known to fail, if it is
     """
 
     name: str
@@ -47,11 +48,22 @@ class MatchResult:
     precision: float | None = None
     reason: str | None = None
     groups: tuple[str, ...] = ()
+    known_failure: str | None = None
 
     @property
     def status(self) -> str:
-        """``"pass"`` or ``"fail"``."""
-        return "pass" if self.passed else "fail"
+        """``"pass"``, ``"fail"`` or ``"known failure"``."""
+        return _status(self.passed, self.known_failure)
+
+    @property
+    def failed(self) -> bool:
+        """Whether the match makes the test fail, contrary to a known failure."""
+        return self.status == "fail"
+
+
+def _status(passed: bool, known_failure: str | None) -> str:
+    """Return the outcome of a match or an execution, as written in the reports."""
+    return "pass" if passed else "known failure" if known_failure else "fail"
 
 
 @dataclass
@@ -68,6 +80,7 @@ class InputResult:
         skip_reason: Why the input was not run, e.g. as it is disabled or needs one that failed
         stdout: Standard output of an execution that did not pass, or its end, if it can be read
         stderr: The same for its standard error
+        known_failure: Why the execution or the matches are known to fail, if they are
     """
 
     name: str
@@ -79,6 +92,17 @@ class InputResult:
     skip_reason: str | None = None
     stdout: str | None = None
     stderr: str | None = None
+    known_failure: str | None = None
+
+    @property
+    def status(self) -> str:
+        """Outcome of the execution: ``"pass"``, ``"fail"`` or ``"known failure"``."""
+        return _status(self.passed_execution, self.known_failure)
+
+    @property
+    def failed_execution(self) -> bool:
+        """Whether the execution makes the test fail, contrary to a known failure."""
+        return self.status == "fail"
 
 
 @dataclass
@@ -88,7 +112,7 @@ class RunSummary:
     Attributes:
         name: Name of the test
         enabled: Whether the test is enabled; a disabled test is not run
-        failed_executions: Number of inputs whose execution failed
+        failed_executions: Number of inputs whose execution failed, except for the known failures
         match_results: Results of the evaluated matches, in the order of their evaluation
         updated_file: Test file written by ``pseudotest-update``, if any
         inputs: Outcome of each selected input, in order
@@ -110,12 +134,18 @@ class RunSummary:
 
     @property
     def failed_matches(self) -> int:
-        """Number of failed matches."""
-        return sum(not result.passed for result in self.match_results)
+        """Number of failed matches, except for the known failures."""
+        return sum(result.failed for result in self.match_results)
+
+    @property
+    def known_failures(self) -> int:
+        """Number of executions and matches that failed, as they are known to."""
+        statuses = [result.status for result in self.inputs] + [result.status for result in self.match_results]
+        return statuses.count("known failure")
 
     @property
     def passed(self) -> bool:
-        """Whether all the executions and matches passed."""
+        """Whether all the executions and matches passed, except for the known failures."""
         return self.failed_executions == 0 and self.failed_matches == 0
 
     @property

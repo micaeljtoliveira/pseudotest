@@ -15,6 +15,7 @@ an error where a bool is expected.
 | Key | Where | Type | Default | Description |
 |---|---|---|---|---|
 | `Name` | top | string | required | Name of the test, printed as a header and written to the report |
+| `Defaults` | top | string | — | YAML file, relative to the directory of the test file, with the top-level keys that the test file does not have, see [below](#defaults-file) |
 | `Enabled` | both | bool | `true` | `false` skips the whole test file, which then passes, or only an input. It is not a default for the inputs: they cannot enable a disabled test file |
 | `Labels` | top | list of strings | `[]` | Labels of the test file, to select it with `--label` |
 | `Plugins` | top | list of strings | `[]` | Python files, relative to the directory of the test file and ending in `.py`, or modules of installed packages, e.g. `mypackage.matches`, that register new match types, see [Match types of your own](user-guide.md#match-types-of-your-own) |
@@ -31,9 +32,17 @@ an error where a bool is expected.
 | `Processors` | both | int | `1` | Number of MPI processes; used only when `MPIEXEC` is set, although the report always gives it |
 | `Timeout` | both | number | `--timeout` | Timeout of the execution, in seconds; it always overrides the option. `--timeout-factor` multiplies both |
 | `ExpectedFailure` | both | bool or int | `false` | `true` when the executable must fail, i.e. end with a non-zero exit code, or the exact exit code that it must have, which is minus the number of the signal after a crash, e.g. `-11` for a segmentation fault. A successful run is then a failure, and so are a timeout and an executable that cannot be started |
+| `KnownFailure` | input | string | — | Why the input is known to fail. A failure of its execution or of its matches does not fail the test, see [Known failures](#known-failures) |
 | `Matches` | both | mapping | none | Checks of the outputs, see [Match parameters](#match-parameters). The `Matches` of an input replace the top-level ones as a whole |
 
 The value of an input replaces the top-level one as a whole, also for lists and mappings.
+
+### Defaults file
+
+The file of `Defaults` can have any top-level key except `Name`, `Inputs` and `Matches`, which are errors. They are used
+as if they were written in the test file, unless it has the same key, whose value then replaces the default one as a
+whole. The names in its `Plugins` and `ExtraFiles` are relative to its own directory. It can have `Defaults` too, i.e.
+take keys from a third file, also relative to its own directory.
 
 ### Input methods
 
@@ -77,6 +86,7 @@ which can override them. Any other match is a *leaf* and is evaluated; it can on
 | `tol` | numeric comparisons | Absolute tolerance: the match passes when `abs(calculated - reference) <= tol` |
 | `rtol` | numeric comparisons | Tolerance relative to the reference: with both, the larger of `tol` and `rtol * abs(reference)` is used |
 | `protected` | all matches | `true` prevents `pseudotest-update` from changing the match |
+| `known_failure` | all matches | Why the match is known to fail, see [Known failures](#known-failures). `null` cancels an inherited one |
 | `from_previous` | all matches with a file | `true` accepts a file that this input did not write: one written by a previous input, or copied from `ExtraFiles` |
 | `match` | broadcast matches | List of names of the broadcast elements |
 
@@ -120,6 +130,21 @@ A match fails when its value cannot be extracted: the file or directory does not
 `file_is_present`, was written by a previous input or copied from `ExtraFiles`, and not changed by this one, unless
 `from_previous` is `true`. The output gives the reason.
 
+### Known failures
+
+A match with a `known_failure`, its own or that of its group, or in an input with a `KnownFailure`, is shown as
+`[KNOWN]` with the details if it fails, and the test does not fail because of it. The same applies to the execution of
+an input with a `KnownFailure`. Its matches are then not evaluated, and the inputs that need it are skipped, as after
+any failure.
+
+When a known failure does not fail any more, the test still passes, and a message at the end says so: the key can be
+removed. For an input, this is when its execution and its matches pass, for a group, when its matches do, and for a
+match that several inputs share, when it passes for all those that ran. A match with another reason, or `null`, does not
+count. The message is also shown with `--quiet`, contrary to the known failures.
+
+`pseudotest-update` does not change a match that is known to fail, nor its reference file, unless it passes, and
+`--failed` runs it again. `pseudotest-compare` ignores these keys.
+
 ### Comparison
 
 - When both the calculated and the reference values are numbers, they are compared numerically. Numbers include
@@ -147,14 +172,14 @@ A match fails when its value cannot be extracted: the file or directory does not
 | `reference_file` | table | never | copies `file`, or the table found in it, over the reference file, with its comments |
 | `file_is_present`, `file_is_missing` | directory | never | never |
 
-`pseudotest-update` never changes a match that is `protected` (also when inherited from a group), a match whose value
-could not be extracted, or a numeric reference that the calculated value would replace with `nan` or with text, such as
-a Fortran overflow `***`. With `-r` and `-R`, it does not change a reference inherited from a group either, except for
-the content of a reference file. It replaces a reference file as a whole, even if the match only compares one `field`,
-unless the test file is written to another file with `-o`. When the elements of a broadcast match share a reference or a
-tolerance and need different ones, it becomes a list. If another match with a different number of elements uses the same
-parameters through a YAML anchor, `-t` writes a single tolerance that suits them all, and `-r` and `-R` do not change
-the reference.
+`pseudotest-update` never changes a match that is `protected` (also when inherited from a group), a known failure, a
+match whose value could not be extracted, or a numeric reference that the calculated value would replace with `nan` or
+with text, such as a Fortran overflow `***`. With `-r` and `-R`, it does not change a reference inherited from a group
+either, except for the content of a reference file. It replaces a reference file as a whole, even if the match only
+compares one `field`, unless the test file is written to another file with `-o`. When the elements of a broadcast match
+share a reference or a tolerance and need different ones, it becomes a list. If another match with a different number of
+elements uses the same parameters through a YAML anchor, `-t` writes a single tolerance that suits them all, and `-r`
+and `-R` do not change the reference.
 
 ### Match types of plugins
 
@@ -170,7 +195,7 @@ register_match_handler(
 |---|---|
 | `predicate` | Function called with the parameters of a match, which returns whether it is of this type. The types of the plugins are tried before the built-in ones |
 | `handler` | Function called with the working directory, a `pathlib.Path`, and the parameters of a match, a mapping. If it has a third parameter called `test_dir`, without a default value, it also receives the directory of the test file, e.g. to read a reference file. It returns the calculated value and the name of the parameter holding the reference |
-| `keys` | Parameters that the handler uses, which cannot be names of matches. Any other parameter of the match is an error, except `file`, `directory`, `tol`, `rtol`, `protected`, `from_previous` and `match`. Without any key here or below, the parameters are not checked |
+| `keys` | Parameters that the handler uses, which cannot be names of matches. Any other parameter of the match is an error, except `file`, `directory`, `tol`, `rtol`, `protected`, `known_failure`, `from_previous` and `match`. Without any key here or below, the parameters are not checked |
 | `reference_keys` | Parameters that can hold a reference |
 | `internal_keys` | Parameters left out of the reports |
 | `non_updatable_keys` | Reference parameters that `pseudotest-update` does not change |
@@ -200,7 +225,7 @@ pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [--label LABEL] [--exclude-l
 | `-i, --input PATTERN` | all | Only run the inputs whose name matches `PATTERN`, in which `*`, `?` and `[abc]` have their usual meaning; the exact name of an input only matches this input. It can be repeated. The inputs that the selected ones need, with `DependsOn`, run too, but `pseudotest-update` does not change their matches. It is an error if no input of any test file matches, whether or not other test files are disabled |
 | `--label LABEL` | all | Only run the test files that have `LABEL` in their `Labels`. It can be repeated, for the files that have any of the labels. It is an error if there is none |
 | `--exclude-label LABEL` | none | Do not run the test files that have `LABEL` in their `Labels`, even if `--label` selects them. It can be repeated, for the files that have any of the labels. It is an error if nothing is left |
-| `--failed REPORT` | — | Do not run the inputs that passed according to `REPORT`, a report written by `-r`. If an input is there several times, the last one counts. The others run: those that failed or were skipped, and those that are not in the report, in which the test files must have the same paths. All the inputs of a test file that did not run to its end, e.g. because of an error, run again, and so do those that passed with a larger `--tolerance-factor`. Do not use the same report from several directories, as their test files could have the same paths. An input that passed still runs if another one needs it. It is not an error if everything passed |
+| `--failed REPORT` | — | Do not run the inputs that passed according to `REPORT`, a report written by `-r`. If an input is there several times, the last one counts. The others run: those that failed or were skipped, the [known failures](#known-failures), and those that are not in the report, in which the test files must have the same paths. All the inputs of a test file that did not run to its end, e.g. because of an error, run again, and so do those that passed with a larger `--tolerance-factor`. Do not use the same report from several directories, as their test files could have the same paths. An input that passed still runs if another one needs it. It is not an error if everything passed |
 | `-x, --fail-fast` | off | After the first failure, skip the other inputs of the test file, and the other test files. With `--jobs`, the test files that are running go on to their end |
 | `--list` | off | Only list the selected inputs, under their test files, with the labels and the reasons why something is disabled. It cannot be used with `-r`, `--junit` or `--durations` |
 | `-p, --preserve` | off | Keep the working directory after the run |
@@ -214,7 +239,7 @@ pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [--label LABEL] [--exclude-l
 | `-r, --report FILE` | — | Append a YAML report of the run to `FILE` |
 | `--junit FILE` | — | Write a [JUnit XML report](#junit-xml-report) of all the test files to `FILE`, replacing it |
 | `--durations N` | — | List the `N` inputs of all the test files that took the longest time, at the end |
-| `-q, --quiet` | off | Only show the failures, with the names above them, and the summary if there are some. The warnings, the preserved directories and the updated files are shown too |
+| `-q, --quiet` | off | Only show the failures, and the known ones that do not fail any more, with the names above them, and the summary if there are some. The warnings, the preserved directories and the updated files are shown too |
 | `--color WHEN` | `auto` | Use colours `always` or `never`. `auto` does if the output is a terminal, see also [Environment variables](#environment-variables) |
 | `-v`, `-vv` | — | Show INFO or DEBUG messages; `-vv` also shows the full output of failed executions and the traceback of errors |
 | `-V, --version` | — | Show the version and exit |
@@ -225,8 +250,9 @@ The test files of a directory, and of its subdirectories, are its `.yaml` and `.
 except:
 
 - those that are hidden or in a hidden subdirectory, i.e. whose name starts with a dot;
-- those with none of the top-level keys `Name`, `Executable` and `Inputs`, such as a masks file or a report. A
-  warning gives the name of each one. A file with one of them is run even if it has errors, which are reported.
+- those with neither `Name` nor `Inputs` as a top-level key, such as a masks file or a report. A warning gives the name
+  of each one, unless it only has keys of a [defaults file](#defaults-file). A file with one of the two is run even if
+  it has errors, which are reported.
 
 It is an error if there is no test file. A file named on the command line is always taken for a test file.
 
@@ -359,7 +385,7 @@ Without `MPIEXEC_NUMPROC_FLAG`, the flag giving the number of processes depends 
 
 | Code | Meaning |
 |---|---|
-| `0` | All executions and matches passed, the two builds compared are the same, the reports agree with the record, or the test is disabled |
+| `0` | All executions and matches passed or are [known failures](#known-failures), the two builds compared are the same, the reports agree with the record, or the test is disabled |
 | `1` | At least one execution or match failed, the two builds compared differ, the reports differ from the record, or a record is not written because the baseline failed |
 | `2` | Usage error: invalid command line, test file, masks file, record or report of a comparison missing or invalid, executable, input or extra file missing |
 | `3` | A report, a record or an updated test file cannot be written |
@@ -409,13 +435,14 @@ tests/solver.yaml:
 ```
 
 - The document is keyed by the test file as given on the command line, without a leading `./`.
-- `Execution` is `pass` or `fail`, after taking `ExpectedFailure` into account. `Matches` is absent when the
+- `Execution` is `pass`, `fail` or `known failure`, after taking `ExpectedFailure` into account. An input with a
+  `KnownFailure` has this key too. `Matches` is absent when the
   execution failed, and `reason` then tells why.
 - Each match lists its parameters, in their order with the inherited ones first. The reference parameter (`value` above)
   holds the calculated value with all its digits, empty when none could be extracted, and `reference` the reference
-  value. Then come the `status` of the match, `pass` or `fail`, and the `reason` of a failure. Groups are nested
-  mappings, and broadcast elements appear under their own names. If two matches of a group have elements with the same
-  names, the elements are nested under the names of the matches.
+  value. Then come the `status` of the match, `pass`, `fail` or `known failure`, and the `reason` of a failure. Groups
+  are nested mappings, and broadcast elements appear under their own names. If two matches of a group have elements with
+  the same names, the elements are nested under the names of the matches.
 - With `--tolerance-factor`, the test file has its `Tolerance factor`. The tolerances are those of the test file.
 - A disabled test has `Enabled: false` and no inputs. An input that did not run only has the `reason`, and
   `Enabled: false` if it is disabled, or `Execution: skip` if an input it needs failed or did not run, or after a
@@ -429,8 +456,9 @@ tests/solver.yaml:
 With `--junit FILE`, `FILE` has a `testsuite` for each test file. Each input has a `testcase` called `Execution`, with
 its time, and one for each match, called after its groups, e.g. `results > energy`. Its `classname` is the test file
 followed by the input. A failed case has a `failure` with the reason, a disabled test or an input that did not run, and
-a test file without any selected input, a `skipped`, and a test file that could not be run an `error`. A failed
-execution also has its standard output and error, or their last 100,000 characters, in `system-out` and `system-err`.
+a test file without any selected input, a `skipped`, and so does a known failure, with its reason and the details. A
+test file that could not be run has an `error`. A failed execution also has its standard output and error, or their last
+100,000 characters, in `system-out` and `system-err`.
 
 With `pseudotest-compare`, each enabled input has a single `testcase` called `Comparison`, with the time of both
 executions, whose `failure` has the differences. A comparison that shows nothing has another one, called after the test.
@@ -539,7 +567,7 @@ summary = runner.run(
 
 print(summary.failed_matches, "of", summary.total_matches, "matches failed")
 for result in summary.match_results:
-    if not result.passed:
+    if result.failed:
         print(result.name, result.calculated, result.reference, result.reason)
 ```
 
@@ -548,11 +576,12 @@ for result in summary.match_results:
 | Attribute | Description |
 |---|---|
 | `name`, `enabled`, `skip_reason` | Name of the test, whether it is enabled, and why it was not run if it is disabled |
-| `failed_executions` | Number of inputs whose execution failed |
-| `match_results` | `MatchResult` of each evaluated match, in order: `name`, `passed`, `status`, `calculated`, `reference`, `reference_key`, `tolerance`, `difference`, `precision`, `reason` and `groups` |
-| `inputs` | `InputResult` of each selected input, in order: `name`, `enabled`, `passed_execution`, `execution_error`, `skip_reason`, `elapsed`, `match_results`, and `stdout` and `stderr` if the execution failed |
-| `total_matches`, `failed_matches` | Numbers of evaluated and of failed matches |
-| `passed`, `exit_code` | Whether all executions and matches passed, and the corresponding exit code, `0` or `1` |
+| `failed_executions` | Number of inputs whose execution failed, except for the known failures |
+| `match_results` | `MatchResult` of each evaluated match, in order: `name`, `passed`, `failed`, which is false for a known failure, `status`, `calculated`, `reference`, `reference_key`, `tolerance`, `difference`, `precision`, `reason`, `known_failure` and `groups` |
+| `inputs` | `InputResult` of each selected input, in order: `name`, `enabled`, `passed_execution`, `failed_execution`, which is false for a known failure, `status`, `known_failure`, `execution_error`, `skip_reason`, `elapsed`, `match_results`, and `stdout` and `stderr` if the execution failed |
+| `total_matches`, `failed_matches` | Numbers of evaluated and of failed matches, except for the known failures |
+| `known_failures` | Number of executions and matches that failed, as they are known to |
+| `passed`, `exit_code` | Whether all executions and matches passed, except for the known failures, and the corresponding exit code, `0` or `1` |
 | `updated_file` | Test file written by an update, if any |
 
 `RunSummary`, `InputResult`, `MatchResult` and `UpdateMode` can be imported from `pseudotest`.
@@ -572,7 +601,7 @@ it into exit code 2.
 | `PseudoTestRunner` | `PseudoTestRunner(colors=None, *, quiet=False)`, and `run()` with the arguments above |
 | `RunSummary`, `InputResult`, `MatchResult` | The attributes listed above. `run()` creates these objects: the arguments of the classes are internal |
 | `UpdateMode` | `TOLERANCE`, `REFERENCE` and `REFERENCE_ALL`, and their values |
-| `Colors` | `Colors(enabled=None)`, and the attributes `enabled`, `BLUE`, `RED`, `GREEN` and `RESET` |
+| `Colors` | `Colors(enabled=None)`, and the attributes `enabled`, `BLUE`, `RED`, `GREEN`, `YELLOW` and `RESET` |
 | `ReportWriter` | `write(report_file, test_file_path, test_config_data, report_inputs, enabled=None, tolerance_factor=1)`, which adds the report of a test file to `report_file` |
 | `ExtractionError` | `ExtractionError(reason, reference_key=None)`, and the attribute `reference_key` |
 | `UsageError` | `UsageError(message)` |

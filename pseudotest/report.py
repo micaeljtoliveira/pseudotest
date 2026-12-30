@@ -58,20 +58,20 @@ class ReportWriter:
     def build_input_entry(
         input_scope: ChainMap[str, Any],
         expected_failure: bool | int,
-        execution_success: bool,
-        execution_time: float,
-        execution_error: str | None = None,
+        result: InputResult,
     ) -> dict[str, Any]:
         """Build the per-input report dict (before matches are appended)."""
         entry = {
             "InputMethod": input_scope.get("InputMethod", "argument"),
             "Processors": input_scope.get("Processors", 1),
             "ExpectedFailure": expected_failure,
-            "Execution": "pass" if execution_success else "fail",
-            "Elapsed time": round(execution_time, 3),
+            "Execution": result.status,
+            "Elapsed time": round(result.elapsed, 3),
         }
-        if execution_error:
-            entry["reason"] = execution_error
+        if result.known_failure:
+            entry["KnownFailure"] = result.known_failure
+        if result.execution_error:
+            entry["reason"] = result.execution_error
         return entry
 
     @staticmethod
@@ -84,7 +84,7 @@ class ReportWriter:
     def write(
         report_file: str,
         test_file_path: str,
-        test_config_data: dict[str, Any],
+        test_config_data: Mapping[str, Any],
         report_inputs: dict[str, Any],
         enabled: bool | None = None,
         tolerance_factor: float = 1,

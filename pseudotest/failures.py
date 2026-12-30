@@ -35,7 +35,7 @@ def passed_inputs(report: Path, tolerance_factor: float = 1) -> dict[str, list[s
 
 
 def _has_passed(entry: Mapping[str, Any]) -> bool:
-    """Whether an input was run, and its execution and all its matches passed.
+    """Whether an input was run, and its execution and all its matches passed. A known failure did not.
 
     Raises:
         KeyError: If the entry is not that of an input that was run or skipped by ``pseudotest``

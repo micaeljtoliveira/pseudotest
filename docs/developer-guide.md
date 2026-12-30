@@ -33,6 +33,7 @@ pseudotest/
   masks.py              # Text ignored by the comparison of two builds
   workers.py            # Processes running several test files at the same time
   failures.py           # Inputs that passed according to a report, for --failed
+  known_failures.py     # Known failures that do not fail any more
   baseline_record.py    # Record of the outputs of a baseline: format, hashes and comparison
   config.py             # YAML loading, validation and writing, scope helpers, and broadcast expansion
   formatting.py         # Terminal output (Console): match results, failed executions, colors, and indentation
@@ -155,7 +156,7 @@ configured in `pyproject.toml`. Warnings are errors. Add `--cov-report=html` for
 
 User errors raise `UsageError` (a `CliError` with exit code 2):
 
-- `TestConfig.load`: missing or invalid test file, no `Name`, invalid top-level key.
+- `TestConfig.load`: missing or invalid test file or file of `Defaults`, no `Name`, invalid top-level key.
 - `TestConfig.validate`: missing `Inputs`, invalid key of an input, `rename` without `RenameTo`, a needed input that
   does not come before.
 - `match_tree.parse_matches`: a match that is not a mapping, an unknown match parameter, parameters without a match, a
@@ -181,12 +182,14 @@ the exit code `ExitCode.RUNTIME` (3).
 
 ## Configuration scoping
 
-`TestConfig.input_scope(input_name)` returns a `ChainMap` with two layers:
+`TestConfig.input_scope(input_name)` returns a `ChainMap` with three layers:
 
 1. The parameters of the input (the mapping under `Inputs.<name>`, empty when the input has none).
 2. The top-level keys of the test file.
+3. Those of the files of `Defaults`, read by `TestConfig.load`, in which the paths of the files are absolute.
 
-Any key of the input shadows the same top-level key, and missing keys fall through to the top level.
+Any key of the input shadows the same top-level key, and missing keys fall through to the next layer. The last two
+layers are `TestConfig.settings`. Only the second one, `TestConfig.data`, is written by `pseudotest-update`.
 
 ### Match tree
 
@@ -331,7 +334,7 @@ with the target path taken from `file` or `directory`, and returned `(None, None
 A `results.MatchResult` holds everything known about an evaluated match: its name and parameters, whether it passed,
 the calculated and reference values, the reference key, the tolerance, the difference of a numeric comparison, the
 precision of the calculated value when the tolerance is smaller than it, and the reason of a failure. The runner
-passes each result to:
+adds its groups and why it is known to fail, if it is, and passes each result to:
 
 - `formatting.Console.match_result`, which prints the status of the match and, when it failed, the details;
 - `ReportWriter.build_match_entry`, which builds its report entry;
@@ -471,7 +474,7 @@ YAML, keyed by `test_file_path` without a leading `./`, and appends it to `repor
 - all non-internal parameters of the match, in their order, with the inherited ones first;
 - the calculated value, cast with `cast_like`, under the reference key of the result, and the reference value under
   the `reference` key;
-- `status`, `pass` or `fail`, and, for a failed match, the `reason`.
+- `status`, `pass`, `fail` or `known failure`, and, for a failed match, the `reason`.
 
 Keys in `INTERNAL_KEYS` (currently just `match`) are excluded.
 
