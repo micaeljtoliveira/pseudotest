@@ -16,7 +16,14 @@ from typing import Any
 
 from pseudotest.config import TestConfig
 from pseudotest.exceptions import ExitCode, UsageError
-from pseudotest.executor import STREAMS, TestExecutor, is_expected_exit, make_writable, working_directory
+from pseudotest.executor import (
+    STREAMS,
+    TestExecutor,
+    is_expected_exit,
+    make_readable,
+    make_writable,
+    working_directory,
+)
 from pseudotest.formatting import Colors, Console
 from pseudotest.masks import Rule, hide_numbers, is_ignored, load_masks, mask_text, tolerances
 from pseudotest.preparation import open_test, select_inputs
@@ -428,6 +435,7 @@ class BuildComparator:
         input is skipped: its differences were reported for the input that made them. The copies of the input and of
         the extra files are only outputs if the program changed them.
         """
+        make_readable(root)
         files = self.executor.files
         current: dict[str, tuple[str | None, ...]] = {}
         for path in sorted(_output_files(root / "baseline") | _output_files(root / "candidate")):

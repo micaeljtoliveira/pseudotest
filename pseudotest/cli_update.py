@@ -79,4 +79,5 @@ def main(command_line_args: list[str] | None = None) -> int:
     args = argument_parser.parse_args(command_line_args)
     if args.output and (len(args.test_files) > 1 or Path(args.test_files[0]).is_dir()):
         argument_parser.error("--output needs a single test file")
-    return run_suite(run_test, args)
+    # As -t and -r have another meaning in the other commands, their value could be taken for a test file
+    return run_suite(run_test, args, check_first=True)

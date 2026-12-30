@@ -159,8 +159,8 @@ def get_precision(value_str: str) -> float:
         exponent = int(exp_str)
         decimal_digits = len(mantissa.split(".")[1]) if "." in mantissa else 0
 
-        # A single power of ten avoids rounding noise such as 1.0000000000000001e-24
-        return 10.0 ** (exponent - decimal_digits)
+        # Python rounds a power of ten correctly when it reads it, but not when it computes it
+        return float(f"1e{exponent - decimal_digits}")
 
     # Handle regular numbers
     if "." in clean_str:

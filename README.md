@@ -69,7 +69,7 @@ and checks that its second field is `-42.5000` within `1e-4`.
 
 | Command | Description |
 |---|---|
-| `pseudotest TEST_FILE... -D DIR` | Run the tests. Options: `-i PATTERN` select inputs, `-t` timeout per input (default 600 s), `-r FILE` append a YAML report, `--junit FILE` write a JUnit XML report, `-j N` run several test files at the same time, `--check` only check them, `-q` only show the failures, `--color WHEN` use colours or not, `-p` keep the working directory, `-v`/`-vv` more messages |
+| `pseudotest TEST_FILE... -D DIR` | Run the tests. Options: `-i PATTERN` select inputs, `--label LABEL` select test files, `-t` timeout per input (default 600 s), `--timeout-factor F` multiply all the timeouts, `-r FILE` append a YAML report, `--junit FILE` write a JUnit XML report, `-j N` run several test files at the same time, `--check` only check them, `-q` only show the failures, `--color WHEN` use colours or not, `-p` keep the working directory, `-v`/`-vv` more messages |
 | `pseudotest-update TEST_FILE... -D DIR -t` | Run the tests and set the tolerances of failing numeric matches |
 | `pseudotest-update TEST_FILE... -D DIR -r` | Run the tests and replace the reference values of failing matches |
 | `pseudotest-update TEST_FILE... -D DIR -R` | Run the tests and replace the reference values of all matches |

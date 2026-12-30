@@ -39,6 +39,10 @@ class TestColorsTTY:
         monkeypatch.setattr("sys.stdout.isatty", lambda: terminal)
         assert Colors().enabled == enabled
 
+    def test_closed_output(self, monkeypatch):
+        monkeypatch.setattr("sys.stdout", None)
+        assert not Colors().enabled
+
 
 class TestExecutionOutput:
     def test_missing_and_empty(self, capsys):

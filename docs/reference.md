@@ -66,11 +66,11 @@ which can override them. Any other match is a *leaf* and is evaluated; it can on
 | `value` | content matches | Reference value: a number, a string or a bool |
 | `count` | content matches with `grep` or `regex` | Reference number of lines containing the text |
 | `reference_file` | table matches | Reference file, relative to the directory of the test file, whose values are compared with those of `file` |
-| `field_tol` | table matches | Mapping of field numbers, negative ones counting from the last field, to their absolute tolerances, which replace `tol`, e.g. `{2: 1e-4}` |
+| `field_tol` | table matches | Mapping of field numbers, negative ones counting from the last field, to their absolute tolerances, which replace both `tol` and `rtol`, e.g. `{1: 0, 2: 1e-4}` |
 | `comment` | table matches, `aggregate` | Characters that start a comment, by default `"#"`. Lines starting with one of them are ignored; `""` ignores none |
 | `skip_lines` | table matches, `aggregate` | Number of lines to ignore at the start of the files, by default 0 |
 | `size` | file matches | Reference size of the file, in bytes |
-| `count_files` | directory matches | Reference number of files directly in the directory (subdirectories are not counted) |
+| `count_files` | directory matches | Reference number of files directly in the directory (subdirectories are not counted). In the working directory, `.`, they include `stdout`, `stderr` and the copies of the `ExtraFiles`, but not that of the input file |
 | `file_is_present` | directory matches | Name of a file that must be in the directory |
 | `file_is_missing` | directory matches | Name of a file that must not be in the directory, whichever input or copy put it there |
 | `tol` | numeric comparisons | Absolute tolerance: the match passes when `abs(calculated - reference) <= tol` |
@@ -96,6 +96,8 @@ nested group, only to those of a match.
 
 A parameter written in the match itself, and not inherited, must have an effect: `field` is an error with `count`, and
 `tol` with `file_is_present`, `file_is_missing` or when `value` is not a number.
+
+`tol: null` and `rtol: null` cancel an inherited tolerance.
 
 ### How a match is evaluated
 
@@ -196,7 +198,7 @@ pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [--label LABEL] [-p] [-t TIM
 | `-t, --timeout TIMEOUT` | `600` | Timeout of each input without its own `Timeout`, in seconds: a positive number |
 | `--timeout-factor FACTOR` | `1` | Multiply all the timeouts by a positive number, including the `Timeout` of the inputs |
 | `-j, --jobs N` | `1` | Number of test files run at the same time, or `0` for one per processor that the command can use. The messages and the reports are in the order of the test files |
-| `--check` | off | Only check the test files, and that the input, extra and reference files of the selected inputs exist, without running anything. The executables can be missing. What is disabled is skipped, as in a run. It cannot be used with `-r` or `--junit` |
+| `--check` | off | Only check the test files, and that the input, extra and reference files of the selected inputs exist, without running anything. The executables can be missing. The files of `Plugins` are loaded, which runs their code. What is disabled is skipped, as in a run. It cannot be used with `-r` or `--junit` |
 | `-r, --report FILE` | — | Append a YAML report of the run to `FILE` |
 | `--junit FILE` | — | Write a [JUnit XML report](#junit-xml-report) of all the test files to `FILE`, replacing it |
 | `-q, --quiet` | off | Only show the failures, with the names above them, and the summary if there are some. The warnings, the preserved directories and the updated files are shown too |
@@ -230,7 +232,8 @@ pseudotest-update TEST_FILE... (-t | -r | -R) [-D DIRECTORY] [-i PATTERN] [--lab
 | `-q, --quiet`, `--color WHEN`, `-v`, `-vv`, `-V` | — | As for `pseudotest` |
 
 Exactly one of `-t`, `-r` and `-R` must be given. As they select the update mode, the timeout and the report only have
-long options, `--timeout` and `--report`, which are `-t` and `-r` for `pseudotest`.
+long options, `--timeout` and `--report`, which are `-t` and `-r` for `pseudotest`. If one of several `TEST_FILE` is
+missing or is not a test file, nothing runs and nothing is updated.
 
 ### `pseudotest-compare`
 

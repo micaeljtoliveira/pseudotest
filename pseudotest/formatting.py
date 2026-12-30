@@ -47,10 +47,10 @@ class Colors:
 
 
 def _uses_colors() -> bool:
-    """Whether the output has colors, see https://no-color.org and https://force-color.org."""
+    """Whether the output has colors, see https://no-color.org and https://force-color.org. A closed one has none."""
     if os.environ.get("NO_COLOR"):
         return False
-    return bool(os.environ.get("FORCE_COLOR")) or sys.stdout.isatty()
+    return bool(os.environ.get("FORCE_COLOR")) or (sys.stdout is not None and sys.stdout.isatty())
 
 
 class Console:

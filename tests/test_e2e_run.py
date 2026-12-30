@@ -99,6 +99,13 @@ class TestMatches:
         assert "'step 9' not found in 'log'" in result.out
         assert "The group of 'step(x)?' is not in line 'step 1 E=1.50'" in result.out
 
+    def test_named_pipe(self, ws):
+        """Reading a pipe that nothing writes to would wait for ever."""
+        ws.executable("#!/bin/sh\nmkfifo pipe\n")
+        ws.matches("pipe: {file: pipe, grep: x, count: 0}")
+        result = ws.run()
+        assert (result.rc, "'pipe' cannot be read: not a regular file" in result.out) == (ExitCode.TEST_FAILURE, True)
+
     def test_relative_tolerance(self, ws):
         """The larger of the two tolerances is used."""
         ws.mock(files={"log": "1010.0\n0.0020\n1010.0\n1.0\n"})

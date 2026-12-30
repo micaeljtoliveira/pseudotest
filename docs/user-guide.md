@@ -233,7 +233,8 @@ Inputs:
 ```
 
 `Matches` can also be set at the top level, for the inputs that do not have their own. An input's `Matches`
-replace the top-level ones as a whole; they are not merged.
+replace the top-level ones as a whole; they are not merged. An empty `Matches:` removes them, so only the execution of
+this input is checked.
 
 **Match scope.** A match that contains other matches is a *group*. The match parameters placed directly in a group,
 such as `file:` or `tol:`, are inherited by every match in it. Instead of repeating `file:` and `tol:`:
@@ -464,6 +465,9 @@ Bands:
   field_tol: {1: 0, -1: 1e-3}              # other tolerances for the first and the last columns
 ```
 
+The fields of `field_tol` only have that tolerance, whatever `tol` and `rtol` are: here, the first column must be the
+same.
+
 The two files must have the same lines and fields. Spacing, empty lines, lines starting with `#`, or with the characters
 of `comment`, and the parentheses of complex numbers are ignored. The reference file must have at least one value. A
 failure gives the number of values that differ, the largest difference, and the first of them:
@@ -541,7 +545,8 @@ Output count:
   count_files: 5
 ```
 
-`file_is_present` and `count_files` fail if the directory does not exist.
+In the working directory, `.`, the count includes `stdout` and `stderr`. `file_is_present` and `count_files` fail if the
+directory does not exist.
 
 ### Broadcast matches
 
@@ -893,14 +898,16 @@ to update. Comments, numbers, quotes and indentation are preserved in both cases
 
 - a file indented in several ways gets the indentation of its first input and of its first list;
 - the spaces that align the values are removed;
-- a list in brackets written on several lines is written on a single one.
+- a list in brackets written on several lines is written on a single one;
+- lines that end in several ways, LF and CRLF, all get LF;
+- `.NaN` is written as `.nan`, and a character given by its code in a text, such as `"\u00e9"`, as itself.
 
 The exit code is that of the test before the update, so it is `1` when a match failed, even if the update fixed it. Run
 `pseudotest` again to check the updated file.
 
 `pseudotest-update` also accepts several test files or directories, except with `--output`, and the options of
 `pseudotest`, except `--check`. `--timeout` and `--report` only have long options, as `-t` and `-r` select the update
-mode.
+mode. Nothing is updated if one of them is missing or is not a test file.
 
 ### What is never updated
 
@@ -1107,6 +1114,40 @@ Several runs can append to the same file, which then holds one document per run.
 its parameters, the calculated value, the reference value, its status (`pass` or `fail`), and the reason of a
 failure; see [Report](reference.md#report) for its format. It is useful as a CI artifact or for further processing.
 
+## Upgrading from 1.x
+
+Version 2 finds mistakes in the test files that version 1 ignored, so some test files need changes. The
+[changelog](https://github.com/micaeljtoliveira/pseudotest/blob/main/CHANGELOG.md) lists them all.
+
+1. Check all the test files, without running anything, and correct the errors:
+
+    ```bash
+    pseudotest tests/ --check
+    ```
+
+    | Error or failure | What to do |
+    |---|---|
+    | Unknown key | Correct its name. A top-level key that only defines a YAML anchor must start with `x-` |
+    | A match named after a parameter | Rename the match, e.g. `comment` as `Comment` |
+    | A parameter without effect | Remove it |
+    | `yes` or `no` instead of a boolean | Write `true` or `false` |
+
+2. Run the tests. These matches and inputs passed with version 1, and can now fail:
+
+    | Failure | What to do |
+    |---|---|
+    | The reference is compared as text | Remove the quotes of the number |
+    | The file was not written by this input | The match was checking the output of a previous input, or an extra file. Correct it, or add `from_previous: true` if it is intended |
+    | The column is inside a number | Correct `column`, which was extracting only the end of the number |
+    | The input ended with another exit code | `ExpectedFailure: 1` means the exit code 1. Write `true` for any failure |
+    | The input timed out or could not be started | It is no longer an expected failure |
+
+3. In CI, a single command can replace a loop over the test files:
+
+    ```bash
+    pseudotest tests/ -D ./bin -j 0 --junit results.xml
+    ```
+
 ## Troubleshooting
 
 ### Errors in the test file
@@ -1120,6 +1161,10 @@ ERROR: Executable 'solver.x' not available at bin/solver.x
 ```
 
 Add `-vv` to see the traceback.
+
+### Seeing the command
+
+Add `-v` to see the command of each input, with its arguments and the MPI launcher.
 
 ### Executable not found
 
@@ -1140,7 +1185,8 @@ A timeout is reported as `=== case_01.in: timed out after 600 s ===`.
 - Increase `--timeout`, or the `Timeout` of the input. On a slow machine or with a debug build, multiply all of them with
   `--timeout-factor`.
 - Add `-vv` to see the full output of the executable.
-- The executable and the processes it started are asked to stop, and killed after 5 seconds.
+- The executable and the processes it started are asked to stop, and killed after 5 seconds. When the executable ends by
+  itself, the processes that it left in the background are killed.
 - Check the MPI settings, and that the launcher is available.
 
 ### Unexpected updates

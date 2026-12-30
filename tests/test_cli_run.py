@@ -1,6 +1,7 @@
 """Unit tests for pseudotest.cli_run and pseudotest.__init__."""
 
 import logging
+import os
 import runpy
 import signal
 import sys
@@ -109,6 +110,16 @@ class TestHandleErrors:
             assert signal.getsignal(signal.SIGHUP) == handler
         finally:
             signal.signal(signal.SIGHUP, previous)
+
+    def test_output_that_nobody_reads(self, monkeypatch, caplog):
+        """The command ends without a message, with the code of the signal that ends the other commands."""
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        with os.fdopen(write_end, "w") as stdout:
+            monkeypatch.setattr(sys, "stdout", stdout)
+            with pytest.raises(SystemExit) as exit_info:
+                handle_errors(lambda: print("text", flush=True) or 0, 0)
+        assert (exit_info.value.code, caplog.text) == (128 + signal.SIGPIPE, "")
 
     def test_main_reports_missing_test_file(self, tmp_path, caplog):
         assert pseudotest.main([str(tmp_path / "missing.yaml")]) == ExitCode.USAGE

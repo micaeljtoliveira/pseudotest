@@ -28,8 +28,11 @@ most cases, such a test was not checking what it seemed to check:
   that the program did not change. The new parameter `from_previous: true` allows it. ([#24], [#41])
 - Two different files that would be copied to the same name in the working directory, e.g. `ExtraFiles: [a/x, b/x]`, are
   an error. One of them silently replaced the other. ([#41])
-- Matches and groups cannot be named `regex`, `rtol`, `occurrence`, `reference_file`, `from_previous`, `aggregate` or
-  `file_is_missing`, which are now match parameters. ([#24], [#32], [#33], [#36], [#69])
+- Matches and groups cannot be named `regex`, `rtol`, `occurrence`, `reference_file`, `from_previous`, `aggregate`,
+  `file_is_missing`, `field_tol`, `comment` or `skip_lines`, which are now match parameters. ([#24], [#32], [#33],
+  [#36], [#61], [#69])
+- `ExpectedFailure: 1` needs the exit code 1, and any other integer that exit code. They accepted any failure.
+  ([#40])
 - `pseudotest-compare` fails when no file was compared, and giving the same directory for both builds is an error.
   ([#28])
 - The precision of a complex magnitude is that of the printed parts, and not that of the computed number, so a tolerance
@@ -43,6 +46,10 @@ most cases, such a test was not checking what it seemed to check:
 - A test file given twice to `pseudotest` is run once. ([#57])
 - An input or extra file cannot be copied to `stdout` or `stderr`, which are overwritten by the output of the executable.
   ([#48])
+
+- The processes that an executable leaves in the background are stopped when it ends. ([#82])
+
+The [User Guide](docs/user-guide.md#upgrading-from-1x) says how to upgrade.
 
 Other changes:
 
@@ -139,16 +146,25 @@ Other changes:
     - does not make the test file invalid when matches with different numbers of elements share their parameters through
       an anchor ([#46]);
     - does not stop at extremely small or large differences ([#46]);
-    - updates the test file even if the report cannot be written.
+    - updates the test file even if the report cannot be written;
+    - keeps the integers as they are written: `-007` was replaced by `-07`, and `+5` by `5`, also in `Arguments`;
+      ([#78])
+    - keeps CRLF line endings, and a final `...` with the comments after it ([#78]).
 - The report has the calculated values with all their digits, and the inherited parameters in a fixed order. ([#27])
 - `pseudotest-compare` does not report unchanged `ExtraFiles` as outputs. ([#28])
 - A timeout also stops the processes started by the executable. ([#29])
+- A second Ctrl-C does not leave the processes of the executable running. ([#82])
 - Read-only `ExtraFiles` can be used with several inputs. ([#29])
 - The working directory is removed even if the program makes some of its subdirectories read-only. ([#48])
 - An input can run after another one made the copy of an extra directory read-only.
 - An executable that is starting when the command is interrupted is stopped too.
 - A `column` just after the end of a line is out of range, instead of giving an empty text. ([#48])
 - A character that the terminal does not have, or a null character in the test file, is not an internal error. ([#48])
+- A match on a named pipe fails, instead of waiting for ever, and files that cannot be read are not internal errors.
+  ([#81])
+- A command whose output is closed, e.g. by `head`, ends without an internal error, and removes its working directory.
+  ([#83])
+- The precision of large numbers such as `1.0E+24` has no rounding error. ([#84])
 - The errors about a missing `Executable`, and about the lengths of the lists of a match, say where they are. ([#48])
 
 ### Documentation
@@ -156,6 +172,7 @@ Other changes:
 - The guides describe the exit code of `pseudotest-update`, and booleans in YAML 1.2. ([#30])
 - The reference describes `register_match_handler`, and the guides say more about the supported platforms, the patterns
   of `ExtraFiles`, the reports, and what `pseudotest-update` changes in the layout of a file. ([#51])
+- The User Guide says how to upgrade from version 1, and there is a `CONTRIBUTING.md`. ([#85])
 
 ## [1.1.0] - 2026-12-27
 
@@ -362,6 +379,12 @@ First release:
 [#68]: https://github.com/micaeljtoliveira/pseudotest/issues/68
 [#69]: https://github.com/micaeljtoliveira/pseudotest/issues/69
 [#70]: https://github.com/micaeljtoliveira/pseudotest/issues/70
+[#78]: https://github.com/micaeljtoliveira/pseudotest/issues/78
+[#81]: https://github.com/micaeljtoliveira/pseudotest/issues/81
+[#82]: https://github.com/micaeljtoliveira/pseudotest/issues/82
+[#83]: https://github.com/micaeljtoliveira/pseudotest/issues/83
+[#84]: https://github.com/micaeljtoliveira/pseudotest/issues/84
+[#85]: https://github.com/micaeljtoliveira/pseudotest/issues/85
 
 [Unreleased]: https://github.com/micaeljtoliveira/pseudotest/compare/v1.1.0...HEAD
 [1.1.0]: https://github.com/micaeljtoliveira/pseudotest/compare/v1.0.0...v1.1.0
