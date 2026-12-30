@@ -105,6 +105,27 @@ class TestMatches:
         ws.matches("e: {file: log, line: 1, field: 2, value: 1.0}")
         assert r"Calculated value : '\x1b[2K\x9b1'" in ws.run().out
 
+    @pytest.mark.parametrize("function", ["is_file", "open"])
+    def test_unreadable_files(self, ws, monkeypatch, function):
+        """Root can read everything, so the answers of the system are replaced."""
+        ws.mock()
+        ws.input("table", "1\n")
+        ws.matches("m: {file: results.txt, reference_file: table}")
+        original = getattr(Path, function)
+        unreadable = "table"
+
+        def fail(path, *args, **kwargs):
+            if path.name == unreadable:
+                raise PermissionError(13, "Permission denied")
+            return original(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, function, fail)
+        result = ws.run()
+        assert (result.rc, "table: Permission denied" in result.log) == (ExitCode.USAGE, True)
+        unreadable = ws.test_file.name
+        result = ws.run()
+        assert (result.rc, "Failed to load test file" in result.log) == (ExitCode.USAGE, True)
+
     def test_named_pipe(self, ws):
         """Reading a pipe that nothing writes to would wait for ever."""
         ws.executable("#!/bin/sh\nmkfifo pipe\n")

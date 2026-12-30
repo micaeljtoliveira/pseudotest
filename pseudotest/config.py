@@ -88,13 +88,15 @@ def load_yaml(file: Path, description: str) -> tuple[str, Any]:
     Raises:
         UsageError: If the file is missing or is not valid YAML
     """
-    if not file.is_file():
-        raise UsageError(f"{description.capitalize()} not found: {file}")
     try:
+        if not file.is_file():
+            raise UsageError(f"{description.capitalize()} not found: {file}")
         with file.open(encoding="utf-8", newline="") as f:
             text = f.read()
         # With a reader of its own, as the version given by a %YAML line would apply to everything read or written later
         return text, _make_yaml().load(_with_newlines(text))
+    except UsageError:
+        raise
     except Exception as e:
         raise UsageError(f"Failed to load {description} {file}: {e}") from e
 
@@ -304,7 +306,10 @@ class TestConfig:
         comment = start.rpartition("---")[2].strip()
         if comment and text.lstrip().startswith(comment):
             text = text.partition("\n")[2]
-        text = byte_order_mark + start + text + _document_end(loaded)
+        # ruamel.yaml writes an end after some texts, which would be a second one
+        text = byte_order_mark + start + re.sub(r"^\.\.\.\n\Z", "", text, flags=re.MULTILINE)
+        comments, end = _document_end(loaded)
+        text += end if text.endswith(f"\n{comments}") else comments + end
         return text.replace("\n", "\r\n") if self._has_crlf() else text
 
     def _has_crlf(self) -> bool:
@@ -411,10 +416,13 @@ def _document_start(text: str) -> str:
     return found.group() if found else ""
 
 
-def _document_end(text: str) -> str:
-    """Return the ``...`` line at the end of a YAML file and what is below it, which ruamel.yaml drops"""
-    found = re.search(r"^\.\.\.(?:[ \t].*)?$", text, re.MULTILINE)
-    return text[found.start() :] if found else ""
+def _document_end(text: str) -> tuple[str, str]:
+    """Return the comments above the ``...`` line at the end of a YAML file, and this line with what is below it
+
+    ruamel.yaml drops both, but the lines that look like comments can be the end of a text, which it writes.
+    """
+    found = re.search(r"^((?:[ \t]*(?:#.*)?\n)*)(\.\.\.(?:[ \t].*)?$)", text, re.MULTILINE)
+    return (found.group(1), text[found.start(2) :]) if found else ("", "")
 
 
 def _key_column(mapping: CommentedMap, key: Any) -> int | None:

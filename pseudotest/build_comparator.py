@@ -442,9 +442,8 @@ class BuildComparator:
         The extra files can be large, and are usually only read by the programs.
         """
         previous, source = self._previous.get(path), self.executor.files.sources.get(path)
-        # A file with another name can have been moved there
-        is_known = previous is not None or source is not None
-        if path in STREAMS or not is_known or any(root / side / path not in (left_files[side] or ()) for side in SIDES):
+        untouched = [files is not None and files.is_untouched(root / side, path) for side, files in left_files.items()]
+        if path in STREAMS or not all(untouched):
             return None
         if source is None:
             return previous
@@ -490,9 +489,9 @@ class BuildComparator:
         original = source.read_bytes() if source else None
         # Every input writes its own streams, even if they are the same as those of the previous one
         previous = self._previous.get(path) if path not in STREAMS else None
-        # Whether each build changed the file, which is not an output otherwise
+        # Whether each build changed the file, which is not an output otherwise. An extra file is copied for each input
         changed = [
-            (original is None or content != original) and (previous is None or digest != previous[i])
+            content != original if original is not None else previous is None or digest != previous[i]
             for i, (content, digest) in enumerate(zip(contents, digests, strict=True))
         ]
         baseline, candidate = contents

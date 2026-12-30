@@ -156,9 +156,11 @@ Other changes:
     - updates the test file even if the report cannot be written;
     - keeps the integers as they are written: `-007` was replaced by `-07`, and `+5` by `5`, also in `Arguments`;
       ([#78])
-    - keeps CRLF line endings, and a final `...` with the comments after it ([#78]).
+    - keeps CRLF line endings, and a final `...` with the comments around it ([#78]).
 - The report has the calculated values with all their digits, and the inherited parameters in a fixed order. ([#27])
 - `pseudotest-compare` does not report unchanged `ExtraFiles` as outputs. ([#28])
+- `pseudotest-compare` compares an extra file that a build changes in the same way for several inputs, for each of them.
+  It missed a difference if the other build stopped changing it.
 - A timeout also stops the processes started by the executable. ([#29])
 - A second Ctrl-C does not leave the processes of the executable running. ([#82])
 - Read-only `ExtraFiles` can be used with several inputs. ([#29])
@@ -169,8 +171,8 @@ Other changes:
 - A character that the terminal does not have, or a null character in the test file, is not an internal error. ([#48])
 - A match on a named pipe fails, instead of waiting for ever, and files that cannot be read are not internal errors.
   ([#81])
-- A command whose output is closed, e.g. by `head`, ends without an internal error, and removes its working directory.
-  ([#83])
+- A command whose output is closed, e.g. by `head`, ends without an internal error, with the code 141, and removes its
+  working directory. ([#83])
 - The precision of large numbers such as `1.0E+24` has no rounding error. ([#84])
 - The errors about a missing `Executable`, and about the lengths of the lists of a match, say where they are. ([#48])
 

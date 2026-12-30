@@ -493,6 +493,49 @@ def test_extra_files_are_not_read(ws, builds, monkeypatch):
     assert [list(result["Outputs"]) for result in ws.load_report()["Inputs"].values()] == [["f"]] * 4
 
 
+@pytest.mark.parametrize(
+    ("commands", "different"),
+    [
+        # A directory moved over another one, whose files keep their dates
+        ("rm -rf old; mv save old; mkdir save; echo $1 > save/x", "old/x"),
+        ("mv d1 t; mv d2 d1; mv t d2", "d1/x"),
+        ("ln -sf b a", "a"),
+        ("ln -sfn b link", "link"),
+    ],
+)
+def test_files_replaced_without_being_written(ws, builds, commands, different):
+    """Only one of the builds does it, for the last input."""
+    arguments = "".join(f"  in{i}: {{File: input.txt, Arguments: [{i}]}}\n" for i in range(3))
+    ws.config(f"Name: T\nExecutable: mock.py\nExtraFiles: [a, b, d1, d2]\nInputs:\n{arguments}")
+    for name in ("a", "b", "d1/x", "d2/x"):
+        ws.input(name, name)
+    start = "#!/bin/sh\n[ $1 = 0 ] && mkdir save old && echo 0 > save/x && echo > old/x && ln -s a link\n"
+    for new, old in ((ws.bin, ws.root / "new"), (ws.root / "new", ws.bin)):
+        ws.executable(f"{start}if [ $1 = 2 ]; then {commands}; fi\n", str(new / "mock.py"))
+        ws.executable(f"{start}true\n", str(old / "mock.py"))
+        assert ws.compare("--report", str(ws.report)).rc == FAIL
+        assert different in ws.load_report()["Inputs"]["in2"]["Differences"]
+        ws.report.unlink()
+
+
+@pytest.mark.parametrize("sides", [("bin", "new"), ("new", "bin")])
+def test_extra_file_changed_again(ws, builds, sides):
+    """It is copied for each input, so a build that leaves it as after the previous input has changed it."""
+    ws.config("""\
+        Name: T
+        Executable: mock.py
+        ExtraFiles: [a]
+        Inputs:
+          in1: {File: input.txt, Arguments: [1]}
+          in2: {File: input.txt, Arguments: [2]}
+    """)
+    ws.input("a", "a")
+    for side, condition in zip(sides, ("-ge 1", "= 1"), strict=True):
+        ws.executable(f"#!/bin/sh\nif [ $1 {condition} ]; then echo b > a; fi\n", str(ws.root / side / "mock.py"))
+    assert ws.compare("--report", str(ws.report)).rc == FAIL
+    assert [list(result["Differences"]) for result in ws.load_report()["Inputs"].values()] == [[], ["a"]]
+
+
 def test_file_removed_by_the_candidate(ws, builds):
     """The baseline leaves the file written by the previous input, which is then not one of its outputs."""
     ws.config("Name: T\nExecutable: mock.py\nInputs:\n  first:\n  input.txt:\n")

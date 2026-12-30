@@ -202,8 +202,9 @@ class MatchUpdater:
         self.modified = False
         # New references, by the identity of the match and the index of the element. Inputs can share their matches.
         self._references: dict[tuple[int, int], Any] = {}
-        # Largest difference and precision of the values found by the inputs, by the same keys
-        self._ranges: dict[tuple[int, int], tuple[float, float]] = {}
+        # Largest difference and precision of the values found by the inputs, and whether they are all integers, by the
+        # same keys
+        self._ranges: dict[tuple[int, int], tuple[float, float, bool]] = {}
         # Lists that belong to a single match, by the identity of the match and the parameter
         self._own_lists: set[tuple[int, str]] = set()
         # Matches using the parameters of a mapping, by its identity: their mapping and their number of elements
@@ -390,10 +391,11 @@ class MatchUpdater:
         # The tolerance must also suit the previous inputs sharing the match
         needs_scalar = self._needs_scalar(match_def, "tol", len(results))
         slot = id(match_def), 0 if needs_scalar else index
-        difference, precision = self._ranges.get(slot, (0.0, 0.0))
+        difference, precision, is_exact = self._ranges.get(slot, (0.0, 0.0, True))
         difference = max(difference, result.difference)
         precision = max(precision, _effective_precision(result))
-        self._ranges[slot] = difference, precision
+        is_exact = is_exact and _has_integers(result)
+        self._ranges[slot] = difference, precision, is_exact
         if result.passed:
             return False
 
@@ -402,10 +404,12 @@ class MatchUpdater:
         # fail anyway.
         new_tol: float = 0.0
         if difference or result.params.get("rtol"):
-            is_whole = float(difference).is_integer() and difference < _LARGEST_INTEGER
-            is_exact = isinstance(result.reference, int) and not precision and is_whole
             # Integers have no rounding error, for which the others have a margin
-            new_tol = int(difference) if is_exact else max(compute_tolerance(difference), precision)
+            new_tol = (
+                int(difference)
+                if is_exact and difference < _LARGEST_INTEGER
+                else max(compute_tolerance(difference), precision)
+            )
         if needs_scalar:
             # A larger tolerance also suits the other elements, which can inherit one
             match_def["tol"] = max(new_tol, *(other.params.get("tol") or 0 for other in results))
@@ -426,7 +430,9 @@ def _read_text(file: Path) -> str:
 
 def _effective_precision(result: MatchResult) -> float:
     """Return the precision of the calculated value, which is exact when an integer is compared with an integer."""
-    calculated = result.calculated or ""
-    if isinstance(result.reference, int) and calculated.strip().lstrip("+-").isdigit():
-        return 0.0
-    return get_precision(calculated)
+    return 0.0 if _has_integers(result) else get_precision(result.calculated or "")
+
+
+def _has_integers(result: MatchResult) -> bool:
+    """Whether an integer is compared with an integer."""
+    return isinstance(result.reference, int) and (result.calculated or "").strip().lstrip("+-").isdigit()

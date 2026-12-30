@@ -346,11 +346,13 @@ def test_tolerance_of_a_number_in_quotes(ws):
         ("file: out, grep: E, count: 14", "tol: 11}"),
         ("file: out, line: 1, field: 2, value: 1", "tol: 0.55}"),
         ("file: out, line: 1, field: 2, value: 0.5", "tol: 1.1}"),
+        # A zero in scientific notation is exact too, but the next run can give another number
+        ("file: zero, line: 1, field: 1, value: 1", "tol: 1.1}"),
     ],
 )
 def test_tolerance_of_an_integer(ws, match, tol):
     """Integers are exact, so only their difference matters."""
-    ws.mock(files={"out": "E 1.5\nE\nE\n"})
+    ws.mock(files={"out": "E 1.5\nE\nE\n", "zero": "0.00E+00\n"})
     ws.matches(f"lines: {{{match}}}")
     ws.update("-t")
     assert tol in ws.test_file.read_text()

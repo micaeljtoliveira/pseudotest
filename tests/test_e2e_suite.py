@@ -545,6 +545,19 @@ class TestPlugins:
         register_match_handler(lambda params: "x" in params, handler, keys={"x"}, reference_keys={"x"})
         assert match("m", ChainMap({"x": 1}), tmp_path).passed
 
+    def test_handler_that_changes_the_parameters(self, ws, restore_match_registry):
+        """The inputs share them."""
+
+        def handler(work_dir, params):
+            params["x"] += 1
+            return params["x"], "value"
+
+        register_match_handler(lambda params: "x" in params, handler, keys={"x"}, reference_keys={"value"})
+        ws.mock()
+        inputs = "Inputs: {a: {File: input.txt}, b: {File: input.txt}}"
+        ws.config(f"Name: T\nExecutable: mock.py\nMatches: {{m: {{x: [1, 2], value: [2, 3]}}}}\n{inputs}\n")
+        assert ws.run().rc == ExitCode.OK
+
     def test_handler_without_signature(self, restore_match_registry, tmp_path):
         register_match_handler(lambda params: "x" in params, max, keys={"x"})
         result = match("m", ChainMap({"x": 1}), tmp_path)
