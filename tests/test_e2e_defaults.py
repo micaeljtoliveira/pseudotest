@@ -70,9 +70,36 @@ def test_update(ws, suite):
     assert suite.read_text() == TEST
 
 
+@pytest.mark.parametrize(
+    "content", ["{Executable: m}\n", "\ufeffExecutable: m\n", '"Executable": m\n', "&a Executable: m\nx-b:\n- c\n"]
+)
+def test_styles(ws, suite, content):
+    ws.input("other/other.yaml", content)
+    assert "Skipping" not in ws._call(main, [str(ws.root), "-D", str(ws.bin)]).log
+
+
+@pytest.mark.parametrize("text", ["Executable: m\n  Name: A\n", "Executable: m\nTimeout: 5\n Inputs: {a: }\n"])
+def test_broken_test_file(ws, suite, text):
+    """It is not taken for a file of defaults."""
+    ws.config(text, "tests/broken.yaml")
+    result = ws._call(main, [str(ws.root), "-D", str(ws.bin), "-q"])
+    assert result.rc == ExitCode.USAGE
+    assert "broken.yaml: Failed to load test file" in result.log
+
+
+def test_broken_defaults(ws, suite):
+    ws.input("other/other.yaml", "Executable: [\n")
+    result = ws._call(main, [str(ws.root), "-D", str(ws.bin)])
+    assert result.rc == ExitCode.OK
+    assert "other.yaml, which is not a test file" in result.log
+
+
 def test_patterns_in_the_name_of_the_directory(ws, suite):
     (ws.root / "shared").rename(ws.root / "[ab]")
-    ws.input("[ab]/defaults.yaml", "Executable: mock.py\nPlugins: [plug.py]\nExtraFiles: ['bas*']\nArguments: [b]\n")
+    ws.input(
+        "[ab]/defaults.yaml", "Executable: mock.py\nPlugins: [plug.py]\nExtraFiles: ['bas*', 'c[1]']\nArguments: [b]\n"
+    )
+    ws.input("[ab]/c[1]")
     ws.config(TEST.replace("../shared", "../[ab]"), "tests/test.yaml")
     result = ws.run(test_file=suite)
     assert result.rc == ExitCode.OK, result.out + result.log

@@ -36,7 +36,7 @@ def test_sizes(tmp_path):
     sizes = [1, 2, 1, 9, 1]
     commands = [[sys.executable, "-c", code, str(tmp_path / str(index))] for index in range(len(sizes))]
     outputs = []
-    run_commands(commands, 5, lambda index, process: outputs.append(process.stdout), sizes=sizes, limit=3)
+    run_commands(commands, 5, lambda index, process: outputs.append(process.stdout), size=sizes.__getitem__, limit=3)
     assert outputs[3] == "1\n"
     assert max(outputs) <= "2\n"
 

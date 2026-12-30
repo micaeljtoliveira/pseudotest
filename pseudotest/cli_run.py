@@ -7,6 +7,8 @@ import argparse
 from pathlib import Path
 
 from pseudotest.cli_common import add_common_arguments, add_fail_fast_argument, add_failed_argument, positive_number
+from pseudotest.config import TestConfig
+from pseudotest.exceptions import NoInputError
 from pseudotest.executor import TestExecutor
 from pseudotest.formatting import Colors, Console
 from pseudotest.preparation import Selection, open_test
@@ -17,25 +19,34 @@ from pseudotest.suite import run_suite
 
 def run_test(test_file: str, args: argparse.Namespace, colors: Colors) -> RunSummary:
     """Run a test file with the options of the command-line *args*, of ``pseudotest`` or ``pseudotest-update``."""
-    return PseudoTestRunner(colors, quiet=args.quiet, executor=TestExecutor(timeout_factor=args.timeout_factor)).run(
-        test_file,
-        args.directory,
-        preserve_workdir=args.preserve,
-        timeout=args.timeout,
-        report_file=args.report,
-        update_mode=args.update_mode,
-        update_output=args.output,
-        inputs=args.inputs,
-        check_only=args.check,
-        labels=args.labels,
-        dry_run=args.dry_run,
-        excluded_labels=args.excluded_labels,
-        passed_inputs=args.passed,
-        fail_fast=args.fail_fast,
-        matches=args.matches,
-        tolerance_factor=args.tolerance_factor,
-        preserve_failed=args.preserve_failed,
-    )
+    runner = PseudoTestRunner(colors, quiet=args.quiet, executor=TestExecutor(timeout_factor=args.timeout_factor))
+    try:
+        return runner.run(
+            test_file,
+            args.directory,
+            preserve_workdir=args.preserve,
+            timeout=args.timeout,
+            report_file=args.report,
+            update_mode=args.update_mode,
+            update_output=args.output,
+            inputs=args.inputs,
+            check_only=args.check,
+            labels=args.labels,
+            dry_run=args.dry_run,
+            excluded_labels=args.excluded_labels,
+            passed_inputs=args.passed,
+            fail_fast=args.fail_fast,
+            matches=args.matches,
+            tolerance_factor=args.tolerance_factor,
+            preserve_failed=args.preserve_failed,
+        )
+    except NoInputError as e:
+        if e.matching and args.output and not args.dry_run:
+            # There is nothing to update, but the file is always written
+            test_config = TestConfig()
+            test_config.load(Path(test_file))
+            test_config.save(Path(args.output))
+        raise
 
 
 def list_inputs(test_file: str, args: argparse.Namespace, colors: Colors) -> RunSummary:

@@ -197,7 +197,7 @@ class TestUpdate:
         assert "Updated" not in result.out
         assert self.reference(ws) == b"1 1.0\n"
         warnings = {
-            "# 1\n": "has no values",
+            "# 1\n": "no values in 'out'",
             "1 nan\n": "has 'nan' instead of a number",
             "1 **\n": "has '**' instead",
             "1 1.0\n2 nan\n": "has 'nan' instead",
@@ -400,3 +400,61 @@ def test_inherited_location_of_a_table(ws):
     )
     result = ws.run()
     assert result.rc == ExitCode.OK, result.out + result.log
+
+
+@pytest.mark.parametrize("pattern", ["regex: 'Levels$'", "regex: '^Levels[^:]'", "grep: Levels, occurrence: 2"])
+def test_line_endings_of_a_table(ws, pattern):
+    """The update writes the lines that were compared, with their own ends."""
+    (ws.root / "log").write_bytes(
+        b"Levels:\r\n1 1.0\r\n\r\nLevels\r\n2 2.0\r\n\xe9 3.0\r\n\r\nLevels (last)\r\n3 3.0\r\n"
+    )
+    ws.executable(f"#!/bin/sh\ncp {ws.root}/log .\n")
+    ws.input("ref", "2 2.5\na 3.0\n")
+    ws.matches(f"levels: {{file: log, {pattern}, reference_file: ref}}")
+    expected = b"3 3.0\r\n" if "[^:]" in pattern else b"2 2.0\r\n\xe9 3.0\r\n"
+    ws.update("-r")
+    assert (ws.root / "ref").read_bytes() == expected
+    assert ws.run().rc == ExitCode.OK
+
+
+def test_table_found_by_a_group(ws):
+    """The group is not the value if the match has its own field, or parameters of a table."""
+    ws.mock({"log": LOG})
+    ws.matches(
+        """
+        g:
+          file: log
+          aggregate: sum
+          field: 2
+          field_2: {regex: "^(Eigen)", field: 2, value: -0.5}
+          offset: {regex: "^(Iteration)", line: 2, value: -0.5}
+          one: {regex: "^(Eigen)", lines: 3, value: -0.5}
+          group: {regex: "Total (.*)", value: 0.7}
+        """
+    )
+    result = ws.run()
+    assert "Failed matches    :     0" in result.out, result.out + result.log
+
+
+@pytest.mark.parametrize("text", ["Forces:\n\n\nTimings:\n1 4.0\n", "Forces:\n# x\n\n1 4.0\n", "Forces:\n\n"])
+def test_empty_table(ws, text):
+    """The next table is not taken for it."""
+    ws.mock({"log": text})
+    ws.input("ref", "1 4.0\n")
+    ws.matches(
+        "total: {file: log, grep: Forces, aggregate: sum, field: 2, value: 4.0}\n"
+        "table: {file: log, grep: Forces, reference_file: ref}"
+    )
+    result = ws.update("-r")
+    assert "Failed matches    :     2" in result.out
+    assert "No values in the table of 'log' found by 'Forces'" in result.out
+    assert "as there are no values in the table of 'log' found by 'Forces'" in result.log
+
+
+def test_lists_of_locations(ws):
+    ws.mock({"log": LOG})
+    ws.matches(
+        "total: {file: log, match: [first, last], grep: [Iteration 1, Iteration 2], line: 2, lines: [3, 5], "
+        "aggregate: sum, field: 2, value: [-0.5, 8.2]}"
+    )
+    assert ws.run().rc == ExitCode.OK

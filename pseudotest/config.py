@@ -20,7 +20,15 @@ from ruamel.yaml.scalarfloat import ScalarFloat
 from ruamel.yaml.scalarint import BinaryInt, HexCapsInt, HexInt, OctalInt, ScalarInt
 
 from pseudotest.exceptions import CliError, NoInputError, UsageError
-from pseudotest.schema import DEFAULT_KEYS, INPUT_KEYS, TEST_FILE_KEYS, TOP_LEVEL_KEYS, check_keys, is_module_name
+from pseudotest.schema import (
+    DEFAULT_KEYS,
+    IGNORED_PREFIX,
+    INPUT_KEYS,
+    TEST_FILE_KEYS,
+    TOP_LEVEL_KEYS,
+    check_keys,
+    is_module_name,
+)
 
 
 class _Constructor(RoundTripConstructor):
@@ -79,9 +87,8 @@ yaml = _make_yaml()
 # Any of these keys tells a test file from the other YAML files of a directory
 _TEST_FILE_KEYS = {"Name", "Inputs"}
 _TEST_FILE_KEY = re.compile(rf"""^["']?({"|".join(sorted(_TEST_FILE_KEYS))})["']?\s*:""", re.MULTILINE)
-# Lines of a file with default keys, which is not a mistake
-_DEFAULTS_KEY = re.compile(rf"({'|'.join(DEFAULT_KEYS)})\s*:")
-_DEFAULTS_LINE = re.compile(rf"{_DEFAULTS_KEY.pattern}|x-|[\s#\]}}-]|\.\.\.|$")
+# Start of a line with a default key, in any of the YAML styles
+_DEFAULTS_KEY = re.compile(rf"""^(?:\ufeff|&\S+ |[{{"'])*(?:{"|".join(DEFAULT_KEYS)})["']?\s*:""", re.MULTILINE)
 
 
 def load_yaml(file: Path, description: str) -> tuple[str, Any]:
@@ -374,9 +381,10 @@ def _from_directory(key: str, value: Any, directory: Path) -> Any:
     if key == "Plugins":
         return [name if is_module_name(name, directory) else str(directory / name) for name in value]
     if key == "ExtraFiles":
-        # Only the names written in the file are patterns
-        parent = glob.escape(str(directory)) if glob.has_magic(str(directory)) else directory
-        return [str(Path(parent, name)) for name in value]
+        # Only the names written in the file are patterns, and not that of the directory
+        is_pattern = [glob.has_magic(name) and not (directory / name).exists() for name in value]
+        parents = [glob.escape(str(directory)) if pattern else directory for pattern in is_pattern]
+        return [str(Path(parent, name)) for parent, name in zip(parents, value, strict=True)]
     return value
 
 
@@ -422,14 +430,23 @@ def _is_test_file(file: Path) -> bool:
     try:
         _, content = load_yaml(file, "test file")
     except UsageError:
-        return False
+        # Several documents are not a mistake, contrary to a test file whose indentation is wrong
+        return bool(_DEFAULTS_KEY.search(text))
     return isinstance(content, Mapping) and not _TEST_FILE_KEYS.isdisjoint(content)
 
 
 def _has_defaults(file: Path) -> bool:
-    """Whether a YAML file only seems to have keys that test files can take from it"""
-    lines = file.read_text(encoding="utf-8").splitlines()
-    return any(map(_DEFAULTS_KEY.match, lines)) and all(map(_DEFAULTS_LINE.match, lines))
+    """Whether a YAML file only has keys that test files can take from it"""
+    # Most files are told apart without the long parsing
+    if not _DEFAULTS_KEY.search(file.read_text(encoding="utf-8")):
+        return False
+    try:
+        _, content = load_yaml(file, "defaults file")
+    except UsageError:
+        return False
+    return isinstance(content, Mapping) and all(
+        key in DEFAULT_KEYS or str(key).startswith(IGNORED_PREFIX) for key in content
+    )
 
 
 def _files_of_directory(directory: Path) -> Iterator[Path]:

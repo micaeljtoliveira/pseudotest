@@ -85,7 +85,7 @@ def run_commands(
     jobs: int,
     on_end: Callable[[int, subprocess.CompletedProcess[str]], None],
     is_last: Callable[[int], bool] = lambda index: False,
-    sizes: Sequence[int] | None = None,
+    size: Callable[[int], int] = lambda index: 1,
     limit: float = math.inf,
 ) -> None:
     """Run *commands*, at most *jobs* of them at the same time.
@@ -98,14 +98,15 @@ def run_commands(
         on_end: Called with the index and the outcome of each command, in their order, as soon as possible
         is_last: Called with the index of each command that ends, in any order and by several threads: if it is true, no
             other command is started, and *on_end* is not called for those left
-        sizes: Size of each command, e.g. its number of processors (default: 1)
+        size: Called with the index of each command, by several threads, before its turn. Returns its size, e.g. its
+            number of processors
         limit: Largest sum of the sizes of the commands running at the same time. A larger command runs alone
     """
     processes = _Processes(limit)
 
     def run(index: int) -> subprocess.CompletedProcess[str] | None:
         try:
-            outcome = processes.run(index, commands[index], sizes[index] if sizes else 1)
+            outcome = processes.run(index, commands[index], size(index))
             if outcome is not None and is_last(index):
                 processes.start_no_other()
         finally:

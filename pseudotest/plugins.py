@@ -34,7 +34,7 @@ def load_plugins(names: Iterable[str], directory: Path) -> Iterator[None]:
                 file = directory / name
                 if is_module_name(name, directory):
                     modules.add(name)
-                    _import_module(name)
+                    _import_module(name, directory)
                 else:
                     directories.add(file.parent)
                     _run_file(file)
@@ -43,14 +43,15 @@ def load_plugins(names: Iterable[str], directory: Path) -> Iterator[None]:
             _forget_modules(known_modules, directories, modules)
 
 
-def _import_module(name: str) -> None:
-    """Import a module of an installed package."""
+def _import_module(name: str, directory: Path) -> None:
+    """Import a module of an installed package, whose name could also be that of a file of *directory* without '.py'."""
     try:
         importlib.import_module(name)
     except Interrupted:
         raise
     except (Exception, SystemExit) as e:
-        raise UsageError(f"Failed to import plugin '{name}': {type(e).__name__}: {e}") from e
+        hint = f". The file is '{name}.py'" if (directory / f"{name}.py").is_file() else ""
+        raise UsageError(f"Failed to import plugin '{name}': {type(e).__name__}: {e}{hint}") from e
 
 
 def _run_file(file: Path) -> None:

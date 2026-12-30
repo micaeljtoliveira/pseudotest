@@ -421,12 +421,20 @@ class TestPlugins:
         assert ws._call(main, [*files, "-D", str(ws.bin)]).rc == ExitCode.OK
         assert not {"shared_matches", "package"}.intersection(sys.modules)
 
+    def test_file_without_extension(self, ws):
+        ws.mock()
+        ws.input("my_matches.py", PLUGIN)
+        ws.config("Name: T\nExecutable: mock.py\nPlugins: [my_matches]\nInputs:\n  input.txt:\n")
+        assert "No module named 'my_matches'. The file is 'my_matches.py'" in ws.run().log
+
+    @pytest.mark.parametrize("jobs", ["1", "2"])
     @pytest.mark.parametrize("content", [PLUGIN, "from . import other\n"])
-    def test_module(self, ws, monkeypatch, content):
+    def test_module(self, ws, monkeypatch, content, jobs):
         """An installed module is a plugin of each of the test files that name it, and only of them."""
         ws.mock()
         package = ws.root / "installed" / "package"
         monkeypatch.syspath_prepend(package.parent)
+        monkeypatch.setenv("PYTHONPATH", str(package.parent))
         ws.input("installed/package/__init__.py", "")
         ws.input("installed/package/matches.py", content)
         ws.input("installed/package/other.py", PLUGIN)
@@ -435,7 +443,7 @@ class TestPlugins:
             "    Matches: {number: {file: results.txt, line_count: 6}}\n"
         )
         files = [str(ws.config(text, name)) for name in ("a.yaml", "b.yaml")]
-        assert ws._call(main, [*files, "-D", str(ws.bin)]).rc == ExitCode.OK
+        assert ws._call(main, [*files, "-D", str(ws.bin), "-j", jobs]).rc == ExitCode.OK
         assert not any(name.startswith("package") for name in sys.modules)
         ws.config(text.replace("Plugins: [package.matches]\n", ""))
         assert "Unknown match parameter 'line_count'" in ws.run().log

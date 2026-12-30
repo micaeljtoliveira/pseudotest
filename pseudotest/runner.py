@@ -14,13 +14,14 @@ from pseudotest.config import TestConfig, text_changes, write_file
 from pseudotest.config_updater import MatchUpdater, UpdateMode
 from pseudotest.executor import FailedDirectory, TestExecutor, read_streams, working_directory
 from pseudotest.formatting import Colors, Console
+from pseudotest.known_failures import KnownFailures
 from pseudotest.left_files import LeftFiles
 from pseudotest.match_tree import MatchGroup, MatchLeaf, check_reference_files, parse_matches
 from pseudotest.matchers import match
 from pseudotest.plugins import load_plugins
 from pseudotest.preparation import Selection, open_test, select_inputs
 from pseudotest.report import ReportWriter
-from pseudotest.results import STOPPED, InputResult, MatchResult, RunSummary
+from pseudotest.results import STOPPED, InputResult, RunSummary
 
 # Number of characters kept from each output of a failed execution, which can be very long
 _LONGEST_OUTPUT = 100_000
@@ -61,8 +62,10 @@ class PseudoTestRunner:
         # Matches of each input
         self._matches: dict[str, list[MatchGroup | MatchLeaf]] = {}
         self._tolerance_factor: float = 1
-        # Why the current input is known to fail
+        # Name of the current input, and why it is known to fail
+        self._input_name = ""
         self._known_failure: str | None = None
+        self._known_failures = KnownFailures()
 
     def run_matches(
         self,
@@ -114,17 +117,8 @@ class PseudoTestRunner:
                 if self._reporting:
                     entries = {result.name: ReportWriter.build_match_entry(result) for result in results}
                     report.update({node.name: entries} if node.nested else entries)
-            self._show_fixed(node.name, node.definition.get("known_failure"), results, nested_level)
+            self._known_failures.add(node.name, node.definition, results, self._input_name)
         return report
-
-    def _show_fixed(
-        self, name: str, reasons: str | list[str] | None, results: Sequence[InputResult | MatchResult], level: int
-    ) -> None:
-        """Print a message if what is known to fail, for one of the *reasons*, does not fail any more."""
-        for reason in dict.fromkeys(reasons if isinstance(reasons, list) else [reasons]):
-            known = [result for result in results if result.known_failure == reason]
-            if reason and known and all(result.status == "pass" for result in known):
-                self.console.show(f"'{name}' passes, although it is a known failure: {reason}", level)
 
     @staticmethod
     def _parse_matches(test_config: TestConfig, input_filename: str) -> list[MatchGroup | MatchLeaf]:
@@ -161,6 +155,7 @@ class PseudoTestRunner:
         result = InputResult(input_filename, enabled=disabled is None, skip_reason=disabled or needed)
         if result.skip_reason:
             return self._skip_input(result)
+        self._input_name = input_filename
         self._known_failure = result.known_failure = input_scope.get("KnownFailure")
         self.summary.inputs.append(result)
         self.console.heading(f"{input_filename}:", 1)
@@ -198,10 +193,11 @@ class PseudoTestRunner:
                 nodes, work_dir, execution.left_files, test_dir=test_config.directory
             )
             result.match_results = self.summary.match_results[first:]
-            shared_reason = (input_scope.get("Matches") or {}).get("known_failure")
-            self._show_fixed("Matches", shared_reason, result.match_results, 2)
-            self._show_fixed(input_filename, result.known_failure, [result, *result.match_results], 2)
+            definitions = input_scope.get("Matches") or {}
+            self._known_failures.add("Matches", definitions, result.match_results, input_filename)
 
+        definition = test_config.data["Inputs"][input_filename] or {}
+        self._known_failures.add(input_filename, definition, [result, *result.match_results])
         return input_report
 
     def _show_failure(self, result: InputResult, exit_code: int | None, work_dir: Path) -> None:
@@ -268,6 +264,7 @@ class PseudoTestRunner:
         self.updater = MatchUpdater(update_mode, matches) if update_mode else None
         self._reporting = report_file is not None
         self._matches = {}
+        self._known_failures = KnownFailures()
         self._tolerance_factor = tolerance_factor
 
         selection = Selection(inputs, labels, excluded_labels, passed_inputs)
@@ -289,19 +286,23 @@ class PseudoTestRunner:
                     self.summary.inputs = [InputResult(name) for name in selected]
                     self.console.info("The test file is valid")
                     return self.summary
-                with working_directory(preserve_workdir, self.console) as work_dir:
+                with working_directory(
+                    preserve_workdir, self.console, failed_directory, lambda: not self.summary.passed
+                ) as work_dir:
                     self.console.info("Inputs:")
                     # All the inputs run in the same working directory
                     # The inputs that only run as others need them were not asked for
                     updated = test_config.select_inputs(inputs, needed=False, passed=passed_inputs)
                     for name in selected:
                         if fail_fast and not self.summary.passed:
-                            report_inputs[name] = self._skip_input(InputResult(name, skip_reason=STOPPED))
+                            disabled = test_config.disabled_reason(name)
+                            skipped = InputResult(name, enabled=disabled is None, skip_reason=disabled or STOPPED)
+                            report_inputs[name] = self._skip_input(skipped)
                             continue
                         self._updating = name in updated
                         report_inputs[name] = self._run_input(test_config, name, directory, work_dir, timeout)
-                    if failed_directory and not self.summary.passed:
-                        failed_directory.keep(work_dir, self.console)
+            for message in self._known_failures.messages():
+                self.console.show(message)
             self._print_summary()
         else:
             self.console.info(f"{self.summary.skip_reason}: skipping test")
@@ -377,5 +378,5 @@ class PseudoTestRunner:
         write(f"Failed matches    : {self.summary.failed_matches:-5}", 1)
         if self.summary.known_failures:
             write(f"Known failures    : {self.summary.known_failures:-5}", 1)
-        if self.summary.passed and not self.summary.match_results:
+        if self.summary.passed and not self.summary.match_results and not self.summary.known_failures:
             self.console.show("Warning: no match was evaluated, only the executions were checked")

@@ -253,7 +253,13 @@ def drop_overridden(params: ChainMap[str, Any], own_keys: Collection[str]) -> Ch
     for alternatives in (_LOCATIONS, _PATTERNS):
         if alternatives.intersection(own_keys):
             overridden |= alternatives
-    own_group = "regex" in own_keys and is_regex(params["regex"]) and re.compile(params["regex"]).groups > 0
+    # The group of a regular expression is the value, unless the match extracts it in another way or finds a table
+    own_group = (
+        "regex" in own_keys
+        and {*_EXTRACTIONS, "line", "lines", "comment"}.isdisjoint(own_keys)
+        and is_regex(params["regex"])
+        and re.compile(params["regex"]).groups > 0
+    )
     is_table = "reference_file" in params or "aggregate" in own_keys
     if (own_group and not is_table) or set(_EXTRACTIONS).intersection(own_keys):
         overridden |= set(_EXTRACTIONS)

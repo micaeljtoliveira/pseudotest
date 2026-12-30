@@ -33,6 +33,7 @@ pseudotest/
   masks.py              # Text ignored by the comparison of two builds
   workers.py            # Processes running several test files at the same time
   failures.py           # Inputs that passed according to a report, for --failed
+  known_failures.py     # Known failures that do not fail any more
   baseline_record.py    # Record of the outputs of a baseline: format, hashes and comparison
   config.py             # YAML loading, validation and writing, scope helpers, and broadcast expansion
   formatting.py         # Terminal output (Console): match results, failed executions, colors, and indentation
@@ -86,8 +87,8 @@ tests/
    entry points exit with its `exit_code`.
 
 The entry points give `suite.run_suite` a function that runs a test file: `cli_run.run_test`, with its own
-`PseudoTestRunner`, or `cli_compare.compare_builds`. It is called once per test file, and a `TestFileResult` is collected
-for each, from which the list of the test files and the JUnit report are written.
+`PseudoTestRunner`, or `cli_compare.compare_builds`. It is called once per test file, and a `TestFileResult` is
+collected for each, from which the list of the test files and the JUnit report are written.
 
 With `--jobs`, `workers.run_commands` runs one process per test file, which writes its report and its `TestFileResult`
 to files of its own. The command prints and appends them in the order of the test files. When it is interrupted, it asks
@@ -116,7 +117,8 @@ Key design choices:
    so that programs writing the path of their working directory give the same output with both.
 2. For each input, run both builds, and compare the exit codes and the files. The digests of the files left by the
    previous input are kept, so that a file neither build touched is skipped, as are unchanged copies of the input and of
-   the extra files. Those that `LeftFiles` knows are not even read, as they can be large. The outputs in the report are chosen from the files of the baseline alone, for `pseudotest-record`.
+   the extra files. Those that `LeftFiles` knows are not even read, as they can be large. The outputs in the report are
+   chosen from the files of the baseline alone, for `pseudotest-record`.
 3. Compare files with `compare_contents`: `masks.mask_text` replaces the masked text by a null byte, which a text file
    does not contain, and the lines are then compared exactly, or with the tolerances of the file.
 
@@ -155,8 +157,8 @@ configured in `pyproject.toml`. Warnings are errors. Add `--cov-report=html` for
 User errors raise `UsageError` (a `CliError` with exit code 2):
 
 - `TestConfig.load`: missing or invalid test file or file of `Defaults`, no `Name`, invalid top-level key.
-- `TestConfig.validate`: missing `Inputs`, invalid key of an input, `rename` without `RenameTo`, a needed input that does
-  not come before.
+- `TestConfig.validate`: missing `Inputs`, invalid key of an input, `rename` without `RenameTo`, a needed input that
+  does not come before.
 - `match_tree.parse_matches`: a match that is not a mapping, an unknown match parameter, parameters without a match, a
   match named after a parameter, or two matches with the same name.
 - `matchers.check_parameters`: no `file` or `directory`, and, for the built-in match types, missing, conflicting or
@@ -186,8 +188,8 @@ the exit code `ExitCode.RUNTIME` (3).
 2. The top-level keys of the test file.
 3. Those of the files of `Defaults`, read by `TestConfig.load`, in which the paths of the files are absolute.
 
-Any key of the input shadows the same top-level key, and missing keys fall through to the next layer. The last two layers
-are `TestConfig.settings`. Only the second one, `TestConfig.data`, is written by `pseudotest-update`.
+Any key of the input shadows the same top-level key, and missing keys fall through to the next layer. The last two
+layers are `TestConfig.settings`. Only the second one, `TestConfig.data`, is written by `pseudotest-update`.
 
 ### Match tree
 
@@ -257,8 +259,9 @@ def my_handler(work_dir: Path, params: ChainMap[str, Any]) -> tuple[str | float,
     ...
 ```
 
-The handler finds its files from its parameters, relative to the working directory. To read a reference file too, give it
-a third parameter called `test_dir`, without a default value, which receives the directory of the test file. Register it:
+The handler finds its files from its parameters, relative to the working directory. To read a reference file too, give
+it a third parameter called `test_dir`, without a default value, which receives the directory of the test file. Register
+it:
 
 ```python
 from pseudotest import register_match_handler
@@ -312,10 +315,11 @@ Matches:
     line_count: 42
 ```
 
-A test file that lists the Python file, or a module of an installed package, in its `Plugins` can use the new match type.
-`plugins.load_plugins` runs them, and forgets what they registered at the end of the run, so that they do not change the other test files. It also
-forgets the modules next to the plugins, and the packages that are plugins or registered match types, as Python would not run them again
-for the next test file. Any other module is kept, as many compiled ones cannot be imported twice.
+A test file that lists the Python file, or a module of an installed package, in its `Plugins` can use the new match
+type. `plugins.load_plugins` runs them, and forgets what they registered at the end of the run, so that they do not
+change the other test files. It also forgets the modules next to the plugins, and the packages that are plugins or
+registered match types, as Python would not run them again for the next test file. Any other module is kept, as many
+compiled ones cannot be imported twice.
 
 With the Python API, call `register_match_handler` before `PseudoTestRunner.run`.
 
@@ -413,8 +417,9 @@ failures are skipped.
 
 **Tolerance mode** (`_update_tolerance`):
 
-1. Computes `compute_tolerance(difference)`, except between integers, whose difference is exact, and takes the precision of the calculated value if it is larger, so that
-   the match passes on the next run. Infinite or nan differences are skipped with a warning.
+1. Computes `compute_tolerance(difference)`, except between integers, whose difference is exact, and takes the precision
+   of the calculated value if it is larger, so that the match passes on the next run. Infinite or nan differences are
+   skipped with a warning.
 2. For a broadcast match, ensures `tol` in `match_def` is a list, in which each element starts with its own tolerance,
    then sets the element at the failing index. Otherwise, sets `tol` directly.
 
@@ -569,9 +574,9 @@ that release:
 
 1. Work on a `feature/` branch, see [Git workflow](#git-workflow).
 2. Keep the [public API](reference.md#public-api) backward-compatible: an incompatible change needs a new major
-   version. New public names are exported by `pseudotest/__init__.py`, and new public members of a class are listed in the
-   reference. A new match parameter is not an incompatible change, as long as its name only has lowercase letters and
-   underscores.
+   version. New public names are exported by `pseudotest/__init__.py`, and new public members of a class are listed in
+   the reference. A new match parameter is not an incompatible change, as long as its name only has lowercase letters
+   and underscores.
 3. Add or update tests for new logic and edge cases.
 4. Run `pytest`, `ruff check .`, `ruff format --check .` and `mypy`.
 5. Update the user guide, the reference, and the changelog for any user-facing behavior change.

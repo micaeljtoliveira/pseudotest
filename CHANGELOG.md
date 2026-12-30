@@ -129,14 +129,15 @@ Other changes:
 - The parameters of a match replace the inherited ones that do the same thing, e.g. `column` an inherited `field`, which
   was an error. ([#33], [#49])
 - `--list` lists the selected inputs, `--exclude-label` leaves out some test files, `--failed REPORT` the inputs that
-  passed according to a report, and `-x/--fail-fast` stops at the first failure. ([#94])
+  passed according to a report, and `-x/--fail-fast` stops at the first failure. The report has the reason why a test file
+  did not run to its end. ([#94])
 - `pseudotest-update --match` only updates the matches or the groups with some names. ([#99])
 - `pseudotest --tolerance-factor` multiplies all the tolerances, e.g. for a build in single precision. ([#92])
 - `--max-processors` limits the number of processors used by the test files that run at the same time. ([#93])
 - `--preserve-failed DIR` moves the working directories of the failures to `DIR`. ([#95])
 - `Defaults`, a file with the top-level keys that several test files share. ([#91])
 - `KnownFailure`, for an input, and `known_failure`, for a match or a group, give the reason of a failure that does not
-  fail the test. A message says when it passes. ([#96])
+  fail the test. A message says when it does not fail any more. ([#96])
 - `grep` or `regex`, with `occurrence`, `line` and the new `lines`, find a table inside a file, for `reference_file` and
   `aggregate`. ([#97])
 - `Plugins` accepts the modules of installed packages. ([#98])

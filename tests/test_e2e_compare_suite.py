@@ -220,12 +220,13 @@ def test_worker(ws, suite, tmp_path):
         "fail_fast": False,
         "preserve_failed": None,
     }
-    suite_module.run_worker(
-        "pseudotest.cli_compare:compare_builds", path, json.dumps(options), "false", str(tmp_path / "outcome")
-    )
+    (tmp_path / "options").write_text(json.dumps(options))
+    files = [str(tmp_path / name) for name in ("options", "outcome")]
+    suite_module.run_worker("pseudotest.cli_compare:compare_builds", path, files[0], "false", files[1])
     outcome = json.loads((tmp_path / "outcome").read_text())
     assert outcome.pop("durations")["c.in"] > 0
-    expected = {"exit_code": 0, "inputs": 1, "error": None, "suite": None, "skipped": False, "stopped": False}
+    expected = {"exit_code": 0, "inputs": 1, "error": None, "suite": None, "skipped": False}
+    expected["skip_reason"] = None
     assert outcome == {"path": path, **expected}
 
 
