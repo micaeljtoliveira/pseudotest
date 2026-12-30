@@ -480,7 +480,7 @@ class TestExecution:
 
     def test_output_with_the_date_and_size_of_the_previous_one(self, ws):
         """A program can set the date of its output, which must be read again for each input."""
-        ws.executable("#!/bin/sh\ncp $1 out; touch -d 2020-01-01 out\n")
+        ws.executable("#!/bin/sh\ncp $1 out; touch -t 202001010000 out\n")
         ws.input("a", "E 1.0\n")
         ws.input("b", "E 2.0\n")
         ws.config(
@@ -743,6 +743,17 @@ class TestOverriddenLocation:
 
 
 class TestFiles:
+    def test_read_only_extra_directory(self, ws):
+        """The next input needs a writable copy, and root could write anyway."""
+        ws.input("data/f")
+        ws.input("b.in")
+        ws.executable("#!/bin/sh\nls -ld data | cut -c1-4 >> modes\nchmod 500 data .\n")
+        ws.config("Name: T\nExecutable: mock.py\nExtraFiles: [data]\nInputs:\n  input.txt:\n  b.in:\n")
+        assert ws.run("--preserve").rc == ExitCode.OK
+        [work_dir] = ws.work_root.iterdir()
+        assert (work_dir / "modes").read_text() == "drwx\n" * 2
+        assert not (work_dir / "b.in").exists()
+
     def test_read_only_directory_is_removed(self, ws):
         """Root can remove it anyway, so the directory must be made writable first."""
         ws.executable("#!/bin/sh\nmkdir -p a/b\nln -s /missing a/link\ntouch a/b/f\nchmod 500 a/b a\n")

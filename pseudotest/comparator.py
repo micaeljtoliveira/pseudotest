@@ -23,6 +23,10 @@ _FORTRAN_LONG_EXPONENT = re.compile(r"([+-]?(?:\d+\.\d*|\.\d+))([+-]\d{3})")
 _NUMBER = re.compile(r"[+-]?((\d+\.?\d*|\.\d+)(e[+-]?\d+)?|inf|infinity|nan)", re.IGNORECASE)
 _INTEGER = re.compile(r"[+-]?\d+")
 
+# Numbers compared by quick_compare(), whose groups are the decimals and the exponent, and bounds of their size
+_QUICK_NUMBER = re.compile(r"[+-]?\d+\.(\d*)(?:[eE]([+-]?\d{1,3}))?", re.ASCII)
+_TINY, _HUGE = 1e-250, 1e250
+
 # Differences are computed in decimal arithmetic, as 1.1 - 1.0 is larger than 0.1 in binary. Nothing overflows.
 _DECIMAL = Context(prec=60, Emax=MAX_EMAX, Emin=MIN_EMIN, traps=[])
 
@@ -93,6 +97,8 @@ def complex_part(text: str) -> str:
     >>> complex_part("(1.0"), complex_part("2.0)"), complex_part("(2.0)"), complex_part("(Ry")
     ('1.0', '2.0', '(2.0)', '(Ry')
     """
+    if not text.startswith("(") and not text.endswith(")"):
+        return text
     part = text[1:] if text.startswith("(") else text.removesuffix(")")
     return text if number_text(part) is None else part
 
@@ -244,6 +250,42 @@ def compare(calculated_value: str, reference_value: Any, tolerance: float | None
     return Comparison(
         False, float(difference), reason="Difference larger than the tolerance" if tolerance else "Values differ"
     )
+
+
+def quick_compare(
+    calculated_value: str, reference_value: str, tolerance: float | None, relative: float | None
+) -> Comparison | None:
+    """Compare two texts like :func:`compare`, but much faster, in double precision and without giving any reason.
+
+    Args:
+        calculated_value: Calculated value
+        reference_value: Reference value
+        tolerance: Absolute tolerance
+        relative: Tolerance relative to the reference value
+
+    Returns:
+        The outcome, or None when :func:`compare` is needed: unless both are numbers with a decimal point, or when the
+        difference or the precision is too close to the tolerance
+    """
+    found = _QUICK_NUMBER.fullmatch(calculated_value)
+    if not found or not _QUICK_NUMBER.fullmatch(reference_value):
+        return None
+    calculated, reference = float(calculated_value), float(reference_value)
+    difference = abs(calculated - reference)
+    allowed = max(tolerance or 0.0, (relative or 0.0) * abs(reference))
+    if not _TINY < abs(calculated) + abs(reference) + allowed < _HUGE:
+        return None
+    if difference == 0.0:
+        return Comparison(True, difference)
+    # The rounding errors are smaller
+    if abs(difference - allowed) <= 1e-15 * (abs(calculated) + abs(reference) + allowed):
+        return None
+    if difference > allowed:
+        return Comparison(False, difference)
+    decimals, exponent = found.groups()
+    # A little more than the precision of the calculated value
+    precision = 1.001 * 10.0 ** (int(exponent or 0) - len(decimals))
+    return Comparison(True, difference) if allowed > precision else None
 
 
 def _same_number(calculated: Decimal, reference: Decimal, integers: bool) -> bool:

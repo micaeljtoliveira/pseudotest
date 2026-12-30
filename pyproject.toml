@@ -70,6 +70,8 @@ testpaths = ["tests", "pseudotest"]
 [tool.mypy]
 files = ["pseudotest"]
 check_untyped_defs = true
+disallow_incomplete_defs = true
+disallow_untyped_defs = true
 
 [tool.coverage.run]
 omit = ["setup.py"]

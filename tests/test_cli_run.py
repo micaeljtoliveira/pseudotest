@@ -11,7 +11,7 @@ import pytest
 
 import pseudotest
 import pseudotest.cli_run
-from pseudotest.cli_run import handle_errors, setup_logging
+from pseudotest.cli_common import handle_errors, setup_logging
 from pseudotest.exceptions import ExitCode, UsageError
 
 

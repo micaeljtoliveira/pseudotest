@@ -4,13 +4,15 @@ import logging
 import signal
 import sys
 import xml.etree.ElementTree as ET
+from collections import ChainMap
 from contextlib import nullcontext
+from functools import partial, wraps
 
 import pytest
 
 from pseudotest import PseudoTestRunner, UsageError, main
 from pseudotest.exceptions import ExitCode
-from pseudotest.matchers import reserved_keys
+from pseudotest.matchers import match, register_match_handler, reserved_keys
 
 THREE_INPUTS = """
     Name: Three inputs
@@ -380,3 +382,31 @@ class TestPlugins:
         ws.config(self.WITH_PLUGIN + f"      lines: {{file: results.txt, line_count: {value}, tol: {tol}}}\n")
         assert ws.run("-r", str(ws.report)).rc == ExitCode.OK
         assert ws.load_report()["Inputs"]["input.txt"]["Matches"]["lines"]["line_count"] == report
+
+    def test_directory_of_the_test_file(self, ws):
+        """A handler can compare an output with a reference file."""
+        ws.mock()
+        ws.input("ref.txt", "a\nb\nc\nd\ne\nf\n")
+        plugin = PLUGIN.replace("count_lines(work_dir, params)", "count_lines(work_dir, params, *, test_dir)")
+        plugin = plugin.replace("work_dir / params", "test_dir / params")
+        (ws.root / "plug.py").write_text(plugin)
+        ws.config(self.WITH_PLUGIN + "      lines: {file: ref.txt, line_count: 6}\n")
+        assert ws.run().rc == ExitCode.OK
+
+    @pytest.mark.parametrize(
+        "handler",
+        [
+            lambda work_dir, params, test_dir=1: (test_dir, "x"),
+            lambda test_dir, params: (params["x"], "x"),
+            partial(lambda work_dir, params, test_dir: (test_dir, "x"), test_dir=1),
+            wraps(lambda work_dir, params, test_dir: None)(lambda *args: (1, "x")),
+        ],
+    )
+    def test_handler_that_does_not_need_the_directory(self, restore_match_registry, tmp_path, handler):
+        register_match_handler(lambda params: "x" in params, handler, keys={"x"}, reference_keys={"x"})
+        assert match("m", ChainMap({"x": 1}), tmp_path).passed
+
+    def test_handler_without_signature(self, restore_match_registry, tmp_path):
+        register_match_handler(lambda params: "x" in params, max, keys={"x"})
+        result = match("m", ChainMap({"x": 1}), tmp_path)
+        assert "Error in the handler registered by" in result.reason

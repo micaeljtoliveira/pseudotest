@@ -37,8 +37,8 @@ or, from a clone of the repository:
 pip install -e .
 ```
 
-`pseudotest` needs Python 3.11 or later and a POSIX system. It is tested on Linux; it should also work on macOS, but not
-on Windows.
+`pseudotest` needs Python 3.11 or later and a POSIX system. It is tested on Linux and macOS, and does not
+work on Windows.
 
 ## Quick start
 

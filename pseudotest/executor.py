@@ -148,15 +148,20 @@ def working_directory(preserve: bool) -> Iterator[Path]:
             remove_directory(path)
 
 
+def make_writable(directory: Path) -> None:
+    """Give its owner all the permissions on a directory of outputs, as the program can remove them."""
+    with suppress(OSError):
+        directory.chmod(directory.stat().st_mode | stat.S_IRWXU)
+
+
 def remove_directory(path: Path) -> None:
     """Remove a directory of outputs, even if the program made some of its subdirectories read-only."""
-    with suppress(OSError):
-        path.chmod(stat.S_IRWXU)
-        # The walk enters the directories after this loop has made them accessible
-        for parent, names, _ in os.walk(path):
-            for directory in (Path(parent, name) for name in names):
-                if not directory.is_symlink():
-                    directory.chmod(stat.S_IRWXU)
+    make_writable(path)
+    # The walk enters the directories after this loop has made them accessible
+    for parent, names, _ in os.walk(path):
+        for directory in (Path(parent, name) for name in names):
+            if not directory.is_symlink():
+                make_writable(directory)
     shutil.rmtree(path, ignore_errors=True)
     if path.exists():
         logging.warning(f"Cannot remove the directory {path}")
@@ -223,6 +228,7 @@ class TestExecutor:
         finally:
             # The input file is not an output, and the next inputs must not see it
             if not self.keep_input:
+                make_writable(temp_dir)
                 input_copy.unlink(missing_ok=True)
         result.left_files = left_files
         return result
@@ -275,12 +281,14 @@ class TestExecutor:
         their contents.
         """
         files = _find_files(input_file, test_dir, extra_files, input_name)
+        make_writable(temp_dir)
         for name in files.directories:
             directory = temp_dir / name
             # A previous input can have replaced the directory by a file, or by a link to another one
             if directory.is_symlink() or not directory.is_dir():
                 directory.unlink(missing_ok=True)
                 directory.mkdir()
+            make_writable(directory)
         for name, source in files.sources.items():
             copy = temp_dir / name
             # A copy left by a previous input can be read-only, or have been replaced by a directory

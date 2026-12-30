@@ -15,7 +15,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from pseudotest.build_comparator import BuildComparator
-from pseudotest.cli_run import add_common_arguments, handle_errors, print_suite_summary, setup_logging
+from pseudotest.cli_common import add_common_arguments, handle_errors, setup_logging
+from pseudotest.cli_run import print_suite_summary
 from pseudotest.config import check_writable, find_test_files, write_file
 from pseudotest.exceptions import ExitCode, NoInputError
 from pseudotest.formatting import Colors

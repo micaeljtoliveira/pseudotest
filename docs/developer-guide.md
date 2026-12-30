@@ -7,12 +7,14 @@ test file format, the command-line options and the exit codes, which are not rep
 
 ```
 pseudotest/
-  cli_run.py            # Entry point: pseudotest, logging set-up and error handling
+  cli_common.py         # Options, logging set-up and error handling of the entry points
+  cli_run.py            # Entry point: pseudotest
   cli_update.py         # Entry point: pseudotest-update
   cli_compare.py        # Entry point: pseudotest-compare
   cli_record.py         # Entry point: pseudotest-record
   __main__.py           # python -m pseudotest
   runner.py             # Top-level orchestration (PseudoTestRunner)
+  preparation.py        # Loading of a test file and checks of its files, with one build or two
   schema.py             # Keys of the test files and match parameters, and the values they accept
   match_tree.py         # Tree of groups and matches of an input, checked and with inherited parameters
   executor.py           # Subprocess execution and workdir/file preparation
@@ -158,8 +160,8 @@ User errors raise `UsageError` (a `CliError` with exit code 2):
 The keys, the parameters and the types of their values are in the tables of `schema.py`, which is the only place to
 change to add one, besides the reference. Handlers can rely on these checks.
 
-The entry points add their shared arguments with `cli_run.add_common_arguments`, and run the test with
-`cli_run.run_tests`, which passes the run to `cli_run.handle_errors`. It turns a `CliError` into its exit code with a
+The entry points add their shared arguments with `cli_common.add_common_arguments`, and run the test with
+`cli_run.run_tests`, which passes the run to `cli_common.handle_errors`. It turns a `CliError` into its exit code with a
 one-line `ERROR:` message, and any other exception, including a `SystemExit` that does not come from a signal, into
 `ExitCode.INTERNAL` (99). With `-vv`, the traceback is printed too. `config.write_file` raises a plain `CliError`, with
 the exit code `ExitCode.RUNTIME` (3).
@@ -241,7 +243,8 @@ def my_handler(work_dir: Path, params: ChainMap[str, Any]) -> tuple[str | float,
     ...
 ```
 
-The handler finds its files from its parameters, relative to the working directory. Register it:
+The handler finds its files from its parameters, relative to the working directory. To read a reference file too, give it
+a third parameter called `test_dir`, without a default value, which receives the directory of the test file. Register it:
 
 ```python
 from pseudotest import register_match_handler
@@ -353,7 +356,7 @@ examples, which are run as doctests.
 4. **Run subprocess**: runs inside `temp_dir`, capturing stdout and stderr to files named `stdout` and `stderr` in the
    working directory. The `exit_code` of the result is `None` for timeouts and launch failures, whose reason is in
    `error`. The process leads a new session, so that `_stop_group` can stop all the processes it started after a timeout
-   or an interruption, including the signals that `cli_run` turns into `Interrupted`, a `SystemExit`: they get
+   or an interruption, including the signals that `cli_common` turns into `Interrupted`, a `SystemExit`: they get
    `SIGTERM`, which MPI launchers use to stop their own processes, then `SIGKILL`.
 
 For `stdin` mode, the input file is passed as `stdin`, which is `/dev/null` in the other modes. In every mode, the

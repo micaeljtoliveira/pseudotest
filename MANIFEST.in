@@ -1,6 +1,0 @@
-include README.md
-include CHANGELOG.md
-include LICENSE
-recursive-include pseudotest *.py
-global-exclude *.pyc
-global-exclude __pycache__

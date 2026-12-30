@@ -11,7 +11,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
-from pseudotest.config import yaml
+from pseudotest.config import load_yaml
 from pseudotest.exceptions import UsageError
 
 _MASK_KEYS = {"file", "line", "mask"}
@@ -88,13 +88,7 @@ def load_masks(file: Path) -> list[Mask]:
     Raises:
         UsageError: If the file is missing or is not a valid list of masks
     """
-    if not file.is_file():
-        raise UsageError(f"Masks file not found: {file}")
-    try:
-        with file.open(encoding="utf-8") as f:
-            data = yaml.load(f)
-    except Exception as e:
-        raise UsageError(f"Failed to load masks file {file}: {e}") from e
+    _, data = load_yaml(file, "masks file")
     if not isinstance(data, list):
         raise UsageError(f"Masks file {file} must contain a list of masks")
     return [_parse_mask(definition, f"mask {i} of {file}") for i, definition in enumerate(data, 1)]

@@ -1,10 +1,12 @@
 """End-to-end tests of ``pseudotest-compare``: files, executions, masks and report of two builds."""
 
 import hashlib
+import sys
 
 import pytest
 
 from pseudotest import compare_main
+from pseudotest.build_comparator import compare_contents
 from pseudotest.exceptions import ExitCode
 
 OK = ExitCode.OK
@@ -117,6 +119,7 @@ class TestFiles:
         ws.executable(script.format(f"bytes({size + 4}) + b'x' + bytes({2 * size - 5}) + b'yz'"), "../new/mock.py")
         assert f"differ from byte {size + 5} (3 bytes differ)" in ws.compare().out
 
+    @pytest.mark.skipif(sys.platform == "darwin", reason="macOS only accepts names in UTF-8")
     def test_names_and_lines_that_are_not_utf8(self, ws, builds):
         script = "#!/usr/bin/env python3\nopen(b'\\xff', 'wb').write({})\n"
         ws.executable(script.format(r"b'\xe9'"))
@@ -440,3 +443,22 @@ def test_both_builds_are_required(ws, missing):
     with pytest.raises(SystemExit) as exit_info:
         ws._call(compare_main, ["test.yaml", given, "bin"])
     assert exit_info.value.code == USAGE
+
+
+@pytest.mark.parametrize(
+    ("baseline", "candidate", "count"),
+    [
+        ("abcdef", "Xabcdef", 1),
+        ("abcdef", "acdef", 1),
+        ("abcdef", "abXdeY", 2),
+        ("abcdef", "bcdefa", 2),
+        ("abcdef", "Xabcde", 2),
+        # Lines repeated many times
+        ("a" + "bcd" * 100 + "e", "bcd" * 100 + "f", 2),
+        # Too many lines to look for those that moved
+        ("ab" * 6000, "ba" * 6000, 12000),
+    ],
+)
+def test_number_of_different_lines(baseline, candidate, count):
+    contents = ("\n".join(text).encode() for text in (baseline, candidate))
+    assert compare_contents("f", *contents, []).count == count

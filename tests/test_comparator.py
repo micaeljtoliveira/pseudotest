@@ -7,9 +7,11 @@ from ruamel.yaml.scalarstring import SingleQuotedScalarString as Quoted
 
 from pseudotest.comparator import (
     Comparison,
+    absolute_tolerance,
     compare,
     get_precision,
     parse_number,
+    quick_compare,
 )
 
 # ---------------------------------------------------------------------------
@@ -163,3 +165,35 @@ class TestCompare:
     )
     def test_booleans(self, value, reference, passed):
         assert compare(value, reference).passed is passed
+
+
+class TestQuickCompare:
+    @pytest.mark.parametrize("tolerance", [None, 1e-3, 0.02, 1.0])
+    @pytest.mark.parametrize("relative", [None, 1e-2])
+    @pytest.mark.parametrize("value", ["1.01", "1.000", "-1.0", "1.5E+00", "2.", "1.0e2", "0.0", "1.0200"])
+    def test_same_outcome(self, value, tolerance, relative):
+        """Equal numbers match whatever their precision, as in a table."""
+        quick = quick_compare(value, "1.00", tolerance, relative)
+        comparison = compare(value, "1.00", absolute_tolerance(tolerance, relative, "1.00"))
+        if quick:
+            assert quick.passed == (comparison.passed or comparison.difference == 0)
+            assert quick.difference == pytest.approx(comparison.difference)
+
+    @pytest.mark.parametrize(
+        ("value", "reference", "tolerance"),
+        [
+            ("text", "1.0", None),
+            ("1.04", "text", None),
+            ("2", "1.0", None),
+            ("nan", "1.0", None),
+            ("1.5D+00", "1.0", None),
+            ("1.0E+400", "1.0", None),
+            ("0.0", "0.00", None),
+            # Close to the tolerance, or to the precision
+            ("1.1", "1.0", 0.1),
+            ("1.05", "1.04", 0.01),
+            ("1.05", "1.045", 0.01),
+        ],
+    )
+    def test_exact_comparison_needed(self, value, reference, tolerance):
+        assert quick_compare(value, reference, tolerance, None) is None

@@ -67,6 +67,29 @@ def _make_yaml() -> YAML:
 yaml = _make_yaml()
 
 
+def load_yaml(file: Path, description: str) -> tuple[str, Any]:
+    """Read a YAML file
+
+    Args:
+        file: File to read
+        description: What the file is, for the error messages
+
+    Returns:
+        The text of the file and its content
+
+    Raises:
+        UsageError: If the file is missing or is not valid YAML
+    """
+    if not file.is_file():
+        raise UsageError(f"{description.capitalize()} not found: {file}")
+    try:
+        text = file.read_text(encoding="utf-8")
+        # With a reader of its own, as the version given by a %YAML line would apply to everything read or written later
+        return text, _make_yaml().load(text)
+    except Exception as e:
+        raise UsageError(f"Failed to load {description} {file}: {e}") from e
+
+
 def broadcast_params(params: ChainMap[str, Any]) -> list[ChainMap[str, Any]]:
     """Broadcast parameters containing lists to multiple parameter sets"""
     lengths = {len(value) for value in params.values() if isinstance(value, list)}
@@ -103,36 +126,39 @@ class TestConfig:
     # Not a test class, although its name matches pytest's discovery pattern
     __test__ = False
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize a new TestConfig instance"""
         self.data: dict[str, Any] = {}
+        # Directory containing the test file, to which the other files are relative
+        self.directory = Path()
         self._text = ""
 
-    def load(self, file: Path):
+    def load(self, file: Path) -> None:
         """Load configuration from a YAML file
 
         Raises:
             UsageError: If the file is missing, is not valid YAML, or its top-level keys are not valid
         """
-
-        # Load YAML test file
-        if not file.is_file():
-            raise UsageError(f"Test file not found: {file}")
-        try:
-            self._text = file.read_text(encoding="utf-8")
-            # The version given by a %YAML line would otherwise apply to everything read or written later
-            data = _make_yaml().load(self._text)
-        except Exception as e:
-            raise UsageError(f"Failed to load test file {file}: {e}") from e
-
+        self._text, data = load_yaml(file, "test file")
         if not isinstance(data, dict):
             raise UsageError(f"Test file {file} must contain a mapping of test parameters")
         if "Name" not in data:
             raise UsageError(f"Test file {file} has no 'Name'")
         check_keys(data, TOP_LEVEL_KEYS, f"test file {file}")
         self.data = data
+        self.directory = file.resolve().parent
 
-    def validate(self):
+    @property
+    def name(self) -> Any:
+        """Name of the test, which can be a number"""
+        return self.data["Name"]
+
+    @property
+    def enabled(self) -> bool:
+        """Whether the test is enabled"""
+        return bool(self.data.get("Enabled", True))
+
+    def validate(self) -> None:
         """Check the structure of the inputs of an enabled test
 
         Raises:

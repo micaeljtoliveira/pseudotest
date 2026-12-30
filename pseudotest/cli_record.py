@@ -9,7 +9,7 @@ import logging
 from pathlib import Path
 
 from pseudotest.baseline_record import load_record, parse_values, read_reports
-from pseudotest.cli_run import add_logging_arguments, handle_errors, setup_logging
+from pseudotest.cli_common import add_logging_arguments, handle_errors, setup_logging
 from pseudotest.config import write_file
 from pseudotest.exceptions import ExitCode
 

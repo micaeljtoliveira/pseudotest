@@ -60,6 +60,9 @@ Other changes:
 - The files are read as UTF-8, whatever the locale. ([#48])
 - The executable has an empty standard input, except with `InputMethod: stdin`. ([#29])
 - A run in which no match is evaluated prints a warning. ([#19])
+- `pseudotest-compare` counts the lines that were changed, added or removed. An added line made all the following ones
+  different. ([#54])
+- Large tables that differ from their reference are compared about three times faster. ([#55])
 - A failed execution gives its exit code. ([#40])
 - `pseudotest-update -o FILE` always writes `FILE`. ([#26])
 
@@ -74,6 +77,8 @@ Other changes:
 - `-i/--input PATTERN` runs some of the inputs only, and `Enabled: false` skips an input. ([#37])
 - `Plugins`, Python files that register new match types. ([#38])
 - A registered match type can return a number, which is exact, instead of a text. ([#45])
+- The handler of a registered match type receives the directory of the test file if it has a third parameter called
+  `test_dir`, without a default value, e.g. to read a reference file. ([#52])
 - Numbers with a three-digit exponent written by Fortran without a letter, e.g. `0.15-100`, and the parts of complex
   numbers in parentheses. ([#39])
 - `Timeout`, for an input, and an exit code as the value of `ExpectedFailure`. ([#40])
@@ -119,6 +124,7 @@ Other changes:
 - A timeout also stops the processes started by the executable. ([#29])
 - Read-only `ExtraFiles` can be used with several inputs. ([#29])
 - The working directory is removed even if the program makes some of its subdirectories read-only. ([#48])
+- An input can run after another one made the copy of an extra directory read-only.
 - A `column` just after the end of a line is out of range, instead of giving an empty text. ([#48])
 - A character that the terminal does not have, or a null character in the test file, is not an internal error. ([#48])
 - The errors about a missing `Executable`, and about the lengths of the lists of a match, say where they are. ([#48])
@@ -317,6 +323,9 @@ First release:
 [#49]: https://github.com/micaeljtoliveira/pseudotest/issues/49
 [#50]: https://github.com/micaeljtoliveira/pseudotest/issues/50
 [#51]: https://github.com/micaeljtoliveira/pseudotest/issues/51
+[#52]: https://github.com/micaeljtoliveira/pseudotest/issues/52
+[#54]: https://github.com/micaeljtoliveira/pseudotest/issues/54
+[#55]: https://github.com/micaeljtoliveira/pseudotest/issues/55
 
 [Unreleased]: https://github.com/micaeljtoliveira/pseudotest/compare/v1.1.0...HEAD
 [1.1.0]: https://github.com/micaeljtoliveira/pseudotest/compare/v1.0.0...v1.1.0

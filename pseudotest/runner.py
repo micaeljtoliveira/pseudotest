@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from pseudotest.config import TestConfig, check_writable
+from pseudotest.config import TestConfig
 from pseudotest.config_updater import MatchUpdater, UpdateMode
 from pseudotest.executor import TestExecutor, working_directory
 from pseudotest.formatting import Colors, OutputFormatter, display_match_result, display_match_status, indent
@@ -17,6 +17,7 @@ from pseudotest.left_files import LeftFiles
 from pseudotest.match_tree import MatchGroup, MatchLeaf, check_reference_files, parse_matches
 from pseudotest.matchers import match
 from pseudotest.plugins import load_plugins
+from pseudotest.preparation import open_test, select_inputs
 from pseudotest.report import ReportWriter
 from pseudotest.results import InputResult, RunSummary
 
@@ -95,7 +96,6 @@ class PseudoTestRunner:
         self,
         test_config: TestConfig,
         input_filename: str,
-        test_directory: Path,
         executable_directory: Path,
         work_dir: Path,
         timeout: float,
@@ -114,7 +114,7 @@ class PseudoTestRunner:
 
         # Delegate execution to the executor (DIP)
         execution = self.executor.execute(
-            input_scope, Path(input_filename), test_directory, executable_directory, work_dir, timeout
+            input_scope, Path(input_filename), test_config.directory, executable_directory, work_dir, timeout
         )
         result.elapsed = execution.elapsed
         result.execution_error = execution.problem(expected_failure)
@@ -139,7 +139,9 @@ class PseudoTestRunner:
             first = self.summary.total_matches
             # Parsed again for each input, as an update can have changed the matches shared by the inputs
             nodes = self._parse_matches(test_config, input_filename)
-            input_report["Matches"] = self.run_matches(nodes, work_dir, execution.left_files, test_dir=test_directory)
+            input_report["Matches"] = self.run_matches(
+                nodes, work_dir, execution.left_files, test_dir=test_config.directory
+            )
             result.match_results = self.summary.match_results[first:]
 
         return input_report
@@ -177,32 +179,24 @@ class PseudoTestRunner:
         self.updater = MatchUpdater(update_mode) if update_mode else None
 
         test_config_file = Path(test_file_path)
-        test_config = TestConfig()
-        test_config.load(test_config_file)
-        for file in (report_file, (update_output or test_config_file) if update_mode else None):
-            if file:
-                check_writable(Path(file))
-        self.summary = RunSummary(test_config.data["Name"], enabled=test_config.data.get("Enabled", True))
-
-        print(f"{self.colors.BLUE}***** {test_config.data['Name']} *****{self.colors.RESET}")
+        updated_file = (update_output or test_config_file) if update_mode else None
+        test_config = open_test(test_config_file, (report_file, updated_file), self.colors)
+        self.summary = RunSummary(test_config.name, enabled=test_config.enabled)
 
         report_inputs: dict[str, Any] = {}
         if self.summary.enabled:
             test_config.validate()
-            test_directory = test_config_file.resolve().parent
-            with load_plugins(test_directory / name for name in test_config.data.get("Plugins", [])):
+            with load_plugins(test_config.directory / name for name in test_config.data.get("Plugins", [])):
                 matches = {name: self._parse_matches(test_config, name) for name in test_config.data["Inputs"]}
                 # Those that every input replaces must be valid too
                 shared_matches = parse_matches(test_config.data.get("Matches") or {}, "Matches")
                 if self.updater:
                     self.updater.register([*matches.values(), shared_matches])
-                selected = test_config.select_inputs(inputs)
+                selected = select_inputs(test_config, inputs, self.executor, [Path(executable_directory)])
                 for name in selected:
-                    input_scope = test_config.input_scope(name)
                     # The files of a disabled input can be missing
-                    if input_scope.get("Enabled", True):
-                        self.executor.check_files(input_scope, Path(name), test_directory, Path(executable_directory))
-                        check_reference_files(matches[name], test_directory)
+                    if test_config.input_scope(name).get("Enabled", True):
+                        check_reference_files(matches[name], test_config.directory)
 
                 with working_directory(preserve_workdir) as work_dir:
                     print("Inputs:")
@@ -211,7 +205,6 @@ class PseudoTestRunner:
                         report_inputs[input_filename] = self._run_input(
                             test_config,
                             input_filename,
-                            test_directory,
                             Path(executable_directory),
                             work_dir,
                             timeout,

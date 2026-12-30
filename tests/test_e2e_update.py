@@ -1,5 +1,6 @@
 """End-to-end tests of ``pseudotest-update``: tolerance (-t), reference (-r) and all-reference (-R) updates."""
 
+from pathlib import Path
 from typing import Any, NamedTuple
 
 import pytest
@@ -248,6 +249,7 @@ class TestUpdateOptions:
         assert (energy["value"], energy["reference"], energy["status"]) == (-42.505, -42.5, "fail")
         assert [path.name for path in ws.work_root.iterdir()][0].startswith("pseudotest_")
 
+    @pytest.mark.skipif(not Path("/dev/full").exists(), reason="Only on Linux")
     def test_report_that_cannot_be_written(self, ws):
         """The test file is updated first, so that the result of the run is not lost, e.g. if the disk is full."""
         ws.mock(OUTPUT)
