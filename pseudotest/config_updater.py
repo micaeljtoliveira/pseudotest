@@ -14,6 +14,7 @@ Updates are applied directly to the in-memory YAML data structure
 :meth:`pseudotest.config.TestConfig.save` writes back to the file.
 """
 
+import io
 import logging
 import math
 import re
@@ -40,10 +41,10 @@ from pseudotest.comparator import (
     parse_number,
 )
 from pseudotest.config import check_writable, matches_pattern, merged_mappings, own_keys, yaml
-from pseudotest.exceptions import CliError, NoInputError
+from pseudotest.exceptions import CliError, ExtractionError, NoInputError
 from pseudotest.left_files import LeftFiles
 from pseudotest.match_tree import MatchGroup, MatchLeaf, leaves, named_leaves
-from pseudotest.matchers import is_left_over, is_table_match, non_updatable_keys, reference_keys
+from pseudotest.matchers import is_left_over, is_table_match, non_updatable_keys, reference_keys, table_range
 from pseudotest.results import MatchResult
 from pseudotest.tables import TableFormat, find_lost_number, has_values
 
@@ -322,7 +323,9 @@ class MatchUpdater:
             file, reference = work_dir / params["file"], test_dir / params["reference_file"]
             if not file.is_file() or (left_files and is_left_over(params, work_dir, left_files)):
                 continue
-            new = _read_text(file)
+            new = _read_table_text(file, params)
+            if new is None:
+                continue
             is_needed = self._is_selected(path, result.name) and (
                 not result.passed or self.mode is UpdateMode.REFERENCE_ALL
             )
@@ -476,6 +479,17 @@ def _match_names(path: Sequence[str], element: str) -> set[str]:
 def _read_text(file: Path) -> str:
     """Return the text of a table, from which ``write_file`` writes the same bytes."""
     return file.read_bytes().decode("utf-8", "surrogateescape")
+
+
+def _read_table_text(file: Path, params: Mapping[str, Any]) -> str | None:
+    """Return the text of the table of a match in a file, or None if it is not there."""
+    # Without changing the ends of the lines
+    lines = list(io.StringIO(_read_text(file), newline=""))
+    try:
+        table = table_range(lines, params)
+    except ExtractionError:
+        return None
+    return "".join(lines[table.start : table.stop])
 
 
 def _effective_precision(result: MatchResult) -> float:

@@ -778,7 +778,7 @@ class TestOverriddenLocation:
               files: {directory: output_dir, count_files: 2}
             in_directory:
               directory: output_dir
-              lines: {file: results.txt, grep: WARNING, count: 2}
+              n_lines: {file: results.txt, grep: WARNING, count: 2}
             """
         )
         assert ws.run().rc == ExitCode.OK

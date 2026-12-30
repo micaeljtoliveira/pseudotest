@@ -149,6 +149,7 @@ MATCH_PARAMETERS = {
     "regex": REGEX,
     "occurrence": OCCURRENCE,
     "line": INTEGER,
+    "lines": POSITIVE_INTEGER,
     "field": FIELD,
     "column": POSITIVE_INTEGER,
     "field_re": FIELD,
@@ -186,16 +187,18 @@ _LOCATIONS = {"file", "directory"}
 _SELECTIONS = {"file", "directory", "grep", "regex", "occurrence", "line", *_EXTRACTIONS, "aggregate", "from_previous"}
 # Those that 'value' alone cannot use either
 _TABLE_FORMAT = {"comment", "skip_lines"}
-_SELECTIONS |= _TABLE_FORMAT | {"field_tol"}
+_SELECTIONS |= _TABLE_FORMAT | {"field_tol", "lines"}
+# Those finding a table inside a file
+_TABLE_LOCATION = {*_PATTERNS, "occurrence", "line", "lines"}
 _USED_PARAMETERS = {
     "count": {"file", "grep", "regex", "from_previous"},
     "size": {"file", "from_previous"},
-    "reference_file": {"file", "field", "from_previous", "field_tol", *_TABLE_FORMAT},
+    "reference_file": {"file", "field", "from_previous", "field_tol", *_TABLE_FORMAT, *_TABLE_LOCATION},
     "count_files": {"directory"},
     "file_is_present": {"directory", "from_previous"},
     "file_is_missing": {"directory"},
-    # Of all the lines of the file, whose reference is 'value'
-    "aggregate": {"file", "field", "aggregate", "from_previous", *_TABLE_FORMAT},
+    # Of all the lines of the table, whose reference is 'value'
+    "aggregate": {"file", "field", "aggregate", "from_previous", *_TABLE_FORMAT, *_TABLE_LOCATION},
 }
 
 _CONTENT_REFERENCES = {"value", "count", "size", "reference_file"}
@@ -229,13 +232,21 @@ def drop_overridden(params: ChainMap[str, Any], own_keys: Collection[str]) -> Ch
         if alternatives.intersection(own_keys):
             overridden |= alternatives
     own_group = "regex" in own_keys and is_regex(params["regex"]) and re.compile(params["regex"]).groups > 0
-    if own_group or set(_EXTRACTIONS).intersection(own_keys):
+    is_table = "reference_file" in params or "aggregate" in own_keys
+    if (own_group and not is_table) or set(_EXTRACTIONS).intersection(own_keys):
         overridden |= set(_EXTRACTIONS)
-    if (_SELECTIONS | _CONTENT_REFERENCES).difference(_USED_PARAMETERS["aggregate"], ["value"]).intersection(own_keys):
+    # A single line, or the text of a group, is another way to select the value
+    selects_line = own_group or ("line" in own_keys and not _PATTERNS.intersection(params))
+    if selects_line or (_SELECTIONS | _CONTENT_REFERENCES).difference(
+        _USED_PARAMETERS["aggregate"], ["value"]
+    ).intersection(own_keys):
         overridden.add("aggregate")
     if not _PATTERNS.intersection(params):
         # Without a text to search for, there is only one line to select
         overridden.add("occurrence")
+    elif is_table or "aggregate" in params.keys() - overridden:
+        # The table is found by its text
+        overridden.add("skip_lines")
     if "field" in params:
         # There is only one tolerance to choose
         overridden.add("field_tol")
@@ -262,12 +273,27 @@ def check_match_parameters(params: ChainMap[str, Any], path: str, own_keys: Coll
         for key in own_keys:
             if reference in params and key in _SELECTIONS - used:
                 raise UsageError(f"Match '{path}': '{key}' has no effect with '{reference}'")
-    needed = {"field_tol": ["reference_file"], **dict.fromkeys(_TABLE_FORMAT, ["reference_file", "aggregate"])}
+    if not {"reference_file", "aggregate"}.isdisjoint(params):
+        _check_table_location(params, path, own_keys)
+    needed = {
+        "field_tol": ["reference_file"],
+        **dict.fromkeys([*_TABLE_FORMAT, "lines"], ["reference_file", "aggregate"]),
+    }
     for key, references in needed.items():
         if key in own_keys and params.keys().isdisjoint(references):
             raise UsageError(f"Match '{path}': '{key}' has no effect without {' or '.join(map(repr, references))}")
     if "field" in params and "field_tol" in own_keys:
         raise UsageError(f"Match '{path}': 'field_tol' has no effect with 'field': use 'tol'")
+
+
+def _check_table_location(params: ChainMap[str, Any], path: str, own_keys: Collection[str]) -> None:
+    """Check the parameters finding the table of a match in its file."""
+    if _PATTERNS.isdisjoint(params):
+        for key in ("line", "lines"):
+            if key in own_keys:
+                raise UsageError(f"Match '{path}': '{key}' of a table has no effect without 'grep' or 'regex'")
+    elif "skip_lines" in own_keys:
+        raise UsageError(f"Match '{path}': 'skip_lines' has no effect with 'grep' or 'regex': use 'line'")
 
 
 def _match_problems(params: ChainMap[str, Any]) -> Iterator[str]:
@@ -285,13 +311,14 @@ def _match_problems(params: ChainMap[str, Any]) -> Iterator[str]:
             yield "'directory' requires 'file_is_present', 'file_is_missing' or 'count_files'"
     elif "aggregate" in params and references in ([], ["value"]):
         yield from _aggregate_problems(params)
-    elif "size" not in params and "reference_file" not in params:
+    elif "size" not in params:
         yield from _pattern_problems(params)
-        yield from _value_problems(params) if "count" not in params else ()
+        yield from _value_problems(params) if not {"count", "reference_file"}.intersection(params) else ()
 
 
 def _aggregate_problems(params: ChainMap[str, Any]) -> Iterator[str]:
-    """Yield the problems of the parameters computing a value from a field of all the lines of a file."""
+    """Yield the problems of the parameters computing a value from a field of all the lines of a table."""
+    yield from _pattern_problems(params)
     if "field" not in params:
         yield "'aggregate' requires a 'field'"
     if not is_number(params.get("value")):

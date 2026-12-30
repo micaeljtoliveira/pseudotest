@@ -297,7 +297,7 @@ def handle_file_matches(work_dir: Path, params: ChainMap[str, Any]) -> tuple[str
         raise _cannot_read(params["file"], e, "size") from e
 
 
-def _pattern(params: ChainMap[str, Any]) -> tuple[str, Callable[[str], object]]:
+def _pattern(params: Mapping[str, Any]) -> tuple[str, Callable[[str], object]]:
     """Return the text or the regular expression to search for, and the function searching for it in a line."""
     if "regex" in params:
         # Without the end of the line, which '\\s' would match
@@ -305,6 +305,53 @@ def _pattern(params: ChainMap[str, Any]) -> tuple[str, Callable[[str], object]]:
         return params["regex"], lambda line: search(line.removesuffix("\n"))
     text = params["grep"]
     return text, lambda line: text in line
+
+
+def _find_line(lines: list[str], params: Mapping[str, Any], reference_key: str, offset: int) -> int:
+    """Return the index of the line at *offset* from the one selected by 'grep' or 'regex', and 'occurrence'.
+
+    Raises:
+        ExtractionError: If the line does not exist
+    """
+    file = params.get("file")
+    pattern, contains = _pattern(params)
+    occurrence = params.get("occurrence", 1)
+    index = find_occurrence(lines, contains, occurrence)
+    if index is None:
+        found = sum(1 for line in lines if contains(line))
+        detail = f", which has {found}" if found else ""
+        what = f"Occurrence {occurrence} of '{pattern}'" if found else f"'{pattern}'"
+        raise ExtractionError(f"{what} not found in '{file}'{detail}", reference_key)
+    if not 0 <= index + offset < len(lines):
+        raise ExtractionError(f"No line {offset:+d} from the line containing '{pattern}' in '{file}'", reference_key)
+    return index + offset
+
+
+def table_range(lines: list[str], params: Mapping[str, Any], reference_key: str = "reference_file") -> range:
+    """Return the indices of the lines of the table of a match, which is the whole file without 'grep' or 'regex'.
+
+    Raises:
+        ExtractionError: If there is no such table
+    """
+    if "grep" not in params and "regex" not in params:
+        return range(len(lines))
+    start = _find_line(lines, params, reference_key, params.get("line", 1))
+    if "lines" in params:
+        if start + params["lines"] > len(lines):
+            raise ExtractionError(
+                f"Only {len(lines) - start} lines of the table are in '{params['file']}', instead of {params['lines']}",
+                reference_key,
+            )
+        return range(start, start + params["lines"])
+    start = next((i for i in range(start, len(lines)) if lines[i].strip()), len(lines))
+    return range(start, next((i for i in range(start, len(lines)) if not lines[i].strip()), len(lines)))
+
+
+def _table_lines(lines: list[str], params: Mapping[str, Any], reference_key: str) -> list[str]:
+    """Return the lines of a file, in which those that are not in the table of a match are empty."""
+    table = table_range(lines, params, reference_key)
+    # The numbers of the lines are those of the file
+    return lines if len(table) == len(lines) else [*[""] * table.start, *lines[table.start : table.stop]]
 
 
 def _select_line(lines: list[str], params: ChainMap[str, Any], reference_key: str) -> str:
@@ -316,20 +363,7 @@ def _select_line(lines: list[str], params: ChainMap[str, Any], reference_key: st
     file = params.get("file")
     if "grep" in params or "regex" in params:
         # With a pattern, 'line' is an offset from the line containing it
-        pattern, contains = _pattern(params)
-        occurrence = params.get("occurrence", 1)
-        offset = params.get("line", 0)
-        index = find_occurrence(lines, contains, occurrence)
-        if index is None:
-            found = sum(1 for line in lines if contains(line))
-            detail = f", which has {found}" if found else ""
-            what = f"Occurrence {occurrence} of '{pattern}'" if found else f"'{pattern}'"
-            raise ExtractionError(f"{what} not found in '{file}'{detail}", reference_key)
-        if not 0 <= index + offset < len(lines):
-            raise ExtractionError(
-                f"No line {offset:+d} from the line containing '{pattern}' in '{file}'", reference_key
-            )
-        return lines[index + offset]
+        return lines[_find_line(lines, params, reference_key, params.get("line", 0))]
 
     # 1-based from the start, or counted from the end when negative (-1 = last line)
     line_num = params["line"]
@@ -402,7 +436,10 @@ def handle_content_matches(lines: list[str], params: ChainMap[str, Any]) -> tupl
 
     if "aggregate" in params:
         return _aggregate(
-            read_rows(lines, TableFormat.of(params)), params["aggregate"], params["field"], params["file"]
+            read_rows(_table_lines(lines, params, "value"), TableFormat.of(params)),
+            params["aggregate"],
+            params["field"],
+            params["file"],
         ), "value"
 
     line = _select_line(lines, params, "value")
@@ -498,7 +535,7 @@ def handle_table_matches(work_dir: Path, params: ChainMap[str, Any], test_dir: P
         raise _cannot_read(file, e, "reference_file") from e
 
     difference = find_table_difference(
-        calculated,
+        _table_lines(calculated, params, "reference_file"),
         reference,
         params.get("field"),
         params.get("tol"),
@@ -514,6 +551,9 @@ def handle_table_matches(work_dir: Path, params: ChainMap[str, Any], test_dir: P
 # ---------------------------------------------------------------------------
 # Register built-in handlers
 # ---------------------------------------------------------------------------
+
+# Parameters finding a table inside a file
+_TABLE_LOCATION = ("grep", "regex", "occurrence", "line", "lines")
 
 _BUILTIN_TYPES += [
     MatchType(
@@ -532,7 +572,7 @@ _BUILTIN_TYPES += [
     MatchType(
         predicate=lambda params: "file" in params and "reference_file" in params,
         handler=handle_table_matches,
-        keys=frozenset({"file", "field", "reference_file", "field_tol", "comment", "skip_lines"}),
+        keys=frozenset({"file", "field", "reference_file", "field_tol", "comment", "skip_lines", *_TABLE_LOCATION}),
         reference_keys=frozenset({"reference_file"}),
         non_updatable_keys=frozenset({"reference_file"}),
     ),
@@ -543,7 +583,7 @@ _BUILTIN_TYPES += [
             {
                 *("file", "grep", "regex", "occurrence", "line"),
                 *("field", "column", "field_re", "field_im", "aggregate", "value", "count"),
-                *("comment", "skip_lines"),
+                *("comment", "skip_lines", "lines"),
             }
         ),
         reference_keys=frozenset({"value", "count"}),

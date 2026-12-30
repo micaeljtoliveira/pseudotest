@@ -353,7 +353,7 @@ def test_tolerance_of_a_number_in_quotes(ws):
 def test_tolerance_of_an_integer(ws, match, tol):
     """Integers are exact, so only their difference matters."""
     ws.mock(files={"out": "E 1.5\nE\nE\n", "zero": "0.00E+00\n"})
-    ws.matches(f"lines: {{{match}}}")
+    ws.matches(f"n_lines: {{{match}}}")
     ws.update("-t")
     assert tol in ws.test_file.read_text()
     assert ws.run().rc == ExitCode.OK

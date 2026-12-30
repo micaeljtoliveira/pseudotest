@@ -309,3 +309,94 @@ class TestUpdate:
         result = ws.update("-R", "--dry-run")
         assert result.rc == ExitCode.OK
         assert "Nothing to update" in result.out
+
+
+LOG = """\
+Iteration 1
+Eigenvalues:
+
+  1 -1.0 1
+  2  0.5 1
+
+Iteration 2
+Eigenvalues:
+  # n E f
+  1 -1.5 2
+  2  0.7 1
+
+  3  9.0 0
+Total 0.7
+"""
+
+
+@pytest.mark.parametrize(
+    ("keys", "total"),
+    [
+        ("grep: 'Eigenvalues:'", -0.5),
+        ("grep: 'Eigenvalues:', occurrence: 2", -0.8),
+        ("regex: '^(Eigen)', occurrence: -1", -0.8),
+        ("grep: 'Iteration 1', line: 2", -0.5),
+        ("grep: Iteration 2, line: 4", 0.7),
+        ("grep: Iteration 2, line: 2, lines: 5", 8.2),
+        ("grep: Total, line: -3, lines: 3", 9.7),
+        ("grep: Total, line: 0, lines: 1", 0.7),
+    ],
+)
+def test_table_inside_a_file(ws, keys, total):
+    ws.mock({"log": LOG})
+    ws.matches(f"total: {{file: log, {keys}, aggregate: sum, field: 2, value: {total}}}")
+    result = ws.run()
+    assert result.rc == ExitCode.OK, result.out
+
+
+def test_reference_of_a_table_inside_a_file(ws):
+    ws.mock({"log": LOG})
+    ws.input("ref", "1 -1.5 2\n2 0.6 1\n")
+    ws.matches("levels: {file: log, grep: 'Eigenvalues:', occurrence: -1, reference_file: ref}")
+    result = ws.run("-r", str(ws.report))
+    # The line is that of the file
+    assert "The first one is in line 11, field 2: 0.7 instead of 0.6" in result.out
+    assert ws.load_report()["Inputs"]["input.txt"]["Matches"]["levels"]["occurrence"] == -1
+
+    ws.update("-r")
+    assert (ws.root / "ref").read_text() == "  # n E f\n  1 -1.5 2\n  2  0.7 1\n"
+    assert ws.run().rc == ExitCode.OK
+
+
+@pytest.mark.parametrize(
+    ("keys", "message"),
+    [
+        ("grep: Eigenstates", "'Eigenstates' not found in 'log'"),
+        ("grep: Total", "No line +1 from the line containing 'Total' in 'log'"),
+        ("grep: Total, line: -1, lines: 3", "Only 2 lines of the table are in 'log', instead of 3"),
+    ],
+)
+def test_table_that_is_not_there(ws, keys, message):
+    ws.mock({"log": LOG})
+    ws.input("ref", "1 2\n")
+    ws.matches(f"table: {{file: log, reference_file: ref, {keys}}}")
+    result = ws.run()
+    assert result.rc == ExitCode.TEST_FAILURE
+    assert message in result.out
+    ws.update("-r")
+    assert (ws.root / "ref").read_text() == "1 2\n"
+
+
+def test_inherited_location_of_a_table(ws):
+    ws.mock({"log": LOG})
+    ws.input("ref", "1 -1.0 1\n2 0.5 1\n")
+    ws.matches(
+        """
+        first:
+          file: log
+          grep: "Eigenvalues:"
+          skip_lines: 3
+          lines: 4
+          table: {reference_file: ref}
+          total: {aggregate: sum, field: 2, value: -0.5}
+          spins: {regex: "Eigen(values)", aggregate: max, field: 1, value: 2}
+          energy: {line: 2, field: 2, value: -1.0}
+        """
+    )
+    result = ws.run()
+    assert result.rc == ExitCode.OK, result.out + result.log

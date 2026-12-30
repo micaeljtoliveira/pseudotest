@@ -310,9 +310,9 @@ Matches:
     line_count: 42
 ```
 
-A test file that lists the Python file in its `Plugins` can use the new match type. `plugins.load_plugins` runs these
-files, and forgets what they registered at the end of the run, so that they do not change the other test files. It also
-forgets the modules next to the plugins and the packages that registered match types, as Python would not run them again
+A test file that lists the Python file, or a module of an installed package, in its `Plugins` can use the new match type.
+`plugins.load_plugins` runs them, and forgets what they registered at the end of the run, so that they do not change the other test files. It also
+forgets the modules next to the plugins, and the packages that are plugins or registered match types, as Python would not run them again
 for the next test file. Any other module is kept, as many compiled ones cannot be imported twice.
 
 With the Python API, call `register_match_handler` before `PseudoTestRunner.run`.

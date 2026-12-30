@@ -17,7 +17,7 @@ an error where a bool is expected.
 | `Name` | top | string | required | Name of the test, printed as a header and written to the report |
 | `Enabled` | both | bool | `true` | `false` skips the whole test file, which then passes, or only an input. It is not a default for the inputs: they cannot enable a disabled test file |
 | `Labels` | top | list of strings | `[]` | Labels of the test file, to select it with `--label` |
-| `Plugins` | top | list of strings | `[]` | Python files, relative to the directory of the test file, that register new match types, see [Match types of your own](user-guide.md#match-types-of-your-own) |
+| `Plugins` | top | list of strings | `[]` | Python files, relative to the directory of the test file and ending in `.py`, or modules of installed packages, e.g. `mypackage.matches`, that register new match types, see [Match types of your own](user-guide.md#match-types-of-your-own) |
 | `Inputs` | top | mapping | required | Inputs, at least one, each with its parameters (which may be empty). They run in the order they are listed. The name of an input is that of its input file, relative to the directory of the test file, unless it has a `File` or the `InputMethod` is `none` |
 | `File` | input | string | name of the input | Input file, relative to the directory of the test file. Several inputs can have the same one |
 | `DependsOn` | input | list of strings | `[]` | Names of inputs, which must come before this one. If the execution of one of them failed, or if it did not run, this input is skipped, which is not a failure in itself. With `pseudotest-compare`, only the executions with the baseline count. Selecting an input with `--input` also selects those it needs |
@@ -55,20 +55,21 @@ which can override them. Any other match is a *leaf* and is evaluated; it can on
 |---|---|---|
 | `file` | file, table and content matches | File to check, relative to the working directory, e.g. `results.txt` or `stdout` |
 | `directory` | directory matches | Directory to check, relative to the working directory |
-| `grep` | content matches | Text to search for (case-sensitive substring); the first line containing it is selected |
-| `regex` | content matches | Python regular expression to search for, instead of `grep`. Without `field`, `column` or `field_re`, the text matched by its first group is the value |
-| `occurrence` | content matches with `grep` or `regex` | Which of the lines containing the text is selected: 1-based, or counted from the end when negative (`-1` is the last one). The default is `1` |
-| `line` | content matches | Without `grep` or `regex`: 1-based line number, or counted from the end when negative (`-1` is the last line); `0` is an error. With them: offset from the line they select (`0` is that line, `1` the next one, `-1` the previous one) |
+| `grep` | content and table matches | Text to search for (case-sensitive substring); the first line containing it is selected |
+| `regex` | content and table matches | Python regular expression to search for, instead of `grep`. Without `field`, `column` or `field_re`, the text matched by its first group is the value |
+| `occurrence` | content and table matches with `grep` or `regex` | Which of the lines containing the text is selected: 1-based, or counted from the end when negative (`-1` is the last one). The default is `1` |
+| `line` | content and table matches | Without `grep` or `regex`: 1-based line number, or counted from the end when negative (`-1` is the last line); `0` is an error. With them: offset from the line they select (`0` is that line, `1` the next one, `-1` the previous one). For a table, only with them: offset of its first line, by default `1` |
+| `lines` | table matches, `aggregate`, with `grep` or `regex` | Number of lines of the table, with the comments and the empty lines. By default, the table goes from its first line that is not empty to the next empty one |
 | `field` | content and table matches | Field of the selected line, or the only one compared in a table: 1-based, or counted from the end when negative (`-1` is the last one); fields are separated by whitespace or commas |
 | `column` | content matches | 1-based character position in the selected line; the first token from there is extracted. The match fails if a number starts before that position and goes on after it |
-| `aggregate` | content matches | `sum`, `min` or `max` of the `field` of all the lines of the file, except for the empty ones and those starting with `#`. The lines are not selected in any other way, and `value` must be a number |
+| `aggregate` | content matches | `sum`, `min` or `max` of the `field` of all the lines of the file, or of the table found by `grep` or `regex`, except for the empty ones and those starting with `#`. `value` must be a number |
 | `field_re`, `field_im` | content matches | Fields holding the real and imaginary parts of a complex number, whose magnitude `sqrt(re² + im²)` is compared. They can be in parentheses, as in `(1.0,2.0)`, which `field` ignores too when `value` is a number |
 | `value` | content matches | Reference value: a number, a string or a bool |
 | `count` | content matches with `grep` or `regex` | Reference number of lines containing the text |
-| `reference_file` | table matches | Reference file, relative to the directory of the test file, whose values are compared with those of `file` |
+| `reference_file` | table matches | Reference file, relative to the directory of the test file, whose values are compared with those of `file`, or of the table found in it by `grep` or `regex` |
 | `field_tol` | table matches | Mapping of field numbers, negative ones counting from the last field, to their absolute tolerances, which replace both `tol` and `rtol`, e.g. `{1: 0, 2: 1e-4}` |
 | `comment` | table matches, `aggregate` | Characters that start a comment, by default `"#"`. Lines starting with one of them are ignored; `""` ignores none |
-| `skip_lines` | table matches, `aggregate` | Number of lines to ignore at the start of the files, by default 0 |
+| `skip_lines` | table matches, `aggregate` | Number of lines to ignore at the start of the files, by default 0. It cannot be used with `grep` or `regex`, for which `line` does it |
 | `size` | file matches | Reference size of the file, in bytes |
 | `count_files` | directory matches | Reference number of files directly in the directory (subdirectories are not counted). In the working directory, `.`, they include `stdout`, `stderr` and the copies of the `ExtraFiles`, but not that of the input file |
 | `file_is_present` | directory matches | Name of a file that must be in the directory |
@@ -91,7 +92,8 @@ A match has only one reference parameter, `value`, `count`, `size`, `reference_f
 The parameters of a match replace the inherited ones that do the same thing: `file` and `directory` replace each other,
 `grep` and `regex` too, and so do `field`, `column`, `field_re` with `field_im`, and a `regex` with a group. In such a
 group, use `(?:...)` for the parentheses that do not contain the value. An inherited `aggregate` is ignored by a match
-that has another way to select a line or a value, or another reference. This does not apply to the parameters of a
+that has another way to select a value, another reference, or a `line` without `grep` or `regex`. An inherited `grep` or
+`regex` also finds the table of a match with `reference_file` or `aggregate`. This does not apply to the parameters of a
 nested group, only to those of a match.
 
 A parameter written in the match itself, and not inherited, must have an effect: `field` is an error with `count`, and
@@ -106,11 +108,12 @@ A parameter written in the match itself, and not inherited, must have an effect:
 3. With `file` and `reference_file`, a table match: the two files must have the same number of lines, with the same
    number of fields, and each value, or only those of `field`, is compared with the reference one. The first
    `skip_lines` lines, empty lines, those starting with a character of `comment`, and the parentheses of complex numbers
-   are ignored. A reference file without values is an error.
+   are ignored. A reference file without values is an error. With `grep` or `regex`, only the table that they find in
+   `file` is compared, with the whole reference file.
 4. With `file`, a content match: with `count`, the lines containing `grep` or matching `regex` are counted. Otherwise a
    line is selected with `grep` or `regex`, `occurrence` and `line`, and a value is extracted from it with `field`,
    `column`, `field_re`/`field_im`, or the first group of `regex`. It is compared with `value`. With `aggregate`, the
-   value is computed from the `field` of all the lines instead.
+   value is computed from the `field` of all the lines, or of those of the table found by `grep` or `regex`, instead.
 
 A match fails when its value cannot be extracted: the file or directory does not exist, except for `file_is_missing`,
 `grep` is not found, or the line, field or column is out of range. It also fails when the `file`, or the file of
@@ -141,7 +144,7 @@ A match fails when its value cannot be extracted: the file or directory does not
 | `count` | content | sets `tol` | replaces `count` |
 | `size` | file | sets `tol` | replaces `size` |
 | `count_files` | directory | sets `tol` | replaces `count_files` |
-| `reference_file` | table | never | copies `file` over the reference file, with its comments |
+| `reference_file` | table | never | copies `file`, or the table found in it, over the reference file, with its comments |
 | `file_is_present`, `file_is_missing` | directory | never | never |
 
 `pseudotest-update` never changes a match that is `protected` (also when inherited from a group), a match whose value
@@ -155,7 +158,7 @@ the reference.
 
 ### Match types of plugins
 
-The files of `Plugins` register match types with this function, which `pseudotest` exports:
+The files and modules of `Plugins` register match types with this function, which `pseudotest` exports:
 
 ```python
 register_match_handler(
@@ -207,7 +210,7 @@ pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [--label LABEL] [--exclude-l
 | `--tolerance-factor FACTOR` | `1` | Multiply all the tolerances, `tol`, `rtol` and `field_tol`, by a positive number, e.g. for a build in single precision. The report has the `Tolerance factor`, and the tolerances of the test file |
 | `-j, --jobs N` | `1` | Number of test files run at the same time, or `0` for one per processor that the command can use. The messages and the reports are in the order of the test files |
 | `--max-processors N` | — | With `--jobs` and [`MPIEXEC`](#environment-variables), only start a test file when its processors and those of the test files that are running are at most `N`. Those of a test file are the largest `Processors` of its selected inputs. One that needs more than `N` runs alone. The test files start in their order |
-| `--check` | off | Only check the test files, and that the input, extra and reference files of the selected inputs exist, without running anything. The executables can be missing. The files of `Plugins` are loaded, which runs their code. What is disabled is skipped, as in a run. It cannot be used with `-r`, `--junit` or `--durations` |
+| `--check` | off | Only check the test files, and that the input, extra and reference files of the selected inputs exist, without running anything. The executables can be missing. The `Plugins` are loaded, which runs their code. What is disabled is skipped, as in a run. It cannot be used with `-r`, `--junit` or `--durations` |
 | `-r, --report FILE` | — | Append a YAML report of the run to `FILE` |
 | `--junit FILE` | — | Write a [JUnit XML report](#junit-xml-report) of all the test files to `FILE`, replacing it |
 | `--durations N` | — | List the `N` inputs of all the test files that took the longest time, at the end |
