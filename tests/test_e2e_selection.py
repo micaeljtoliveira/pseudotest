@@ -1,11 +1,12 @@
 """End-to-end tests of the options selecting and listing the tests."""
 
+import os
 import re
 
 import pytest
 
 from pseudotest import main, update_main
-from pseudotest.exceptions import ExitCode
+from pseudotest.exceptions import ExitCode, Interrupted
 
 # The second and the third inputs fail
 FAILURES = """
@@ -70,6 +71,57 @@ class TestFailed:
             ("new.yaml", " OK "),
         ]
 
+    @pytest.mark.parametrize("jobs", ["1", "2"])
+    @pytest.mark.parametrize("problem", ["stopped", "error", "interruption"])
+    def test_older_results(self, ws, jobs, problem):
+        """Those of a test file that did not run to its end do not count any more."""
+        test = "Name: T\nExecutable: mock.py\nInputs: {a.in: }\n"
+        files = [str(ws.config(test, name)) for name in ("a.yaml", "b.yaml", "c.yaml")]
+        options = ["-D", str(ws.bin), "-j", jobs, "-r", str(ws.report)]
+        assert ws._call(main, [*files, *options]).rc == ExitCode.OK
+
+        if problem == "interruption":
+            ws.executable("#!/bin/sh\nkill -INT $PSEUDOTEST_PID\nsleep 5\n", "stop")
+            ws.config(f"{test}Environment: {{PSEUDOTEST_PID: {os.getpid()}}}\n".replace("mock.py", "stop"), "a.yaml")
+            with pytest.raises(Interrupted):
+                ws._call(main, [*files, *options])
+        else:
+            ws.config(test.replace("a.in", "missing.in"), "a.yaml")
+            ws._call(main, [*files, *options, *(["-x"] if problem == "stopped" else [])])
+        ws.config(test, "a.yaml")
+        out = ws._call(main, [*files, *options, "--failed", str(ws.report)]).out
+        assert re.search(r"a\.yaml +\[ OK \]", out)
+        if problem != "error" and jobs == "1":
+            assert re.search(r"c\.yaml +\[ OK \]", out)
+        if problem == "error":
+            assert out.count("[SKIP]") == 2
+            reasons = [
+                test["reason"] for doc in ws.load_report_documents() for test in doc.values() if "reason" in test
+            ]
+            assert len(reasons) == 1
+            assert "Input file not found" in reasons[0]
+
+    def test_many_inputs(self, ws):
+        """Their names are longer than what the arguments of a command can have."""
+        names = [f"{'long' * 40}_{number}" for number in range(1000)]
+        entries = "".join(f"    {name}: {{Execution: pass}}\n" for name in names)
+        files = [str(ws.test_file), str(ws.config("Name: B\nExecutable: mock.py\nInputs: {a.in: }\n", "b.yaml"))]
+        ws.report.write_text(f"{files[1]}:\n  Inputs:\n{entries}")
+        result = ws._call(main, [*files, "-D", str(ws.bin), "-j", "2", "--failed", str(ws.report)])
+        assert result.rc == ExitCode.TEST_FAILURE
+
+    def test_other_files_written(self, ws):
+        report, junit, output = str(ws.report), ws.root / "junit.xml", ws.root / "new.yaml"
+        ws.config("Name: B\nExecutable: mock.py\nInputs:\n  a.in:\n")
+        ws.run("-r", report)
+        out = ws.run("--failed", report, "--junit", str(junit), "--durations", "3").out
+        assert "Slowest" not in out
+        assert 'message="All the selected inputs already passed"' in junit.read_text()
+        assert ws.update("-r", "--failed", report, "-o", str(output), "--dry-run").rc == ExitCode.OK
+        assert not output.exists()
+        assert ws.update("-r", "--failed", report, "-o", str(output)).rc == ExitCode.OK
+        assert output.read_text() == ws.test_file.read_text()
+
     def test_nothing_failed(self, ws):
         report = str(ws.report)
         ws.run("-i", "a.in", "-r", report)
@@ -100,7 +152,9 @@ def test_fail_fast(ws):
     assert result.rc == ExitCode.TEST_FAILURE
     assert inputs(ws) == ["a.in", "b.in"]
     assert ws.load_report()["Inputs"]["c.in"] == {"Execution": "skip", "reason": "Stopped after a failure"}
-    assert result.out.count("Stopped after a failure: skipping input") == 3
+    assert result.out.count("Stopped after a failure: skipping input") == 2
+    assert ws.load_report()["Inputs"]["e.in"] == {"Enabled": False, "reason": "Input disabled"}
+    assert "e.in" not in ws.run("--durations", "9").out.partition("Slowest inputs:")[2]
 
 
 @pytest.mark.usefixtures("failures")
@@ -114,6 +168,9 @@ def test_fail_fast_after_an_error(ws, jobs):
     assert "No input" not in result.log
     if jobs == "1":
         assert "[SKIP]" in result.out
+    result = ws._call(main, [*files, "-x", "-D", str(ws.bin), "-i", "nothing", "-j", jobs])
+    assert "No input" not in result.log
+    assert result.out.count("[FAIL]") == 1
 
 
 @pytest.mark.usefixtures("failures")
@@ -223,6 +280,23 @@ class TestMatch:
         values = [match["value"] for match in (energies["total"], energies["kinetic"], matches["total"])]
         assert [*values, matches["several"]["value"]] == expected
         assert (ws.root / "table").read_text() == "0 0 0 0 0\n"
+
+    def test_path_of_a_group(self, ws):
+        matches = [
+            f"{name}: {{B: {{m: {{file: log, line: 1, field: {i}, value: 0}}}}}}" for i, name in [(1, "A"), (2, "C")]
+        ]
+        ws.matches("\n".join(matches))
+        ws.update("-r", "--match", "A > B")
+        matches = ws.load_matches()
+        assert [matches[name]["B"]["m"]["value"] for name in "AC"] == [1, 0]
+
+    def test_shared_reference(self, ws):
+        """A match that is not selected keeps the reference with which it passes."""
+        ws.matches("G1: {field: 1, m: &x {file: log, line: 1, value: 1}}\nG2: {field: 2, m: *x}")
+        before = ws.test_file.read_text()
+        result = ws.update("-r", "--match", "G2")
+        assert "The matches sharing the reference of 'm' give different values" in result.log
+        assert ws.test_file.read_text() == before
 
     def test_reference_file(self, ws):
         before = ws.test_file.read_text()

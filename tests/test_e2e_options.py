@@ -2,13 +2,14 @@
 
 import os
 import re
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
 
 from pseudotest import UsageError, main
 from pseudotest import suite as suite_module
-from pseudotest.exceptions import ExitCode, ExtractionError
+from pseudotest.exceptions import ExitCode, ExtractionError, Interrupted
 from pseudotest.executor import FailedDirectory
 from pseudotest.matchers import register_match_handler
 
@@ -36,6 +37,14 @@ class TestToleranceFactor:
         # As in the test file
         assert report["Inputs"]["input.txt"]["Matches"]["abs"]["tol"] == 0.1
 
+    def test_failed(self, ws):
+        """What passed with a larger factor is not known to pass."""
+        report = str(ws.report)
+        ws.run("--tolerance-factor", "4", "-r", report)
+        assert "already passed" in ws.run("--tolerance-factor", "4", "--failed", report).out
+        assert "Failed matches    :     0" in ws.run("--tolerance-factor", "3", "--failed", report).out
+        assert "Failed matches    :     3" in ws.run("--failed", report).out
+
     def test_tolerance_shown(self, ws):
         assert re.search(r"Tolerance +: 0\.2\b", ws.run("--tolerance-factor", "2").out)
 
@@ -57,7 +66,11 @@ class TestMaxProcessors:
     def sizes(self, monkeypatch):
         """Record the options of the workers instead of running them."""
         calls = []
-        monkeypatch.setattr(suite_module, "run_commands", lambda *args: calls.append(args[-2:]))
+
+        def record(commands, jobs, on_end, is_last, size=None, limit=None):
+            calls.append((size and [size(index) for index in range(len(commands))], limit))
+
+        monkeypatch.setattr(suite_module, "run_commands", record)
         return calls
 
     def run(self, ws, *options):
@@ -74,7 +87,7 @@ class TestMaxProcessors:
         self.run(ws, "--max-processors", "16")
         self.run(ws, "--max-processors", "16", "--label", "x", "-i", "[bcd].in")
         self.run(ws)
-        assert sizes == [([4, 4, 1, 1], 16), ([3, 1, 1, 1], 16), ([1, 1, 1, 1], float("inf"))]
+        assert sizes == [([4, 4, 1, 1], 16), ([3, 1, 1, 1], 16), (None, None)]
 
     def test_without_launcher(self, ws, sizes, monkeypatch):
         monkeypatch.delenv("MPIEXEC", raising=False)
@@ -99,6 +112,7 @@ class TestPreserveFailed:
         ws.config(text.format("fails"), "a/bad.yaml")
         # Left by an earlier run
         ws.input("kept/a/bad.yaml/old")
+        ws.input("kept/a/bad.yaml/stdout")
         ws.input("kept/other")
         options = ["-D", str(ws.bin), "--preserve-failed", "kept", "-j", jobs]
         result = ws._call(main, ["test.yaml", "./a/bad.yaml", *options])
@@ -120,7 +134,7 @@ class TestPreserveFailed:
             ("a/t.yaml", "a/t.yaml"),
             ("../t.yaml", "__/t.yaml"),
             ("{root}/b/t.yaml", "b/t.yaml"),
-            ("/x/t.yaml", "x/t.yaml"),
+            ("/x/t.yaml", "__root__/x/t.yaml"),
         ],
     )
     def test_place(self, ws, path, expected):
@@ -134,6 +148,11 @@ class TestPreserveFailed:
             result = ws.run("--preserve-failed", directory, test_file=Path("test.yaml"))
             assert result.rc == ExitCode.RUNTIME
             assert "is not a directory" in result.log
+        # Nor is a directory that does not come from a run
+        ws.input("kept/test.yaml/data")
+        assert (
+            "which is not a working directory" in ws.run("--preserve-failed", "kept", test_file=Path("test.yaml")).log
+        )
         monkeypatch.setattr(os, "access", lambda path, mode: False)
         with pytest.raises(Exception, match="Permission denied") as error:
             FailedDirectory(Path("kept"), Path("test.yaml"))
@@ -144,7 +163,29 @@ class TestPreserveFailed:
             raise OSError(28, "No space left on device")
 
         monkeypatch.setattr("shutil.move", fail)
+        ws.input("kept/test.yaml/stdout")
         ws.matches("e: {file: results.txt, grep: Energy, field: 2, value: 1.0}")
         result = ws.run("--preserve-failed", "kept", test_file=Path("test.yaml"))
         assert result.rc == ExitCode.TEST_FAILURE
-        assert "Cannot keep all the files of the working directory in kept/test.yaml" in result.log
+        assert "Cannot move the working directory to kept/test.yaml: [Errno 28]" in result.log
+        # Neither the files of this run nor those of an earlier one are lost
+        [left] = ws.work_root.iterdir()
+        assert f"Working directory of the failure: {left}\n" in result.out
+        assert (left / "results.txt").exists()
+        assert [path.name for path in Path("kept").rglob("*")] == ["test.yaml", "stdout"]
+
+    @pytest.mark.parametrize(("error", "kept"), [(UsageError("bad"), True), (KeyboardInterrupt(), False)])
+    @pytest.mark.parametrize("failure", [False, True])
+    def test_run_that_stops(self, ws, restore_match_registry, error, kept, failure):
+        """The directory is kept after an error, or if something had already failed when the run is interrupted."""
+
+        def handler(work_dir, params):
+            raise error
+
+        register_match_handler(lambda params: "kind" in params, handler, keys={"kind"})
+        first = f"a: {{file: results.txt, grep: Energy, field: 2, value: {1.0 if failure else -42.5}}}"
+        ws.matches(f"{first}\nb: {{kind: x}}")
+        with suppress(Interrupted):
+            ws.run("--preserve-failed", "kept", test_file=Path("test.yaml"))
+        assert Path("kept/test.yaml/stdout").exists() == (kept or failure)
+        assert list(ws.work_root.iterdir()) == []

@@ -387,10 +387,10 @@ class BuildComparator:
             if builds["baseline"].resolve() == builds["candidate"].resolve():
                 raise UsageError(f"The baseline and the candidate are the same directory: {baseline_directory}")
             names = select_inputs(test_config, selection, self.executor, builds.values())
-            with working_directory(preserve_workdir, self.console) as root:
+            with working_directory(
+                preserve_workdir, self.console, failed_directory, lambda: not summary.passed
+            ) as root:
                 self._run_inputs(test_config, names, builds, root, timeout, summary, fail_fast)
-                if failed_directory and not summary.passed:
-                    failed_directory.keep(root, self.console)
             self._print_summary(summary)
         else:
             self.console.info(f"{summary.skip_reason}: skipping test")
@@ -419,7 +419,7 @@ class BuildComparator:
             scope = test_config.input_scope(input_name)
             needed = next((name for name in scope.get("DependsOn", []) if name in skipped), None)
             reason = test_config.disabled_reason(input_name)
-            if fail_fast and any(not result.passed for result in summary.inputs):
+            if not reason and fail_fast and any(not result.passed for result in summary.inputs):
                 reason = STOPPED
             elif needed and not reason:
                 reason = f"Input '{needed}', which it needs, {skipped[needed]}"

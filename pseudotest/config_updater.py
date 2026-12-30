@@ -279,16 +279,15 @@ class MatchUpdater:
         fixed_keys = non_updatable_keys()
         shared = {key for key in reference_keys() if key in match_def and not isinstance(match_def[key], list)}
         for index, result in enumerate(results):
-            if not self._is_selected(path, result.name):
-                continue
+            is_selected = self._is_selected(path, result.name)
             # Skip protected matches, extraction failures and non-updatable references
             if result.params.get("protected") or result.calculated is None or result.reference_key in fixed_keys:
                 continue
             if self.mode is UpdateMode.TOLERANCE:
-                self.modified |= self._update_tolerance(match_def, index, results)
-            elif not result.passed or self.mode is UpdateMode.REFERENCE_ALL:
+                self.modified |= is_selected and self._update_tolerance(match_def, index, results)
+            elif is_selected and (not result.passed or self.mode is UpdateMode.REFERENCE_ALL):
                 self.modified |= self._update_reference(match_def, index, results)
-            else:
+            elif result.passed:
                 # Another input sharing the match must not change a reference that suits this one
                 slot = 0 if self._needs_scalar(match_def, result.reference_key or "", len(results)) else index
                 self._references.setdefault((id(match_def), slot), result.reference)
@@ -470,7 +469,8 @@ class MatchUpdater:
 
 def _match_names(path: Sequence[str], element: str) -> set[str]:
     """Return the names by which a match can be selected: its own ones, those of its groups, and its whole path."""
-    return {*path, element, " > ".join(path), " > ".join([*path[:-1], element])}
+    paths = [" > ".join(path[:end]) for end in range(1, len(path) + 1)]
+    return {*path, element, *paths, " > ".join([*path[:-1], element])}
 
 
 def _read_text(file: Path) -> str:
