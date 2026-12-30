@@ -87,6 +87,35 @@ class TestCheckFiles:
         with pytest.raises(UsageError, match="Extra file not found"):
             self.check(tmp_path, program, {"ExtraFiles": ["input.txt", name]})
 
+    def test_files_that_cannot_be_read(self, tmp_path, program, monkeypatch):
+        """Root can read everything, so the answers of the system are replaced."""
+        (tmp_path / "input.txt").write_text("data\n")
+        (tmp_path / "directory").mkdir()
+
+        def fail(path):
+            raise PermissionError(13, "Permission denied", str(path))
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "iterdir", fail)
+            with pytest.raises(UsageError, match=r"Cannot read .*/directory: Permission denied"):
+                self.check(tmp_path, program, {"ExtraFiles": ["directory"]})
+        monkeypatch.setattr("os.access", lambda *args: False)
+        with pytest.raises(UsageError, match=r"Cannot read .*/input\.txt: Permission denied"):
+            self.check(tmp_path, program, {})
+
+
+def test_make_readable(tmp_path, monkeypatch):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "f").write_text("")
+    (tmp_path / "a" / "link").symlink_to("/missing")
+    for path, mode in ((tmp_path / "a" / "f", 0o000), (tmp_path / "a", 0o200)):
+        path.chmod(mode)
+    # Root can read everything
+    monkeypatch.setattr("os.access", lambda path, mode: path.stat().st_mode >> 6 & mode == mode)
+    executor.make_readable(tmp_path)
+    assert (tmp_path / "a").stat().st_mode & 0o777 == 0o700
+    assert (tmp_path / "a" / "f").stat().st_mode & 0o777 == 0o400
+
 
 class TestPrepareFiles:
     def test_files_are_copied_flat(self, tmp_path, work_dir):
@@ -283,6 +312,31 @@ class TestRunSubprocess:
         with pytest.raises(KeyboardInterrupt):
             self.run(program("exec sleep 30"), work_dir)
         assert processes[0].returncode == -signal.SIGTERM
+
+    def test_interrupted_twice(self, program, work_dir, monkeypatch):
+        """An interruption while the process is given some time to end kills it."""
+        monkeypatch.chdir(work_dir)
+        process = subprocess.Popen(
+            [program("trap '' TERM\ntouch ready\nsleep 30 & wait\nwait")], start_new_session=True
+        )
+        while not Path("ready").exists():
+            time.sleep(0.01)
+        previous = signal.signal(signal.SIGALRM, signal.default_int_handler)
+        signal.setitimer(signal.ITIMER_REAL, 0.2)
+        try:
+            with pytest.raises(KeyboardInterrupt):
+                executor._stop_group(process)
+        finally:
+            signal.signal(signal.SIGALRM, previous)
+        assert process.returncode == -signal.SIGKILL
+
+    def test_processes_left_in_the_background_are_stopped(self, program, work_dir):
+        script = "(while true; do echo x >> alive; sleep 0.05; done) &\nwhile [ ! -f alive ]; do sleep 0.01; done"
+        assert self.run(program(script), work_dir).exit_code == 0
+        time.sleep(0.1)
+        size = (work_dir / "alive").stat().st_size
+        time.sleep(0.3)
+        assert (work_dir / "alive").stat().st_size == size
 
     @pytest.mark.parametrize("trap", ["", "trap '' TERM\n"], ids=["terminated", "killed"])
     def test_timeout_stops_the_started_processes(self, program, work_dir, monkeypatch, trap):

@@ -101,6 +101,11 @@ def handle_errors(
         # The next test files are not run either
         logging.error("Interrupted")
         raise Interrupted(128 + signal.SIGINT) from None
+    except BrokenPipeError:
+        # Nobody reads the output any more, e.g. that of 'head', so Python must not write the rest of it when it ends
+        with open(os.devnull, "w") as null:  # noqa: PTH123
+            os.dup2(null.fileno(), sys.stdout.fileno())
+        raise Interrupted(128 + signal.SIGPIPE) from None
     except (Exception, SystemExit) as e:
         # Nothing should exit by itself, e.g. a match handler, as the command could then succeed
         message = f"internal error: {'unexpected exit with code ' if isinstance(e, SystemExit) else ''}{e}"

@@ -6,10 +6,13 @@ The actual value extraction and comparison live in dedicated modules.
 New match types can be added by registering a handler function via ``register_match_handler()``.
 """
 
+import errno
 import inspect
 import logging
 import math
+import os
 import re
+import stat
 import sys
 from collections import ChainMap
 from collections.abc import Callable, Collection, Iterator
@@ -217,6 +220,20 @@ def _cannot_read(name: str, error: OSError, reference_key: str) -> ExtractionErr
     return ExtractionError(f"'{name}' cannot be read: {error.strerror}", reference_key)
 
 
+def _status(path: Path, name: str, reference_key: str, follow_symlinks: bool = True) -> os.stat_result | None:
+    """Return the status of the file called *name*, or None if there is none.
+
+    Raises:
+        ExtractionError: If it is not known whether there is one, e.g. without the permission to read the directory
+    """
+    try:
+        return path.stat(follow_symlinks=follow_symlinks)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as e:
+        raise _cannot_read(name, e, reference_key) from e
+
+
 def handle_directory_matches(work_dir: Path, params: ChainMap[str, Any]) -> tuple[str, str]:
     """Handle directory-based matches.
 
@@ -241,14 +258,15 @@ def handle_directory_matches(work_dir: Path, params: ChainMap[str, Any]) -> tupl
     if "file_is_present" in params:
         filename = params["file_is_present"]
         # A file inside a missing directory is not present either
-        if not (dirpath / filename).is_file():
+        status = _status(dirpath / filename, f"{directory}/{filename}", "file_is_present")
+        if status is None or not stat.S_ISREG(status.st_mode):
             raise ExtractionError(f"'{filename}' not found in '{directory}'", "file_is_present")
         return filename, "file_is_present"
 
     if "file_is_missing" in params:
         filename = params["file_is_missing"]
         # A broken link is there too
-        if (dirpath / filename).exists() or (dirpath / filename).is_symlink():
+        if _status(dirpath / filename, f"{directory}/{filename}", "file_is_missing", follow_symlinks=False):
             raise ExtractionError(f"'{filename}' found in '{directory}'", "file_is_missing")
         return filename, "file_is_missing"
 
@@ -421,8 +439,13 @@ def _read_lines(path: Path, errors: str = "replace") -> list[str]:
     Args:
         path: File to read
         errors: What to do with the bytes that are not valid UTF-8, as for :func:`open`
+
+    Raises:
+        OSError: If the file cannot be read, or is not a regular one: reading a named pipe could wait for ever
     """
     status = path.stat()
+    if not stat.S_ISREG(status.st_mode):
+        raise OSError(errno.EINVAL, "not a regular file")
     return _read_version(path, errors, status.st_ino, status.st_ctime_ns, status.st_size)
 
 

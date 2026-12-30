@@ -114,6 +114,12 @@ class TestHandleDirectoryMatches:
         with pytest.raises(ExtractionError, match=f"'missing.txt' not found in '{directory}'"):
             handle_directory_matches(work_dir, params)
 
+    @pytest.mark.parametrize("key", ["file_is_present", "file_is_missing"])
+    def test_file_that_cannot_be_examined(self, work_dir, key):
+        """It is not known whether the file is there, so neither of the matches can pass."""
+        with pytest.raises(ExtractionError, match="cannot be read: File name too long"):
+            handle_directory_matches(work_dir, ChainMap({"directory": "output", key: "a" * 5000}))
+
     def test_count_files(self, work_dir):
         params = ChainMap({"directory": "output", "count_files": 2})
         assert handle_directory_matches(work_dir, params) == ("2", "count_files")

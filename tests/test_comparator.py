@@ -62,6 +62,11 @@ class TestGetPrecision:
     def test_precision(self, value, precision):
         assert get_precision(value) == pytest.approx(precision, rel=1e-12)
 
+    @pytest.mark.parametrize("exponent", [-300, -23, 22, 23, 300])
+    def test_powers_of_ten_are_exact(self, exponent):
+        """10.0**23 is 1.0000000000000001e+23, so a tolerance of 1e23 would be too small."""
+        assert get_precision(f"2E{exponent:+}") == float(f"1e{exponent}")
+
 
 # ---------------------------------------------------------------------------
 # compare

@@ -362,6 +362,7 @@ examples, which are run as doctests.
    `error`. The process leads a new session, so that `_stop_group` can stop all the processes it started after a timeout
    or an interruption, including the signals that `cli_common` turns into `Interrupted`, a `SystemExit`: they get
    `SIGTERM`, which MPI launchers use to stop their own processes, then `SIGKILL`.
+   When the executable ends by itself, those that it left in the background only get `SIGKILL`.
 
 For `stdin` mode, the input file is passed as `stdin`, which is `/dev/null` in the other modes. In every mode, the
 copied input file is then deleted from the working directory, so that it is not mistaken for an output by the matches
@@ -446,9 +447,12 @@ YAML, keyed by `test_file_path` without a leading `./`, and appends it to `repor
     "ExpectedFailure": ...,
     "Execution": "pass" | "fail",
     "Elapsed time": float,
-    "Matches": { ... }
+    "reason": ...,          # only if the execution failed
+    "Matches": { ... }      # only if it did not
 }
 ```
+
+`build_skipped_entry` gives the entry of an input that did not run.
 
 `build_match_entry(result)` constructs one entry per match with:
 

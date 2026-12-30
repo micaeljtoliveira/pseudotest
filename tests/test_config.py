@@ -175,6 +175,43 @@ class TestSave:
         assert error.value.exit_code == ExitCode.RUNTIME
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        b"Name: t\nArguments: [007, -007, +5, -0, 0x1F, +0x1f, 0xaB, +1_0, 0o17, 0b11, &a +12, *a, &b 3, 12]\n",
+        b"Name: t\r\nx-text: |\r\n  a\r\n  b\r\n",
+        b"\xef\xbb\xbf# title\n---\nName: t\n",
+        b"Name: t\n...\n# after the end\n",
+        b"Name: t\n... # end",
+        b"Name: t\n# before\n\n...\n# after\n",
+        b"Name: t\nx-a: |+\n  a\n\n",
+        b"Name: t\nx-a: |+\n  a\n\n...\n",
+        b"Name: t\nx-a:\n- |\n  a\n\n  # text\n...\n",
+    ],
+    ids=[
+        *("integers", "CRLF", "byte order mark", "end", "end without newline"),
+        *("comments around the end", "text without end", "text with end", "text like a comment"),
+    ],
+)
+def test_bytes_kept(tmp_path, text):
+    file = tmp_path / "test.yaml"
+    file.write_bytes(text)
+    config = TestConfig()
+    config.load(file)
+    assert config.changes(file) == ""
+    config.save(file)
+    assert file.read_bytes() == text
+
+
+def test_mixed_line_endings(tmp_path):
+    """They are not kept, which the preview shows."""
+    file = tmp_path / "test.yaml"
+    file.write_bytes(b"Name: t\r\nLabels: [a]\n")
+    config = TestConfig()
+    config.load(file)
+    assert "-Name: t\r\n+Name: t\n" in config.changes(file)
+
+
 def test_text_of_the_integers(tmp_path):
     """The arguments of the executable are passed as they are written."""
     file = tmp_path / "test.yaml"

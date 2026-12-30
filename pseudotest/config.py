@@ -15,7 +15,7 @@ from typing import Any
 from ruamel.yaml import YAML, RoundTripConstructor, RoundTripRepresenter
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from ruamel.yaml.scalarfloat import ScalarFloat
-from ruamel.yaml.scalarint import ScalarInt
+from ruamel.yaml.scalarint import BinaryInt, HexCapsInt, HexInt, OctalInt, ScalarInt
 
 from pseudotest.exceptions import CliError, NoInputError, UsageError
 from pseudotest.schema import INPUT_KEYS, TOP_LEVEL_KEYS, check_keys
@@ -48,10 +48,17 @@ class _Representer(RoundTripRepresenter):
         """Return the node of a number"""
         return self.represent_scalar("tag:yaml.org,2002:float", number.text, anchor=number.yaml_anchor(any=True))
 
+    def represent_integer(self, number: Any) -> Any:
+        """Return the node of an integer, which only has a text if Python writes it in another way"""
+        text = getattr(number, "text", str(int(number)))
+        return self.represent_scalar("tag:yaml.org,2002:int", text, anchor=number.yaml_anchor(any=True))
+
 
 _Constructor.add_constructor("tag:yaml.org,2002:float", _Constructor.construct_number)
 _Constructor.add_constructor("tag:yaml.org,2002:int", _Constructor.construct_integer)
 _Representer.add_representer(ScalarFloat, _Representer.represent_number)
+for _integer_type in (ScalarInt, BinaryInt, OctalInt, HexInt, HexCapsInt):
+    _Representer.add_representer(_integer_type, _Representer.represent_integer)
 
 
 def _make_yaml() -> YAML:
@@ -76,19 +83,27 @@ def load_yaml(file: Path, description: str) -> tuple[str, Any]:
         description: What the file is, for the error messages
 
     Returns:
-        The text of the file and its content
+        The text of the file, with its line endings, and its content
 
     Raises:
         UsageError: If the file is missing or is not valid YAML
     """
-    if not file.is_file():
-        raise UsageError(f"{description.capitalize()} not found: {file}")
     try:
-        text = file.read_text(encoding="utf-8")
+        if not file.is_file():
+            raise UsageError(f"{description.capitalize()} not found: {file}")
+        with file.open(encoding="utf-8", newline="") as f:
+            text = f.read()
         # With a reader of its own, as the version given by a %YAML line would apply to everything read or written later
-        return text, _make_yaml().load(text)
+        return text, _make_yaml().load(_with_newlines(text))
+    except UsageError:
+        raise
     except Exception as e:
         raise UsageError(f"Failed to load {description} {file}: {e}") from e
+
+
+def _with_newlines(text: str) -> str:
+    """Return a text whose lines end with a newline, as those that Python reads by default"""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def broadcast_params(params: ChainMap[str, Any]) -> list[ChainMap[str, Any]]:
@@ -265,7 +280,11 @@ class TestConfig:
 
     def changes(self, file: Path) -> str:
         """Return the differences between the loaded file and what :meth:`save` would write to *file*"""
-        return text_changes(file, self._text, self._dump())
+        old, new = self._text, self._dump()
+        # The endings that do not change would only make the differences harder to read
+        return (
+            text_changes(file, *map(_with_newlines, (old, new))) if self._has_crlf() else text_changes(file, old, new)
+        )
 
     def _dump(self) -> str:
         """Return the text of the configuration"""
@@ -280,12 +299,22 @@ class TestConfig:
 
         out = io.StringIO()
         writer.dump(self.data, out)
-        start, text = _document_start(self._text), out.getvalue()
+        loaded, text = _with_newlines(self._text), out.getvalue()
+        byte_order_mark = "\ufeff" if loaded.startswith("\ufeff") else ""
+        start = _document_start(loaded.removeprefix(byte_order_mark))
         # A comment after the dashes is kept, but on its own line
         comment = start.rpartition("---")[2].strip()
         if comment and text.lstrip().startswith(comment):
             text = text.partition("\n")[2]
-        return start + text
+        # ruamel.yaml writes an end after some texts, which would be a second one
+        text = byte_order_mark + start + re.sub(r"^\.\.\.\n\Z", "", text, flags=re.MULTILINE)
+        comments, end = _document_end(loaded)
+        text += end if text.endswith(f"\n{comments}") else comments + end
+        return text.replace("\n", "\r\n") if self._has_crlf() else text
+
+    def _has_crlf(self) -> bool:
+        """Whether all the lines of the loaded file end with CRLF. A file with several line endings gets newlines."""
+        return "\r\n" in self._text and not re.search(r"\r(?!\n)|(?<!\r)\n", self._text)
 
 
 def text_changes(file: Path, old: str, new: str) -> str:
@@ -385,6 +414,15 @@ def _document_start(text: str) -> str:
     """Return the ``---`` line at the start of a YAML file and what is above it, which ruamel.yaml drops"""
     found = re.match(r"(?:[ \t]*(?:#.*)?\n|%.*\n)*---[ \t]*(?:#.*)?\n", text)
     return found.group() if found else ""
+
+
+def _document_end(text: str) -> tuple[str, str]:
+    """Return the comments above the ``...`` line at the end of a YAML file, and this line with what is below it
+
+    ruamel.yaml drops both, but the lines that look like comments can be the end of a text, which it writes.
+    """
+    found = re.search(r"^((?:[ \t]*(?:#.*)?\n)*)(\.\.\.(?:[ \t].*)?$)", text, re.MULTILINE)
+    return (found.group(1), text[found.start(2) :]) if found else ("", "")
 
 
 def _key_column(mapping: CommentedMap, key: Any) -> int | None:

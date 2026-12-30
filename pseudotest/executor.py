@@ -126,6 +126,8 @@ class PreparedFiles:
                 self.add(f"{name}/{child.name}", child, (*parents, path))
         elif source.is_file():
             self._check_name(name, source, self.sources | self.directories)
+            if not os.access(source, os.R_OK):
+                raise UsageError(f"Cannot read {source}: Permission denied")
             self.sources[name] = source
         else:
             raise UsageError(f"Extra file is a broken link or not a regular file: {source}")
@@ -143,8 +145,8 @@ class PreparedFiles:
 def working_directory(preserve: bool, console: Console) -> Iterator[Path]:
     """Create a temporary working directory, and remove it at the end unless it must be preserved."""
     path = Path(tempfile.mkdtemp(prefix="pseudotest_"))
-    (console.show if preserve else console.info)(f"Using workdir: {path}")
     try:
+        (console.show if preserve else console.info)(f"Using workdir: {path}")
         yield path
     finally:
         if preserve:
@@ -157,6 +159,17 @@ def make_writable(directory: Path) -> None:
     """Give its owner all the permissions on a directory of outputs, as the program can remove them."""
     with suppress(OSError):
         directory.chmod(directory.stat().st_mode | stat.S_IRWXU)
+
+
+def make_readable(directory: Path) -> None:
+    """Give its owner the permission to read the contents of a directory of outputs, as the program can remove it."""
+    for parent, directories, files in os.walk(directory):
+        # The walk enters the directories after this loop has made them accessible
+        for path in (Path(parent, name) for name in (*directories, *files)):
+            permissions = stat.S_IRUSR | stat.S_IXUSR if path.name in directories else stat.S_IRUSR
+            if not path.is_symlink() and not os.access(path, permissions >> 6):
+                with suppress(OSError):
+                    path.chmod(path.stat().st_mode | permissions)
 
 
 def read_streams(work_dir: Path) -> dict[str, str | None]:
@@ -271,15 +284,20 @@ class TestExecutor:
         See :meth:`execute` for the other arguments.
 
         Raises:
-            UsageError: If the executable, the input file or an extra file is missing, or two files have the same name
+            UsageError: If the executable, the input file or an extra file is missing or cannot be read, or two files
+                have the same name
         """
         _executable_name(input_config, input_name)
-        for exec_path in exec_paths:
-            self._resolve_executable(input_config, input_name, exec_path)
         input_file = _input_file(input_config, input_name)
-        if input_file and not (test_dir / input_file).is_file():
-            raise UsageError(f"Input file not found: {test_dir / input_file}")
-        _find_files(input_file, test_dir, input_config.get("ExtraFiles", []), _copy_name(input_config, input_name))
+        try:
+            for exec_path in exec_paths:
+                self._resolve_executable(input_config, input_name, exec_path)
+            if input_file and not (test_dir / input_file).is_file():
+                raise UsageError(f"Input file not found: {test_dir / input_file}")
+            _find_files(input_file, test_dir, input_config.get("ExtraFiles", []), _copy_name(input_config, input_name))
+        except OSError as e:
+            # E.g. in a directory without permissions, or with a name that is too long
+            raise UsageError(f"Cannot read {e.filename}: {e.strerror}") from e
 
     # --------------------------------------------------------------------- #
     # Private helpers
@@ -404,8 +422,7 @@ class TestExecutor:
                     result.error = f"timed out after {timeout:.10g} s"
                 finally:
                     # Also when the run is interrupted from the keyboard
-                    if process.returncode is None:
-                        _stop_group(process)
+                    _stop_group(process)
         except OSError as e:
             result.error = f"failed to run: {e}"
 
@@ -496,9 +513,18 @@ def _signals_postponed() -> Iterator[Callable[[], None]]:
 
 
 def _stop_group(process: subprocess.Popen[bytes]) -> None:
-    """Stop *process* and the processes it started, which are in its group."""
-    for signal_number in (signal.SIGTERM, signal.SIGKILL):
-        with suppress(ProcessLookupError, PermissionError):
-            os.killpg(process.pid, signal_number)
-        with suppress(subprocess.TimeoutExpired):
-            process.wait(_GRACE_PERIOD)
+    """Stop *process*, unless it has ended, and the processes that it started, which are in its group."""
+    try:
+        if process.returncode is None:
+            _signal_group(process, signal.SIGTERM)
+    finally:
+        # Also when the wait is interrupted, and for the processes left in the background
+        _signal_group(process, signal.SIGKILL)
+
+
+def _signal_group(process: subprocess.Popen[bytes], signal_number: signal.Signals) -> None:
+    """Send a signal to the group of *process*, and give it some time to end."""
+    with suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, signal_number)
+    with suppress(subprocess.TimeoutExpired):
+        process.wait(_GRACE_PERIOD)

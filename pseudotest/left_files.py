@@ -1,5 +1,6 @@
 """Files that an input finds in the working directory, and which are only its outputs if it changes them."""
 
+import stat
 import time
 from pathlib import Path
 
@@ -7,6 +8,15 @@ _SECOND = 1_000_000_000
 # Time during which two changes of a file can have the same date, in nanoseconds: Linux updates its clock at least every
 # 10 ms, but some file systems only store seconds
 _CLOCK_RESOLUTION = _SECOND // 100
+
+
+def _identity(path: Path) -> tuple[tuple[int, int], int] | None:
+    """Return the inode of a file and the date of its last change, or None if it is not a file or cannot be examined."""
+    try:
+        status = path.stat()
+    except OSError:
+        return None
+    return ((status.st_dev, status.st_ino), status.st_ctime_ns) if stat.S_ISREG(status.st_mode) else None
 
 
 class LeftFiles:
@@ -21,11 +31,8 @@ class LeftFiles:
     """
 
     def __init__(self, work_dir: Path, ignored: Path | None = None):
-        self._files = {}
-        for path in work_dir.rglob("*"):
-            if path != ignored and path.is_file():
-                status = path.stat()
-                self._files[status.st_dev, status.st_ino] = status.st_ctime_ns
+        found = (_identity(path) for path in work_dir.rglob("*") if path != ignored)
+        self._files = dict(filter(None, found))
         dates = self._files.values()
         resolution = _CLOCK_RESOLUTION if any(date % _SECOND for date in dates) else _SECOND
         # A change made just after the last one could have the same date
@@ -33,10 +40,8 @@ class LeftFiles:
             time.sleep(2 * resolution / _SECOND)
 
     def __contains__(self, path: Path) -> bool:
-        if not path.is_file():
-            return False
-        status = path.stat()
-        return self._files.get((status.st_dev, status.st_ino)) == status.st_ctime_ns
+        identity = _identity(path)
+        return identity is not None and self._files.get(identity[0]) == identity[1]
 
     def __bool__(self) -> bool:
         return bool(self._files)

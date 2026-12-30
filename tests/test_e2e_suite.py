@@ -2,7 +2,9 @@
 
 import logging
 import re
+import shutil
 import signal
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from collections import ChainMap
@@ -12,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+import pseudotest
 from pseudotest import PseudoTestRunner, UsageError, main, update_main
 from pseudotest.exceptions import ExitCode
 from pseudotest.matchers import match, register_match_handler, reserved_keys
@@ -176,6 +179,8 @@ class TestSeveralFiles:
             args = ["-R", "--report"] if command is update_main else ["-r"]
             args += [str(ws.report), "--junit", str(junit), "-D", str(ws.bin), "-j", jobs]
             self.files(ws)
+            # An error that is only found when the test runs, as pseudotest-update checks the top level of all the files
+            ws.config("Name: Invalid\nInputs: {input.txt: {Matchs: {}}}\n", "invalid.yaml")
             result = ws._call(command, [*files, *args])
             assert result.rc == ExitCode.USAGE
             updated = [Path(file).read_text() for file in files]
@@ -184,6 +189,29 @@ class TestSeveralFiles:
             assert ("-42.5" in updated[1]) == (command is update_main)
             ws.report.unlink()
         assert outcomes[0] == outcomes[1]
+
+    @pytest.mark.parametrize("argument", ["60", "report.yaml"])
+    def test_nothing_is_updated_if_an_argument_is_not_a_test_file(self, ws, argument, monkeypatch):
+        """The options -t and -r of pseudotest have a value, which could be given to pseudotest-update by mistake."""
+        ws.mock()
+        monkeypatch.chdir(ws.root)
+        ws.config("bad.yaml: {Name: Bad}\n", "report.yaml")
+        bad = Path(self.files(ws)[1])
+        text = bad.read_text()
+        result = ws._call(update_main, ["-D", str(ws.bin), "-r", argument, str(bad)])
+        assert (result.rc, result.out, argument in result.log) == (ExitCode.USAGE, "", True)
+        assert bad.read_text() == text
+
+    def test_workers_use_the_same_package(self, ws):
+        """A source tree is not always the installed version."""
+        source = ws.root / "source"
+        shutil.copytree(Path(pseudotest.__file__).parent, source / "pseudotest")
+        ws.config("import pseudotest\n\nprint(pseudotest.__file__)\n", "plugin.py")
+        text = "Name: T\nPlugins: [plugin.py]\nExecutable: mock.py\nInputs: {input.txt: }\n"
+        files = [ws.config(text, name) for name in ("a.yaml", "b.yaml")]
+        command = [sys.executable, "-m", "pseudotest", *files, "-D", ws.bin, "--check", "-j", "2"]
+        output = subprocess.run(command, cwd=source, capture_output=True, text=True, check=True).stdout
+        assert output.count(str(source / "pseudotest")) == 2
 
     def test_updated_file_needs_a_single_test_file(self, ws, capsys):
         for files in (self.files(ws), [str(ws.root)]):

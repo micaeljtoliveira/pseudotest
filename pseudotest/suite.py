@@ -17,7 +17,7 @@ from pathlib import Path
 
 from pseudotest.build_comparator import ComparisonSummary
 from pseudotest.cli_common import handle_errors, setup_logging
-from pseudotest.config import check_writable, find_test_files, write_file
+from pseudotest.config import TestConfig, check_writable, find_test_files, write_file
 from pseudotest.exceptions import ExitCode, NoInputError
 from pseudotest.formatting import Colors, Console
 from pseudotest.junit import TestFileResult, suite_xml, write_junit
@@ -27,12 +27,16 @@ from pseudotest.workers import run_commands
 # Function running a test file with the options of the command line. It must be defined at the top level of a module.
 FileRunner = Callable[[str, argparse.Namespace, Colors], RunSummary | ComparisonSummary]
 
-# Program of the processes that run a test file each. The current directory is not searched for modules (-P).
+# Program of the processes that run a test file each. The current directory is not searched for modules (-P), but the
+# package must be the one that is running, e.g. in a source tree that is not the installed version.
 _WORKER = [
     sys.executable,
     "-P",
     "-c",
-    "import sys; from pseudotest.suite import run_worker; run_worker(*sys.argv[1:])",
+    "import sys; root = sys.argv.pop(1); root in sys.path or sys.path.insert(0, root); "
+    "from pseudotest.suite import run_worker; run_worker(*sys.argv[1:])",
+    # As it is in sys.path, i.e. with its symbolic links
+    str(Path(__file__).absolute().parents[1]),
 ]
 
 
@@ -142,9 +146,12 @@ def _print_summary(results: list[TestFileResult], console: Console) -> None:
     write(f"Failed test files : {failed:-5}", 1)
 
 
-def _run_files(run_test: FileRunner, args: argparse.Namespace) -> int:
+def _run_files(run_test: FileRunner, args: argparse.Namespace, check_first: bool) -> int:
     """Run all the test files, and return the exit code of the command."""
     test_files = find_test_files(args.test_files)
+    for path in args.test_files if check_first and len(args.test_files) > 1 else []:
+        if not Path(path).is_dir():
+            TestConfig().load(Path(path))
     for file in (args.report, args.junit):
         if file:
             # The results of a long run would otherwise be lost
@@ -164,15 +171,24 @@ def _run_files(run_test: FileRunner, args: argparse.Namespace) -> int:
     return max(result.exit_code for result in results)
 
 
-def run_suite(run_test: FileRunner, args: argparse.Namespace) -> int:
+def run_suite(run_test: FileRunner, args: argparse.Namespace, check_first: bool = False) -> int:
     """Run the test files given on the command line.
 
     Args:
         run_test: Function running a test file
         args: Command-line arguments, as added by :func:`~pseudotest.cli_common.add_common_arguments`
+        check_first: Whether to run nothing if one of the arguments is not a test file
 
     Returns:
         Exit code for the process
     """
     setup_logging(args.verbose)
-    return handle_errors(lambda: _run_files(run_test, args), args.verbose)
+
+    def run() -> int:
+        exit_code = _run_files(run_test, args, check_first)
+        if sys.stdout is not None:
+            # A closed pipe is found here, and not when Python ends
+            sys.stdout.flush()
+        return exit_code
+
+    return handle_errors(run, args.verbose)

@@ -98,7 +98,7 @@ def find_table_difference(
         field: The only field to compare, 1-based or from the last one when negative, or None to compare all of them
         tolerance: Absolute tolerance
         relative: Tolerance relative to each reference value
-        field_tolerances: Absolute tolerances of some fields, numbered like *field*, instead of *tolerance*
+        field_tolerances: Absolute tolerances of some fields, numbered like *field*, instead of the two others
         table_format: Which lines of the two files are not compared
 
     Returns:
@@ -126,8 +126,9 @@ def find_table_difference(
         for number, value, expected in _values(row, reference_row, field):
             # Most values are the same, and comparing numbers is slow
             if value != expected:
-                own_tolerance = tolerances.get(number, tolerances.get(number - 1 - len(row.fields), tolerance))
-                problems.check(row.line, number, value, expected, own_tolerance, relative)
+                key = next((key for key in (number, number - 1 - len(row.fields)) if key in tolerances), None)
+                own = (tolerance, relative) if key is None else (tolerances[key], None)
+                problems.check(row.line, number, value, expected, *own)
     return problems.description() if problems.count else None
 
 

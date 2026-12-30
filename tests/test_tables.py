@@ -81,7 +81,13 @@ def test_different_invalid_characters(ws):
         (["0.0 1.5", "1.0 2.0", "2.0 4.0"], {"field_tolerances": {2: 0.5}, "tolerance": 0.1}, None),
         (["0.0 1.5", "1.0 2.0", "2.0 4.0"], {"field_tolerances": {-1: 0.5}}, None),
         (["0.0 1.5", "1.0 2.0", "2.0 4.0"], {"field_tolerances": {1: 0.5}}, "field 2: 1.5 instead of 1.00"),
-        (["0.0 1.5", "1.0 2.0", "2.0 4.0"], {"field_tolerances": {1: 0, 2: 0.1}, "relative": 0.5}, None),
+        (["0.0 1.5", "1.0 2.0", "2.0 4.0"], {"field_tolerances": {1: 0.5}, "relative": 0.5}, None),
+        # Another tolerance does not make up for that of the field
+        (
+            ["0.0 1.5", "1.0 2.0", "2.0 4.0"],
+            {"field_tolerances": {2: 0}, "relative": 0.5},
+            "field 2: 1.5 instead of 1.00",
+        ),
         (REFERENCE, {"field_tolerances": {-3: 0.5}}, "No line has the field -3 of 'field_tol'"),
     ],
 )
