@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from pseudotest.comparator import is_boolean
-from pseudotest.exceptions import UsageError
+from pseudotest.exceptions import CliError, UsageError
 from pseudotest.formatting import Console
 from pseudotest.left_files import LeftFiles
 
@@ -188,14 +188,62 @@ def read_streams(work_dir: Path) -> dict[str, str | None]:
     return streams
 
 
-def remove_directory(path: Path) -> None:
-    """Remove a directory of outputs, even if the program made some of its subdirectories read-only."""
+def _make_all_writable(path: Path) -> None:
+    """Give its owner all the permissions on a directory of outputs and on its subdirectories."""
     make_writable(path)
     # The walk enters the directories after this loop has made them accessible
     for parent, names, _ in os.walk(path):
         for directory in (Path(parent, name) for name in names):
             if not directory.is_symlink():
                 make_writable(directory)
+
+
+class FailedDirectory:
+    """Place where the working directory of a test file is kept if it fails.
+
+    Args:
+        root: Directory given on the command line
+        test_file: Test file, whose path is that of the place in *root*
+
+    Raises:
+        CliError: If the working directory could not be moved there
+    """
+
+    def __init__(self, root: Path, test_file: Path):
+        path = test_file.absolute()
+        if test_file.is_absolute() and not path.is_relative_to(Path.cwd()):
+            path = path.relative_to(path.anchor)
+        elif test_file.is_absolute():
+            path = path.relative_to(Path.cwd())
+        else:
+            path = test_file
+        # Two test files cannot have the same place, nor one outside the directory
+        self.path = root.joinpath(*("__" if part == ".." else part for part in path.parts))
+        existing = next(parent for parent in (self.path, *self.path.absolute().parents) if os.path.lexists(parent))
+        if existing.is_symlink() and existing == self.path or not existing.is_dir():
+            raise CliError(f"Cannot write {self.path}: {existing} is not a directory")
+        if not os.access(existing, os.W_OK):
+            raise CliError(f"Cannot write {self.path}: Permission denied")
+
+    def keep(self, work_dir: Path, console: Console) -> None:
+        """Move the working directory, replacing that of an earlier run."""
+        # They can be moved to another file system, i.e. copied and removed
+        make_readable(work_dir)
+        _make_all_writable(work_dir)
+        if self.path.exists():
+            remove_directory(self.path)
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(work_dir, self.path)
+        except OSError as e:
+            logging.warning(f"Cannot keep all the files of the working directory in {self.path}: {e}")
+        else:
+            console.show(f"Working directory of the failure: {self.path}")
+
+
+def remove_directory(path: Path) -> None:
+    """Remove a directory of outputs, even if the program made some of its subdirectories read-only."""
+    _make_all_writable(path)
     shutil.rmtree(path, ignore_errors=True)
     if path.exists():
         logging.warning(f"Cannot remove the directory {path}")

@@ -131,6 +131,9 @@ Other changes:
 - `--list` lists the selected inputs, `--exclude-label` leaves out some test files, `--failed REPORT` the inputs that
   passed according to a report, and `-x/--fail-fast` stops at the first failure. ([#94])
 - `pseudotest-update --match` only updates the matches or the groups with some names. ([#99])
+- `pseudotest --tolerance-factor` multiplies all the tolerances, e.g. for a build in single precision. ([#92])
+- `--max-processors` limits the number of processors used by the test files that run at the same time. ([#93])
+- `--preserve-failed DIR` moves the working directories of the failures to `DIR`. ([#95])
 - `--durations N` lists the slowest inputs. ([#100])
 - `UsageError` can be imported from `pseudotest`. ([#30])
 - The package has type annotations that type checkers can use. ([#31])
@@ -404,7 +407,10 @@ First release:
 [#87]: https://github.com/micaeljtoliveira/pseudotest/issues/87
 [#88]: https://github.com/micaeljtoliveira/pseudotest/issues/88
 [#89]: https://github.com/micaeljtoliveira/pseudotest/issues/89
+[#92]: https://github.com/micaeljtoliveira/pseudotest/issues/92
+[#93]: https://github.com/micaeljtoliveira/pseudotest/issues/93
 [#94]: https://github.com/micaeljtoliveira/pseudotest/issues/94
+[#95]: https://github.com/micaeljtoliveira/pseudotest/issues/95
 [#99]: https://github.com/micaeljtoliveira/pseudotest/issues/99
 [#100]: https://github.com/micaeljtoliveira/pseudotest/issues/100
 

@@ -15,7 +15,7 @@ import re
 import stat
 import sys
 from collections import ChainMap
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
@@ -35,6 +35,7 @@ from pseudotest.comparator import (
     is_number,
     parse_decimal,
     parse_number,
+    scale,
 )
 from pseudotest.exceptions import CliError, ExtractionError, Interrupted, UsageError
 from pseudotest.left_files import LeftFiles
@@ -664,12 +665,21 @@ def _calculated_text(value: Any) -> str:
     return value if isinstance(value, str) else str(value)
 
 
+def _scaled_tolerances(params: Mapping[str, Any], factor: float) -> dict[str, Any]:
+    """Return the tolerances of a match multiplied by a factor."""
+    scaled: dict[str, Any] = {key: scale(params[key], factor) for key in ("tol", "rtol") if params.get(key)}
+    if "field_tol" in params:
+        scaled["field_tol"] = {field: scale(tolerance, factor) for field, tolerance in params["field_tol"].items()}
+    return scaled
+
+
 def match(
     name: str,
     params: ChainMap[str, Any],
     work_dir: Path,
     left_files: LeftFiles | None = None,
     test_dir: Path = Path(),
+    tolerance_factor: float = 1,
 ) -> MatchResult:
     """Evaluate a match: extract its value and compare it against its reference.
 
@@ -679,6 +689,7 @@ def match(
         work_dir: Working directory containing the target files
         left_files: Files that were in the working directory before the input ran
         test_dir: Directory of the test file, containing the reference files
+        tolerance_factor: Factor multiplying the tolerances
 
     Returns:
         The result of the match, which failed when no value could be extracted.
@@ -687,6 +698,7 @@ def match(
         UsageError: If no handler accepts the parameters
     """
     match_type = find_match_type(name, params)
+    scaled = params if tolerance_factor == 1 else params.new_child(_scaled_tolerances(params, tolerance_factor))
     handler = partial(match_type.handler, test_dir=test_dir) if match_type.needs_test_dir else match_type.handler
     try:
         if left_files and is_left_over(params, work_dir, left_files):
@@ -695,7 +707,7 @@ def match(
                 "use 'from_previous: true' if this is intended"
             )
         # The parameters are used again for the other inputs, and a registered handler could change them
-        own_params = params if match_type.module is None else params.new_child()
+        own_params = scaled if match_type.module is None else scaled.new_child()
         calculated, reference_key = handler(work_dir, own_params)
         reference_value = params[reference_key]
     except ExtractionError as e:
@@ -710,7 +722,7 @@ def match(
         return _failed_match(name, params, reason)
 
     calculated_value = _calculated_text(calculated)
-    tolerance = absolute_tolerance(params.get("tol"), params.get("rtol"), reference_value)
+    tolerance = absolute_tolerance(scaled.get("tol"), scaled.get("rtol"), reference_value)
     comparison = compare(calculated_value, reference_value, tolerance)
     return MatchResult(
         name,

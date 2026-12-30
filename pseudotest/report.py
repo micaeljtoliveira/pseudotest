@@ -87,6 +87,7 @@ class ReportWriter:
         test_config_data: dict[str, Any],
         report_inputs: dict[str, Any],
         enabled: bool | None = None,
+        tolerance_factor: float = 1,
     ) -> None:
         """Serialise the full report to *report_file*.
 
@@ -96,6 +97,7 @@ class ReportWriter:
             test_config_data: Parsed top-level test configuration dict.
             report_inputs: Per-input result dicts keyed by input filename.
             enabled: Whether the test is enabled (default: as in its configuration).
+            tolerance_factor: Factor that multiplied the tolerances, which is only written if it is not 1.
         """
         test_file_key = test_file_path.removeprefix("./")
         report = {
@@ -103,6 +105,7 @@ class ReportWriter:
                 "Name": test_config_data["Name"],
                 "Enabled": test_config_data.get("Enabled", True) if enabled is None else enabled,
                 "Executable": test_config_data.get("Executable", ""),
+                **({} if tolerance_factor == 1 else {"Tolerance factor": tolerance_factor}),
                 "Inputs": report_inputs,
             }
         }

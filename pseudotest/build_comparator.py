@@ -18,6 +18,7 @@ from pseudotest.config import TestConfig
 from pseudotest.exceptions import ExitCode, UsageError
 from pseudotest.executor import (
     STREAMS,
+    FailedDirectory,
     TestExecutor,
     is_expected_exit,
     make_readable,
@@ -346,6 +347,7 @@ class BuildComparator:
         labels: Sequence[str] = (),
         excluded_labels: Sequence[str] = (),
         fail_fast: bool = False,
+        preserve_failed: str | None = None,
     ) -> ComparisonSummary:
         """Compare the two builds on every input of a test.
 
@@ -362,6 +364,7 @@ class BuildComparator:
             labels: Labels of which the test must have one to run (default: any test runs)
             excluded_labels: Labels that the test must not have to run
             fail_fast: Whether to skip the inputs that come after a failure
+            preserve_failed: Optional directory where the working directories are moved if the comparison fails
 
         Returns:
             The summary of the comparison, whose ``exit_code`` is the exit code of the command
@@ -372,6 +375,7 @@ class BuildComparator:
         self.streams = streams
         self._previous = {}
         self._source_digests = {}
+        failed_directory = FailedDirectory(Path(preserve_failed), Path(test_file_path)) if preserve_failed else None
         summary = ComparisonSummary(
             test_config.name, enabled=test_config.enabled, skip_reason=test_config.disabled_reason()
         )
@@ -385,6 +389,8 @@ class BuildComparator:
             names = select_inputs(test_config, selection, self.executor, builds.values())
             with working_directory(preserve_workdir, self.console) as root:
                 self._run_inputs(test_config, names, builds, root, timeout, summary, fail_fast)
+                if failed_directory and not summary.passed:
+                    failed_directory.keep(root, self.console)
             self._print_summary(summary)
         else:
             self.console.info(f"{summary.skip_reason}: skipping test")

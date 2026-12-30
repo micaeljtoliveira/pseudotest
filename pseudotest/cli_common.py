@@ -115,7 +115,7 @@ def handle_errors(
         return ExitCode.INTERNAL
 
 
-def _positive_number(text: str) -> float:
+def positive_number(text: str) -> float:
     """Return a positive number given on the command line, as an integer if possible."""
     try:
         value = float(text)
@@ -196,7 +196,7 @@ def add_common_arguments(
     """
     add_logging_arguments(parser)
     # Those that only some commands have
-    parser.set_defaults(failed=None, fail_fast=False, matches=[])
+    parser.set_defaults(failed=None, fail_fast=False, matches=[], tolerance_factor=1)
     parser.add_argument("test_files", nargs="+", metavar="test_file", help="YAML files describing the tests to run")
     parser.add_argument(
         "-i",
@@ -232,15 +232,21 @@ def add_common_arguments(
         )
     parser.add_argument("-p", "--preserve", action="store_true", help="Preserve working directory after test")
     parser.add_argument(
+        "--preserve-failed",
+        default=None,
+        metavar="DIR",
+        help="Move the working directories of the test files that fail to DIR, under the paths of the test files",
+    )
+    parser.add_argument(
         *timeout_flags,
         dest="timeout",
-        type=_positive_number,
+        type=positive_number,
         default=600,
         help="Execution timeout of each input without its own 'Timeout', in seconds (default: 600, i.e., 10 minutes)",
     )
     parser.add_argument(
         "--timeout-factor",
-        type=_positive_number,
+        type=positive_number,
         default=1,
         metavar="FACTOR",
         help="Multiply all the timeouts, including the 'Timeout' of the inputs, e.g. for a slow machine (default: 1)",
@@ -252,6 +258,13 @@ def add_common_arguments(
         default=1,
         metavar="N",
         help="Number of test files run at the same time, or 0 for one per available processor (default: 1)",
+    )
+    parser.add_argument(
+        "--max-processors",
+        type=_positive_integer,
+        default=None,
+        metavar="N",
+        help="With --jobs and MPIEXEC, only start a test file if its 'Processors' and those of the others fit in N",
     )
     parser.add_argument(
         *report_flags, dest="report", default=None, metavar="FILE", help="Append a YAML execution report to FILE"

@@ -39,6 +39,8 @@ class TestMain:
             passed_inputs=[],
             fail_fast=False,
             matches=[],
+            tolerance_factor=1,
+            preserve_failed=None,
         )
 
     def test_short_options(self):
@@ -68,6 +70,8 @@ class TestMain:
             passed_inputs=[],
             fail_fast=False,
             matches=[],
+            tolerance_factor=1,
+            preserve_failed=None,
         )
 
 

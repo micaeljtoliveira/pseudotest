@@ -188,6 +188,15 @@ class Comparison(NamedTuple):
     reason: str | None = None
 
 
+def scale(tolerance: float, factor: float) -> float:
+    """Return a tolerance multiplied by a factor, without the rounding errors of binary numbers.
+
+    >>> scale(0.1, 3)
+    0.3
+    """
+    return float(DECIMAL.multiply(Decimal(repr(float(tolerance))), Decimal(repr(float(factor)))))
+
+
 def absolute_tolerance(tolerance: float | None, relative: float | None, reference: Any) -> float | None:
     """Return the larger of an absolute tolerance and one relative to the *reference* value.
 

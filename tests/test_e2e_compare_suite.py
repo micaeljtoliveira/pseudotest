@@ -153,7 +153,7 @@ def test_directory_without_test_files(ws, suite):
 def test_one_job_per_available_processor(suite, monkeypatch, bound):
     """A batch system can bind the command to some of the processors, except on macOS."""
     jobs = []
-    monkeypatch.setattr(suite_module, "run_commands", lambda commands, number, on_end, is_last: jobs.append(number))
+    monkeypatch.setattr(suite_module, "run_commands", lambda commands, number, *options: jobs.append(number))
     monkeypatch.setattr(os, "cpu_count", lambda: 5)
     if bound:
         monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {2, 7}, raising=False)
@@ -212,6 +212,7 @@ def test_worker(ws, suite, tmp_path):
         "labels": [],
         "excluded_labels": [],
         "fail_fast": False,
+        "preserve_failed": None,
     }
     suite_module.run_worker(
         "pseudotest.cli_compare:compare_builds", path, json.dumps(options), "false", str(tmp_path / "outcome")

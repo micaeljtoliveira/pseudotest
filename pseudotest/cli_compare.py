@@ -27,6 +27,7 @@ def compare_builds(test_file: str, args: argparse.Namespace, colors: Colors) -> 
         labels=args.labels,
         excluded_labels=args.excluded_labels,
         fail_fast=args.fail_fast,
+        preserve_failed=args.preserve_failed,
     )
 
 

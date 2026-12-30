@@ -183,7 +183,8 @@ the match fail; `-vv` shows its traceback. An exception in the predicate is a us
 
 ```bash
 pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [--label LABEL] [--exclude-label LABEL]
-           [--failed REPORT] [-x] [--list | --check] [-p] [-t TIMEOUT] [--timeout-factor FACTOR] [-j N] [-r FILE]
+           [--failed REPORT] [-x] [--list | --check] [-p] [--preserve-failed DIR] [-t TIMEOUT]
+           [--timeout-factor FACTOR] [--tolerance-factor FACTOR] [-j N] [--max-processors N] [-r FILE]
            [--junit FILE] [--durations N] [-q] [--color WHEN] [-v | -vv]
 ```
 
@@ -200,9 +201,12 @@ pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [--label LABEL] [--exclude-l
 | `-x, --fail-fast` | off | After the first failure, skip the other inputs of the test file, and the other test files. With `--jobs`, the test files that are running go on to their end |
 | `--list` | off | Only list the selected inputs, under their test files, with the labels and the reasons why something is disabled. It cannot be used with `-r`, `--junit` or `--durations` |
 | `-p, --preserve` | off | Keep the working directory after the run |
+| `--preserve-failed DIR` | — | Move the working directory of each test file that fails to `DIR`, under the path of the test file, e.g. `DIR/tests/solver.yaml/`, in which each `..` becomes `__`. It replaces that of an earlier run, but the others in `DIR` stay. The inputs share this directory, so a later one can replace the files of a failure, unless `--fail-fast` is given |
 | `-t, --timeout TIMEOUT` | `600` | Timeout of each input without its own `Timeout`, in seconds: a positive number |
 | `--timeout-factor FACTOR` | `1` | Multiply all the timeouts by a positive number, including the `Timeout` of the inputs |
+| `--tolerance-factor FACTOR` | `1` | Multiply all the tolerances, `tol`, `rtol` and `field_tol`, by a positive number, e.g. for a build in single precision. The report has the `Tolerance factor`, and the tolerances of the test file |
 | `-j, --jobs N` | `1` | Number of test files run at the same time, or `0` for one per processor that the command can use. The messages and the reports are in the order of the test files |
+| `--max-processors N` | — | With `--jobs` and [`MPIEXEC`](#environment-variables), only start a test file when its processors and those of the test files that are running are at most `N`. Those of a test file are the largest `Processors` of its selected inputs. One that needs more than `N` runs alone. The test files start in their order |
 | `--check` | off | Only check the test files, and that the input, extra and reference files of the selected inputs exist, without running anything. The executables can be missing. The files of `Plugins` are loaded, which runs their code. What is disabled is skipped, as in a run. It cannot be used with `-r`, `--junit` or `--durations` |
 | `-r, --report FILE` | — | Append a YAML report of the run to `FILE` |
 | `--junit FILE` | — | Write a [JUnit XML report](#junit-xml-report) of all the test files to `FILE`, replacing it |
@@ -227,8 +231,9 @@ It is an error if there is no test file. A file named on the command line is alw
 
 ```bash
 pseudotest-update TEST_FILE... (-t | -r | -R) [-D DIRECTORY] [-i PATTERN] [--label LABEL] [--exclude-label LABEL]
-                  [--failed REPORT] [--match PATTERN] [-o FILE] [--dry-run] [-p] [--timeout TIMEOUT]
-                  [--timeout-factor FACTOR] [-j N] [--report FILE] [--junit FILE] [--durations N] [-q] [--color WHEN] [-v | -vv]
+                  [--failed REPORT] [--match PATTERN] [-o FILE] [--dry-run] [-p]
+                  [--preserve-failed DIR] [--timeout TIMEOUT] [--timeout-factor FACTOR] [-j N]
+                  [--max-processors N] [--report FILE] [--junit FILE] [--durations N] [-q] [--color WHEN] [-v | -vv]
 ```
 
 | Option | Default | Description |
@@ -243,8 +248,9 @@ pseudotest-update TEST_FILE... (-t | -r | -R) [-D DIRECTORY] [-i PATTERN] [--lab
 | `-o, --output FILE` | — | Write the updated test file to `FILE` instead of overwriting `TEST_FILE`, which must then be a single file |
 | `--dry-run` | off | Show the changes of the test files and of the reference files, in the unified diff format, without writing them. The reports are still written |
 | `-p, --preserve` | off | Keep the working directory after the run |
+| `--preserve-failed DIR` | — | As for `pseudotest` |
 | `--timeout TIMEOUT` | `600` | Timeout of each input without its own `Timeout`, in seconds: a positive number |
-| `--timeout-factor FACTOR`, `-j, --jobs N` | `1` | As for `pseudotest` |
+| `--timeout-factor FACTOR`, `-j, --jobs N`, `--max-processors N` | — | As for `pseudotest` |
 | `--report FILE` | — | Append a YAML report of the run to `FILE` |
 | `--junit FILE`, `--durations N` | — | As for `pseudotest` |
 | `-q, --quiet`, `--color WHEN`, `-v`, `-vv`, `-V` | — | As for `pseudotest` |
@@ -257,8 +263,8 @@ missing or is not a test file, nothing runs and nothing is updated.
 
 ```bash
 pseudotest-compare TEST_FILE... -b DIR -c DIR [-m FILE] [-s] [-j N] [-i PATTERN] [--label LABEL]
-                   [--exclude-label LABEL] [-x] [-p] [-t TIMEOUT] [--timeout-factor FACTOR] [-r FILE]
-                   [--junit FILE] [--durations N] [-q] [--color WHEN] [-v | -vv]
+                   [--exclude-label LABEL] [-x] [-p] [--preserve-failed DIR] [-t TIMEOUT]
+                   [--timeout-factor FACTOR] [--max-processors N] [-r FILE] [--junit FILE] [--durations N] [-q] [--color WHEN] [-v | -vv]
 ```
 
 | Option | Default | Description |
@@ -272,6 +278,8 @@ pseudotest-compare TEST_FILE... -b DIR -c DIR [-m FILE] [-s] [-j N] [-i PATTERN]
 | `-i, --input PATTERN`, `--label LABEL`, `--exclude-label LABEL` | all | As for `pseudotest` |
 | `-x, --fail-fast` | off | As for `pseudotest`, after the first input that differs |
 | `-p, --preserve` | off | Keep the working directories, `baseline` and `candidate`, after the run |
+| `--preserve-failed DIR` | — | As for `pseudotest`, with both directories |
+| `--max-processors N` | — | As for `pseudotest` |
 | `-t, --timeout TIMEOUT` | `600` | Timeout of each execution of an input without its own `Timeout`, in seconds: a positive number |
 | `--timeout-factor FACTOR` | `1` | As for `pseudotest` |
 | `-r, --report FILE` | — | Append a YAML report of the comparison to `FILE` |
@@ -404,6 +412,7 @@ tests/solver.yaml:
   value. Then come the `status` of the match, `pass` or `fail`, and the `reason` of a failure. Groups are nested
   mappings, and broadcast elements appear under their own names. If two matches of a group have elements with the same
   names, the elements are nested under the names of the matches.
+- With `--tolerance-factor`, the test file has its `Tolerance factor`. The tolerances are those of the test file.
 - A disabled test has `Enabled: false` and no inputs. An input that did not run only has the `reason`, and
   `Enabled: false` if it is disabled, or `Execution: skip` if an input it needs failed or did not run, or after a failure with `--fail-fast`. The inputs that
   are not selected, with `--input` or `--failed`, are absent.
@@ -518,6 +527,8 @@ summary = runner.run(
     passed_inputs=["case_01.in"],  # optional names of inputs that do not have to run again
     fail_fast=False,  # True to skip the inputs that come after a failure
     matches=["Total*"],  # optional names or patterns of the matches and groups that update_mode changes
+    tolerance_factor=1,  # factor multiplying the tolerances
+    preserve_failed="failures",  # optional directory where the working directory is moved if the test fails
 )
 
 print(summary.failed_matches, "of", summary.total_matches, "matches failed")
@@ -556,6 +567,6 @@ it into exit code 2.
 | `RunSummary`, `InputResult`, `MatchResult` | The attributes listed above. `run()` creates these objects: the arguments of the classes are internal |
 | `UpdateMode` | `TOLERANCE`, `REFERENCE` and `REFERENCE_ALL`, and their values |
 | `Colors` | `Colors(enabled=None)`, and the attributes `enabled`, `BLUE`, `RED`, `GREEN` and `RESET` |
-| `ReportWriter` | `write(report_file, test_file_path, test_config_data, report_inputs, enabled=None)`, which adds the report of a test file to `report_file` |
+| `ReportWriter` | `write(report_file, test_file_path, test_config_data, report_inputs, enabled=None, tolerance_factor=1)`, which adds the report of a test file to `report_file` |
 | `ExtractionError` | `ExtractionError(reason, reference_key=None)`, and the attribute `reference_key` |
 | `UsageError` | `UsageError(message)` |

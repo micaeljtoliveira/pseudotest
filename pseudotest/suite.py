@@ -8,6 +8,8 @@ import argparse
 import importlib
 import json
 import logging
+import math
+import os
 import subprocess
 import sys
 import tempfile
@@ -19,7 +21,7 @@ from pathlib import Path
 from pseudotest.build_comparator import ComparisonSummary
 from pseudotest.cli_common import handle_errors, setup_logging
 from pseudotest.config import TestConfig, check_writable, find_test_files, write_file
-from pseudotest.exceptions import ExitCode, NoInputError
+from pseudotest.exceptions import ExitCode, NoInputError, UsageError
 from pseudotest.failures import passed_inputs
 from pseudotest.formatting import Colors, Console
 from pseudotest.junit import TestFileResult, suite_xml, write_junit
@@ -128,8 +130,31 @@ def _run_in_parallel(
             result_file, _ = files(index)
             return args.fail_fast and not (result_file.is_file() and _load_result(result_file).exit_code == ExitCode.OK)
 
-        run_commands([command(*item) for item in enumerate(test_files)], args.jobs, on_end, is_last)
+        commands = [command(*item) for item in enumerate(test_files)]
+        sizes = [_processors(path, _file_options(args, path)) if args.max_processors else 1 for path in test_files]
+        run_commands(commands, args.jobs, on_end, is_last, sizes, args.max_processors or math.inf)
     return results
+
+
+def _processors(test_file: str, args: argparse.Namespace) -> int:
+    """Return the largest number of processors used by the selected inputs of a test file, which run in turn."""
+    if not os.environ.get("MPIEXEC"):
+        return 1
+    test_config = TestConfig()
+    try:
+        test_config.load(Path(test_file))
+        test_config.check_labels(args.labels, args.excluded_labels)
+        if not test_config.enabled:
+            return 1
+        test_config.validate()
+        names = test_config.select_inputs(args.inputs, passed=args.passed)
+    except UsageError:
+        # Its process reports the error, or that nothing is selected
+        return 1
+    return max(
+        (test_config.input_scope(name).get("Processors", 1) for name in names if not test_config.disabled_reason(name)),
+        default=1,
+    )
 
 
 def _run_in_turn(
