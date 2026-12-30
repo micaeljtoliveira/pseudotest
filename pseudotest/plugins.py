@@ -1,6 +1,8 @@
-"""Python files registering the match types that a test file uses."""
+"""Python files and modules registering the match types that a test file uses."""
 
+import importlib
 import importlib.util
+import re
 import sys
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -9,26 +11,49 @@ from pathlib import Path
 from pseudotest.exceptions import Interrupted, UsageError
 from pseudotest.matchers import PLUGIN_PREFIX, preserve_registry, registering_modules
 
+_MODULE = re.compile(r"[^\W\d]\w*(\.[^\W\d]\w*)*")
+
 
 @contextmanager
-def load_plugins(files: Iterable[Path]) -> Iterator[None]:
-    """Run Python files, which can call :func:`~pseudotest.matchers.register_match_handler`.
+def load_plugins(names: Iterable[str], directory: Path) -> Iterator[None]:
+    """Run Python files and import modules, which can call :func:`~pseudotest.matchers.register_match_handler`.
 
     What they register is forgotten at the end, so that it does not change the other test files run by the same command.
 
+    Args:
+        names: Files, or modules of installed packages, whose names do not end in ``.py``
+        directory: Directory of the test file, to which the files are relative
+
     Raises:
-        UsageError: If a file is missing or raises an exception
+        UsageError: If a plugin is missing or raises an exception
     """
     known_modules = set(sys.modules)
     directories = set()
+    modules = set()
     with preserve_registry():
         try:
-            for file in files:
-                directories.add(file.parent)
-                _run_file(file)
+            for name in names:
+                file = directory / name
+                if _MODULE.fullmatch(name) and file.suffix != ".py" and not file.is_file():
+                    modules.add(name)
+                    _import_module(name, directory)
+                else:
+                    directories.add(file.parent)
+                    _run_file(file)
             yield
         finally:
-            _forget_modules(known_modules, directories)
+            _forget_modules(known_modules, directories, modules)
+
+
+def _import_module(name: str, directory: Path) -> None:
+    """Import a module of an installed package, whose name could also be that of a file of *directory* without '.py'."""
+    try:
+        importlib.import_module(name)
+    except Interrupted:
+        raise
+    except (Exception, SystemExit) as e:
+        hint = f". The file is '{name}.py'" if (directory / f"{name}.py").is_file() else ""
+        raise UsageError(f"Failed to import plugin '{name}': {type(e).__name__}: {e}{hint}") from e
 
 
 def _run_file(file: Path) -> None:
@@ -55,18 +80,20 @@ def _run_file(file: Path) -> None:
         sys.path[:] = path
 
 
-def _forget_modules(known: set[str], directories: set[Path]) -> None:
+def _forget_modules(known: set[str], directories: set[Path], modules: set[str]) -> None:
     """Forget the modules imported by the plugins that must run again for another test file.
 
-    These are the packages that registered match types, and the files next to the plugins, as another directory can have
-    different ones with the same names. The others are kept, as many compiled modules cannot be imported twice.
+    These are the packages that registered match types or are plugins themselves, and the files next to
+    the plugins, as another directory can have different ones with the same names. The others are kept, as many compiled
+    modules cannot be imported twice.
 
     Args:
         known: Modules that were already imported before the plugins
-        directories: Directories of the plugins
+        directories: Directories of the plugins that are files
+        modules: Plugins that are modules
     """
     imported = set(sys.modules) - known
-    packages = {name.partition(".")[0] for name in registering_modules()}
+    packages = {name.partition(".")[0] for name in registering_modules() | modules}
     for name in imported:
         file = Path(getattr(sys.modules[name], "__file__", None) or "")
         # A package is known by its directory

@@ -29,8 +29,8 @@ most cases, such a test was not checking what it seemed to check:
 - Two different files that would be copied to the same name in the working directory, e.g. `ExtraFiles: [a/x, b/x]`, are
   an error. One of them silently replaced the other. ([#41])
 - Matches and groups cannot be named `regex`, `rtol`, `occurrence`, `reference_file`, `from_previous`, `aggregate`,
-  `file_is_missing`, `field_tol`, `comment` or `skip_lines`, which are now match parameters. ([#24], [#32], [#33],
-  [#36], [#61], [#69])
+  `file_is_missing`, `field_tol`, `comment`, `skip_lines` or `lines`, which are now match parameters. ([#24], [#32],
+  [#33], [#36], [#61], [#69], [#97])
 - `ExpectedFailure: 1` needs the exit code 1, and any other integer that exit code. They accepted any failure.
   ([#40])
 - `pseudotest-compare` fails when no file was compared, and giving the same directory for both builds is an error.
@@ -135,6 +135,9 @@ Other changes:
 - `pseudotest --tolerance-factor` multiplies all the tolerances, e.g. for a build in single precision. ([#92])
 - `--max-processors` limits the number of processors used by the test files that run at the same time. ([#93])
 - `--preserve-failed DIR` moves the working directories of the failures to `DIR`. ([#95])
+- `grep` or `regex`, with `occurrence`, `line` and the new `lines`, find a table inside a file, for `reference_file` and
+  `aggregate`. ([#97])
+- `Plugins` accepts the modules of installed packages. ([#98])
 - `--durations N` lists the slowest inputs. ([#100])
 - `UsageError` can be imported from `pseudotest`. ([#30])
 - The package has type annotations that type checkers can use. ([#31])
@@ -412,6 +415,8 @@ First release:
 [#93]: https://github.com/micaeljtoliveira/pseudotest/issues/93
 [#94]: https://github.com/micaeljtoliveira/pseudotest/issues/94
 [#95]: https://github.com/micaeljtoliveira/pseudotest/issues/95
+[#97]: https://github.com/micaeljtoliveira/pseudotest/issues/97
+[#98]: https://github.com/micaeljtoliveira/pseudotest/issues/98
 [#99]: https://github.com/micaeljtoliveira/pseudotest/issues/99
 [#100]: https://github.com/micaeljtoliveira/pseudotest/issues/100
 

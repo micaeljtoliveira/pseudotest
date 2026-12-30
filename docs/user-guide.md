@@ -482,9 +482,38 @@ field 2: 0.71 instead of 0.70 (Difference larger than the tolerance)
 `pseudotest-update --reference` replaces the reference file with the new one, see
 [Reference files](#reference-files).
 
+### Find a table inside a file
+
+When the table is a part of a larger file, such as a log, `grep` or `regex` find it, for `reference_file` and for
+`aggregate`:
+
+```yaml
+Eigenvalues:
+  file: run.log
+  grep: "Eigenvalues:"
+  occurrence: -1                           # after the last iteration
+  line: 2                                  # the table starts 2 lines after the text (default: 1)
+  reference_file: reference/eigenvalues.dat
+  tol: 1e-6
+Total occupation:
+  file: run.log
+  grep: "Eigenvalues:"
+  line: 2
+  lines: 8                                 # the table has 8 lines
+  aggregate: sum
+  field: 3
+  value: 8.0
+  tol: 1e-4
+```
+
+Without `lines`, the table ends at the first empty line. A single empty line before it is ignored, but not several, as
+the table would then be the next one of the file if this one is missing. The reference file only has the table, and is
+written by `pseudotest-update --reference`, once there is one with at least one value.
+
 ### Sum or extremum of a column
 
-`aggregate` compares the `sum`, the `min` or the `max` of a field of all the lines of a file, except for the empty ones
+`aggregate` compares the `sum`, the `min` or the `max` of a field of all the lines of a file, or of
+[a table inside it](#find-a-table-inside-a-file), except for the empty ones
 and those starting with `#`:
 
 ```yaml
@@ -579,8 +608,8 @@ Checkpoint directories:
 
 ### Match types of your own
 
-`Plugins` lists Python files, relative to the test file, that are run before its matches are read. They can register
-functions extracting values from the outputs, e.g. to read binary formats:
+`Plugins` lists Python files, relative to the test file, or installed modules, that are run before its matches are read.
+They can register functions extracting values from the outputs, e.g. to read binary formats:
 
 ```yaml
 Name: Binary outputs
@@ -619,6 +648,13 @@ A number returned by the function is exact, as the program did not print it. A t
 a value read from a text file. An error raised by the function makes the match fail. Any parameter that is not one of
 the `keys` is an error, except `file`, `directory` and those that all the matches have, such as `tol`. The
 [reference](reference.md#match-types-of-plugins) has the details.
+
+Match types that several projects use can be in an installed package. `Plugins` has then the name of the module that
+registers them, without `.py`:
+
+```yaml
+Plugins: [mypackage.matches]
+```
 
 A plugin can import installed packages and the Python files next to it. The match types are only available to the test
 file that lists them. An installed package can also register match types when it is imported by the plugin itself, or by
@@ -900,13 +936,13 @@ For a match whose name is used several times, give its whole path, e.g. `'Energi
 
 ### Reference files
 
-`--reference` and `--reference-all` also replace the reference files of the
-[table matches](#compare-a-table-with-a-reference-file)
-with the files that the test wrote. A whole file is replaced, with its comments, even if the match only compares one
-`field`. Nothing is replaced, and a warning is printed, if the new file has no values, or has `nan` or text instead of a
-number. The same applies to a reference file that a match with `protected: true` also uses. When several matches use a
-reference file for different files, only the first one is taken into account, with a warning. Several test files should
-not share a reference file, as the last one of them would replace it.
+`--reference` and `--reference-all` also replace the reference files of the [table
+matches](#compare-a-table-with-a-reference-file) with the files that the test wrote. A whole file is replaced, with its
+comments, even if the match only compares one `field`. It only has the [table](#find-a-table-inside-a-file) if the match
+has a `grep` or a `regex`. Nothing is replaced, and a warning is printed, if the new file has no values, or has `nan` or
+text instead of a number. The same applies to a reference file that a match with `protected: true` also uses. When
+several matches use a reference file for different files, only the first one is taken into account, with a warning.
+Several test files should not share a reference file, as the last one of them would replace it.
 
 ### Preview the changes
 

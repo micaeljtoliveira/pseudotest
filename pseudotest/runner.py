@@ -256,7 +256,7 @@ class PseudoTestRunner:
         report_inputs: dict[str, Any] = {}
         if self.summary.enabled:
             test_config.validate()
-            with load_plugins(test_config.directory / name for name in test_config.data.get("Plugins", [])):
+            with load_plugins(test_config.data.get("Plugins", []), test_config.directory):
                 selected = self._check(test_config, selection, [] if check_only else [directory])
                 if check_only:
                     self.summary.inputs = [InputResult(name) for name in selected]

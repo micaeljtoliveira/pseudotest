@@ -16,7 +16,7 @@ import pytest
 
 import pseudotest
 from pseudotest import PseudoTestRunner, UsageError, main, update_main
-from pseudotest.exceptions import ExitCode
+from pseudotest.exceptions import ExitCode, Interrupted
 from pseudotest.matchers import match, register_match_handler, reserved_keys
 
 THREE_INPUTS = """
@@ -368,14 +368,14 @@ class TestPlugins:
     def test_plugin(self, ws):
         ws.mock()
         (ws.root / "my_matches.py").write_text(PLUGIN)
-        match = "lines: {file: results.txt, line_count: 5}"
+        match = "n_lines: {file: results.txt, line_count: 5}"
         text = f"Name: T\nExecutable: mock.py\nPLUGINS\nInputs:\n  input.txt:\n    Matches:\n      {match}\n"
         ws.config(text.replace("PLUGINS", "Plugins: [my_matches.py]"))
         assert ws.run("-r", str(ws.report)).rc == ExitCode.TEST_FAILURE
-        assert ws.load_report()["Inputs"]["input.txt"]["Matches"]["lines"]["line_count"] == 6
+        assert ws.load_report()["Inputs"]["input.txt"]["Matches"]["n_lines"]["line_count"] == 6
 
         ws.update("-r")
-        assert ws.load_matches()["lines"]["line_count"] == 6
+        assert ws.load_matches()["n_lines"]["line_count"] == 6
         assert ws.run().rc == ExitCode.OK
 
         # The match types of a test file are not those of the next ones
@@ -389,6 +389,7 @@ class TestPlugins:
             ("missing.py", None, "Plugin not found"),
             ("plugin.txt", "", "is not a Python file"),
             ("plugin.py", "import sys; sys.exit(0)", "SystemExit: 0"),
+            ("no_such_module.matches", None, "Failed to import plugin 'no_such_module.matches': ModuleNotFoundError"),
             ("plugin.py", "import no_such_module", "ModuleNotFoundError: No module named 'no_such_module'"),
         ],
     )
@@ -414,11 +415,46 @@ class TestPlugins:
             (installed / directory / "__init__.py").write_text("from . import shared_matches\n")
             module = directory
         (ws.root / "plug.py").write_text(f"import {module}\n")
-        match = "lines: {file: results.txt, line_count: 6}"
+        match = "n_lines: {file: results.txt, line_count: 6}"
         text = f"Name: T\nExecutable: mock.py\nPlugins: [plug.py]\nInputs:\n  input.txt:\n    Matches: {{{match}}}\n"
         files = [str(ws.config(text, name)) for name in ("a.yaml", "b.yaml")]
         assert ws._call(main, [*files, "-D", str(ws.bin)]).rc == ExitCode.OK
         assert not {"shared_matches", "package"}.intersection(sys.modules)
+
+    def test_file_without_extension(self, ws):
+        ws.mock()
+        ws.input("my_matches.py", PLUGIN)
+        ws.config("Name: T\nExecutable: mock.py\nPlugins: [my_matches]\nInputs:\n  input.txt:\n")
+        assert "No module named 'my_matches'. The file is 'my_matches.py'" in ws.run().log
+
+    @pytest.mark.parametrize("jobs", ["1", "2"])
+    @pytest.mark.parametrize("content", [PLUGIN, "from . import other\n"])
+    def test_module(self, ws, monkeypatch, content, jobs):
+        """An installed module is a plugin of each of the test files that name it, and only of them."""
+        ws.mock()
+        package = ws.root / "installed" / "package"
+        monkeypatch.syspath_prepend(package.parent)
+        monkeypatch.setenv("PYTHONPATH", str(package.parent))
+        ws.input("installed/package/__init__.py", "")
+        ws.input("installed/package/matches.py", content)
+        ws.input("installed/package/other.py", PLUGIN)
+        text = (
+            "Name: T\nExecutable: mock.py\nPlugins: [package.matches]\nInputs:\n  input.txt:\n"
+            "    Matches: {number: {file: results.txt, line_count: 6}}\n"
+        )
+        files = [str(ws.config(text, name)) for name in ("a.yaml", "b.yaml")]
+        assert ws._call(main, [*files, "-D", str(ws.bin), "-j", jobs]).rc == ExitCode.OK
+        assert not any(name.startswith("package") for name in sys.modules)
+        ws.config(text.replace("Plugins: [package.matches]\n", ""))
+        assert "Unknown match parameter 'line_count'" in ws.run().log
+
+    def test_interrupted_import(self, ws, monkeypatch):
+        ws.mock()
+        monkeypatch.syspath_prepend(ws.root)
+        ws.input("installed_matches.py", "from pseudotest.exceptions import Interrupted\nraise Interrupted(143)\n")
+        ws.config("Name: T\nExecutable: mock.py\nPlugins: [installed_matches]\nInputs:\n  input.txt:\n")
+        with pytest.raises(Interrupted):
+            ws.run()
 
     def test_files_next_to_the_plugin(self, ws):
         """Two directories can have different files with the same name."""
@@ -429,7 +465,7 @@ class TestPlugins:
             ws.input(f"{directory}/helper/__init__.py", f"NUMBER = {number}\n")
             plugin = PLUGIN.replace("return str(len(", "return str(helper.NUMBER or len(")
             ws.input(f"{directory}/plug.py", f"import helper\n{plugin}")
-            match = f"lines: {{file: results.txt, line_count: {number}}}"
+            match = f"n_lines: {{file: results.txt, line_count: {number}}}"
             ws.config(
                 f"Name: T\nExecutable: mock.py\nPlugins: [plug.py]\nInputs:\n  input.txt:\n    Matches: {{{match}}}\n",
                 f"{directory}/test.yaml",
@@ -465,12 +501,12 @@ class TestPlugins:
         (ws.root / "plug.py").write_text(PLUGIN.replace("    return str(", f"    {body}\n    return str("))
         ws.config(
             self.WITH_PLUGIN
-            + "      lines: {file: results.txt, line_count: 6}\n      ok: {file: results.txt, size: 1}\n"
+            + "      n_lines: {file: results.txt, line_count: 6}\n      ok: {file: results.txt, size: 1}\n"
         )
         result = ws.run("-r", str(ws.report))
         assert result.rc == ExitCode.TEST_FAILURE
         assert "Total matches     :     2" in result.out
-        lines = ws.load_report()["Inputs"]["input.txt"]["Matches"]["lines"]
+        lines = ws.load_report()["Inputs"]["input.txt"]["Matches"]["n_lines"]
         assert lines["reference"] == 6
         assert lines["reason"].startswith(f"Error in the handler registered by 'plug': {reason}")
         assert "Traceback" in result.log
@@ -482,14 +518,14 @@ class TestPlugins:
         (ws.root / "plug.py").write_text(
             PLUGIN.replace("    return str(", f"{imports}    raise {error}\n    return str(")
         )
-        ws.config(self.WITH_PLUGIN + "      lines: {file: results.txt, line_count: 6}\n")
+        ws.config(self.WITH_PLUGIN + "      n_lines: {file: results.txt, line_count: 6}\n")
         with pytest.raises(SystemExit) if "Interrupted" in error else nullcontext():
             assert ws.run().rc == ExitCode.RUNTIME
 
     def test_error_in_a_predicate(self, ws):
         ws.mock()
         (ws.root / "plug.py").write_text(PLUGIN.replace('"line_count" in params', "1 / 0"))
-        ws.config(self.WITH_PLUGIN + "      lines: {file: results.txt, line_count: 6}\n")
+        ws.config(self.WITH_PLUGIN + "      n_lines: {file: results.txt, line_count: 6}\n")
         result = ws.run()
         assert result.rc == ExitCode.USAGE
         assert "a predicate registered by 'plug' raised ZeroDivisionError: division by zero" in result.log
@@ -498,7 +534,7 @@ class TestPlugins:
     def test_parameter_that_the_plugin_does_not_use(self, ws, parameter, rc):
         ws.mock()
         (ws.root / "plug.py").write_text(PLUGIN)
-        ws.config(self.WITH_PLUGIN + f"      lines: {{file: results.txt, line_count: 1, {parameter}}}\n")
+        ws.config(self.WITH_PLUGIN + f"      n_lines: {{file: results.txt, line_count: 1, {parameter}}}\n")
         result = ws.run()
         assert result.rc == rc
         assert ("'field' has no effect, as it is not one of the 'keys'" in result.log) is (rc == ExitCode.USAGE)
@@ -518,9 +554,9 @@ class TestPlugins:
         ws.mock()
         plugin = PLUGIN.replace("    return str(", f"    return {returned}, 'line_count'\n    return str(")
         (ws.root / "plug.py").write_text(f"from decimal import Decimal\nfrom fractions import Fraction\n{plugin}")
-        ws.config(self.WITH_PLUGIN + f"      lines: {{file: results.txt, line_count: {value}, tol: {tol}}}\n")
+        ws.config(self.WITH_PLUGIN + f"      n_lines: {{file: results.txt, line_count: {value}, tol: {tol}}}\n")
         assert ws.run("-r", str(ws.report)).rc == ExitCode.OK
-        assert ws.load_report()["Inputs"]["input.txt"]["Matches"]["lines"]["line_count"] == report
+        assert ws.load_report()["Inputs"]["input.txt"]["Matches"]["n_lines"]["line_count"] == report
 
     def test_directory_of_the_test_file(self, ws):
         """A handler can compare an output with a reference file."""
@@ -529,7 +565,7 @@ class TestPlugins:
         plugin = PLUGIN.replace("count_lines(work_dir, params)", "count_lines(work_dir, params, *, test_dir)")
         plugin = plugin.replace("work_dir / params", "test_dir / params")
         (ws.root / "plug.py").write_text(plugin)
-        ws.config(self.WITH_PLUGIN + "      lines: {file: ref.txt, line_count: 6}\n")
+        ws.config(self.WITH_PLUGIN + "      n_lines: {file: ref.txt, line_count: 6}\n")
         assert ws.run().rc == ExitCode.OK
 
     @pytest.mark.parametrize(
@@ -835,11 +871,11 @@ class TestNewMatchTypes:
 
     def test_aggregate_and_inherited_parameters(self, ws):
         ws.mock({"t": "x 1\nx 2\n"})
-        children = "all: {value: 3}, lines: {grep: x, count: 2}, first: {line: 1, value: 1}"
+        children = "all: {value: 3}, n_lines: {grep: x, count: 2}, first: {line: 1, value: 1}"
         ws.matches(f"total: {{file: t, aggregate: sum, field: 2, {children}}}")
         assert ws.run().rc == ExitCode.OK
         ws.matches("a: {file: t, aggregate: sum, field: 2, value: 3, line: 1}")
-        assert "'line' has no effect with 'aggregate'" in ws.run().log
+        assert "'line' of a table has no effect without 'grep' or 'regex'" in ws.run().log
 
     def test_missing_file(self, ws):
         ws.executable("#!/bin/sh\nmkdir d; touch d/core; ln -s nowhere d/link\n")
