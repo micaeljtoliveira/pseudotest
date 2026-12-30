@@ -343,8 +343,16 @@ def table_range(lines: list[str], params: Mapping[str, Any], reference_key: str 
                 reference_key,
             )
         return range(start, start + params["lines"])
-    start = next((i for i in range(start, len(lines)) if lines[i].strip()), len(lines))
+    if not lines[start].strip():
+        # With several ones, the next text could be that of another table
+        start += 1
     return range(start, next((i for i in range(start, len(lines)) if not lines[i].strip()), len(lines)))
+
+
+def table_name(params: Mapping[str, Any]) -> str:
+    """Return the description of a table, for the messages."""
+    pattern = params.get("grep", params.get("regex"))
+    return f"'{params['file']}'" if pattern is None else f"the table of '{params['file']}' found by '{pattern}'"
 
 
 def _table_lines(lines: list[str], params: Mapping[str, Any], reference_key: str) -> list[str]:
@@ -401,8 +409,6 @@ def _aggregate(rows: list[Row], function: str, field: int, file: str) -> str:
         if number is None:
             raise ExtractionError(f"Field {field} of line {row.line} of '{file}' is not a number: '{text}'", "value")
         numbers.append((number, text))
-    if not numbers:
-        raise ExtractionError(f"No values in '{file}'", "value")
     if nan := next((text for number, text in numbers if number.is_nan()), None):
         return nan
     if function != "sum":
@@ -435,8 +441,11 @@ def handle_content_matches(lines: list[str], params: ChainMap[str, Any]) -> tupl
         return str(sum(1 for line in lines if contains(line))), "count"
 
     if "aggregate" in params:
+        rows = read_rows(_table_lines(lines, params, "value"), TableFormat.of(params))
+        if not rows:
+            raise ExtractionError(f"No values in {table_name(params)}", "value")
         return _aggregate(
-            read_rows(_table_lines(lines, params, "value"), TableFormat.of(params)),
+            rows,
             params["aggregate"],
             params["field"],
             params["file"],

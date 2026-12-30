@@ -506,8 +506,9 @@ Total occupation:
   tol: 1e-4
 ```
 
-Without `lines`, the table ends at the first empty line. The empty lines before it are ignored. The reference file only
-has the table, and is written by `pseudotest-update --reference`, once there is one with at least one value.
+Without `lines`, the table ends at the first empty line. A single empty line before it is ignored, but not several, as
+the table would then be the next one of the file if this one is missing. The reference file only has the table, and is
+written by `pseudotest-update --reference`, once there is one with at least one value.
 
 ### Sum or extremum of a column
 
@@ -607,8 +608,8 @@ Checkpoint directories:
 
 ### Match types of your own
 
-`Plugins` lists Python files, relative to the test file, or installed modules, that are run before its matches are read. They can register
-functions extracting values from the outputs, e.g. to read binary formats:
+`Plugins` lists Python files, relative to the test file, or installed modules, that are run before its matches are read.
+They can register functions extracting values from the outputs, e.g. to read binary formats:
 
 ```yaml
 Name: Binary outputs
@@ -864,8 +865,8 @@ pseudotest tests/ -D ./bin --report report.yaml --failed report.yaml
 
 `--failed` leaves out the inputs that passed according to a report. As each run adds its results to the report, the
 second command can be repeated until nothing is left. Remove the report to run everything again, e.g. after a change
-that could break an input that passed. `--fail-fast`, or `-x`, stops at the first failure: with `--failed`, the inputs
-that were not reached run the next time.
+that could break an input that passed. The report must exist, but it can be empty. `--fail-fast`, or `-x`, stops at the
+first failure: with `--failed`, the inputs that were not reached run the next time.
 
 ### Checking test files without running them
 
@@ -935,13 +936,13 @@ For a match whose name is used several times, give its whole path, e.g. `'Energi
 
 ### Reference files
 
-`--reference` and `--reference-all` also replace the reference files of the
-[table matches](#compare-a-table-with-a-reference-file)
-with the files that the test wrote. A whole file is replaced, with its comments, even if the match only compares one
-`field`. It only has the [table](#find-a-table-inside-a-file) if the match has a `grep` or a `regex`. Nothing is replaced, and a warning is printed, if the new file has no values, or has `nan` or text instead of a
-number. The same applies to a reference file that a match with `protected: true` also uses. When several matches use a
-reference file for different files, only the first one is taken into account, with a warning. Several test files should
-not share a reference file, as the last one of them would replace it.
+`--reference` and `--reference-all` also replace the reference files of the [table
+matches](#compare-a-table-with-a-reference-file) with the files that the test wrote. A whole file is replaced, with its
+comments, even if the match only compares one `field`. It only has the [table](#find-a-table-inside-a-file) if the match
+has a `grep` or a `regex`. Nothing is replaced, and a warning is printed, if the new file has no values, or has `nan` or
+text instead of a number. The same applies to a reference file that a match with `protected: true` also uses. When
+several matches use a reference file for different files, only the first one is taken into account, with a warning.
+Several test files should not share a reference file, as the last one of them would replace it.
 
 ### Preview the changes
 
@@ -981,8 +982,8 @@ The exit code is that of the test before the update, so it is `1` when a match f
 `pseudotest` again to check the updated file.
 
 `pseudotest-update` also accepts several test files or directories, except with `--output`, and the options of
-`pseudotest`, except `--check`, `--list` and `--fail-fast`. `--timeout` and `--report` only have long options, as `-t` and `-r` select the update
-mode. Nothing is updated if one of them is missing or is not a test file.
+`pseudotest`, except `--check`, `--list` and `--fail-fast`. `--timeout` and `--report` only have long options, as `-t`
+and `-r` select the update mode. Nothing is updated if one of them is missing or is not a test file.
 
 ### What is never updated
 
@@ -1257,8 +1258,8 @@ out of range. Add `-p` to keep the working directory, and open the file there to
 
 A timeout is reported as `=== case_01.in: timed out after 600 s ===`.
 
-- Increase `--timeout`, or the `Timeout` of the input. On a slow machine or with a debug build, multiply all of them with
-  `--timeout-factor`.
+- Increase `--timeout`, or the `Timeout` of the input. On a slow machine or with a debug build, multiply all of them
+  with `--timeout-factor`.
 - Add `-vv` to see the full output of the executable.
 - The executable and the processes it started are asked to stop, and killed after 5 seconds. When the executable ends by
   itself, the processes that it left in the background are killed.

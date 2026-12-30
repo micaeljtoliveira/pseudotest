@@ -262,19 +262,21 @@ class PseudoTestRunner:
                     self.summary.inputs = [InputResult(name) for name in selected]
                     self.console.info("The test file is valid")
                     return self.summary
-                with working_directory(preserve_workdir, self.console) as work_dir:
+                with working_directory(
+                    preserve_workdir, self.console, failed_directory, lambda: not self.summary.passed
+                ) as work_dir:
                     self.console.info("Inputs:")
                     # All the inputs run in the same working directory
                     # The inputs that only run as others need them were not asked for
                     updated = test_config.select_inputs(inputs, needed=False, passed=passed_inputs)
                     for name in selected:
                         if fail_fast and not self.summary.passed:
-                            report_inputs[name] = self._skip_input(InputResult(name, skip_reason=STOPPED))
+                            disabled = test_config.disabled_reason(name)
+                            skipped = InputResult(name, enabled=disabled is None, skip_reason=disabled or STOPPED)
+                            report_inputs[name] = self._skip_input(skipped)
                             continue
                         self._updating = name in updated
                         report_inputs[name] = self._run_input(test_config, name, directory, work_dir, timeout)
-                    if failed_directory and not self.summary.passed:
-                        failed_directory.keep(work_dir, self.console)
             self._print_summary()
         else:
             self.console.info(f"{self.summary.skip_reason}: skipping test")

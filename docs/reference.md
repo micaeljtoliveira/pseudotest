@@ -59,7 +59,7 @@ which can override them. Any other match is a *leaf* and is evaluated; it can on
 | `regex` | content and table matches | Python regular expression to search for, instead of `grep`. Without `field`, `column` or `field_re`, the text matched by its first group is the value |
 | `occurrence` | content and table matches with `grep` or `regex` | Which of the lines containing the text is selected: 1-based, or counted from the end when negative (`-1` is the last one). The default is `1` |
 | `line` | content and table matches | Without `grep` or `regex`: 1-based line number, or counted from the end when negative (`-1` is the last line); `0` is an error. With them: offset from the line they select (`0` is that line, `1` the next one, `-1` the previous one). For a table, only with them: offset of its first line, by default `1` |
-| `lines` | table matches, `aggregate`, with `grep` or `regex` | Number of lines of the table, with the comments and the empty lines. By default, the table goes from its first line that is not empty to the next empty one |
+| `lines` | table matches, `aggregate`, with `grep` or `regex` | Number of lines of the table, with the comments and the empty lines. By default, the table ends at the first empty line, and a single empty line before it is ignored |
 | `field` | content and table matches | Field of the selected line, or the only one compared in a table: 1-based, or counted from the end when negative (`-1` is the last one); fields are separated by whitespace or commas |
 | `column` | content matches | 1-based character position in the selected line; the first token from there is extracted. The match fails if a number starts before that position and goes on after it |
 | `aggregate` | content matches | `sum`, `min` or `max` of the `field` of all the lines of the file, or of the table found by `grep` or `regex`, except for the empty ones and those starting with `#`. `value` must be a number |
@@ -200,16 +200,16 @@ pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [--label LABEL] [--exclude-l
 | `-i, --input PATTERN` | all | Only run the inputs whose name matches `PATTERN`, in which `*`, `?` and `[abc]` have their usual meaning; the exact name of an input only matches this input. It can be repeated. The inputs that the selected ones need, with `DependsOn`, run too, but `pseudotest-update` does not change their matches. It is an error if no input of any test file matches, whether or not other test files are disabled |
 | `--label LABEL` | all | Only run the test files that have `LABEL` in their `Labels`. It can be repeated, for the files that have any of the labels. It is an error if there is none |
 | `--exclude-label LABEL` | none | Do not run the test files that have `LABEL` in their `Labels`, even if `--label` selects them. It can be repeated, for the files that have any of the labels. It is an error if nothing is left |
-| `--failed REPORT` | — | Do not run the inputs that passed according to `REPORT`, a report written by `-r`. If an input is there several times, the last one counts. The others run: those that failed or were skipped, and those that are not in the report, in which the test files must have the same paths. An input that passed still runs if another one needs it. It is not an error if everything passed |
+| `--failed REPORT` | — | Do not run the inputs that passed according to `REPORT`, a report written by `-r`. If an input is there several times, the last one counts. The others run: those that failed or were skipped, and those that are not in the report, in which the test files must have the same paths. All the inputs of a test file that did not run to its end, e.g. because of an error, run again, and so do those that passed with a larger `--tolerance-factor`. Do not use the same report from several directories, as their test files could have the same paths. An input that passed still runs if another one needs it. It is not an error if everything passed |
 | `-x, --fail-fast` | off | After the first failure, skip the other inputs of the test file, and the other test files. With `--jobs`, the test files that are running go on to their end |
 | `--list` | off | Only list the selected inputs, under their test files, with the labels and the reasons why something is disabled. It cannot be used with `-r`, `--junit` or `--durations` |
 | `-p, --preserve` | off | Keep the working directory after the run |
-| `--preserve-failed DIR` | — | Move the working directory of each test file that fails to `DIR`, under the path of the test file, e.g. `DIR/tests/solver.yaml/`, in which each `..` becomes `__`. It replaces that of an earlier run, but the others in `DIR` stay. The inputs share this directory, so a later one can replace the files of a failure, unless `--fail-fast` is given |
+| `--preserve-failed DIR` | — | Move the working directory of each test file that fails, or stops with an error, to `DIR`, under the path of the test file, e.g. `DIR/tests/solver.yaml/`, in which each `..` becomes `__`, and `/` becomes `__root__` for a file outside the current directory with an absolute path. It replaces that of an earlier run, and nothing else: the others in `DIR` stay, even if their test files pass now, so start with an empty `DIR` to only have the new failures. If it cannot be moved, it stays where it is, and a warning says so. The inputs share this directory, so a later one can replace the files of a failure, unless `--fail-fast` is given |
 | `-t, --timeout TIMEOUT` | `600` | Timeout of each input without its own `Timeout`, in seconds: a positive number |
 | `--timeout-factor FACTOR` | `1` | Multiply all the timeouts by a positive number, including the `Timeout` of the inputs |
 | `--tolerance-factor FACTOR` | `1` | Multiply all the tolerances, `tol`, `rtol` and `field_tol`, by a positive number, e.g. for a build in single precision. The report has the `Tolerance factor`, and the tolerances of the test file |
 | `-j, --jobs N` | `1` | Number of test files run at the same time, or `0` for one per processor that the command can use. The messages and the reports are in the order of the test files |
-| `--max-processors N` | — | With `--jobs` and [`MPIEXEC`](#environment-variables), only start a test file when its processors and those of the test files that are running are at most `N`. Those of a test file are the largest `Processors` of its selected inputs. One that needs more than `N` runs alone. The test files start in their order |
+| `--max-processors N` | — | With `--jobs` and [`MPIEXEC`](#environment-variables), only start a test file when its processors and those of the test files that are running are at most `N`. Those of a test file are the largest `Processors` of its selected inputs. One that needs more than `N` runs alone. The test files start in their order. Without `MPIEXEC`, each one counts for one processor |
 | `--check` | off | Only check the test files, and that the input, extra and reference files of the selected inputs exist, without running anything. The executables can be missing. The `Plugins` are loaded, which runs their code. What is disabled is skipped, as in a run. It cannot be used with `-r`, `--junit` or `--durations` |
 | `-r, --report FILE` | — | Append a YAML report of the run to `FILE` |
 | `--junit FILE` | — | Write a [JUnit XML report](#junit-xml-report) of all the test files to `FILE`, replacing it |
@@ -267,7 +267,8 @@ missing or is not a test file, nothing runs and nothing is updated.
 ```bash
 pseudotest-compare TEST_FILE... -b DIR -c DIR [-m FILE] [-s] [-j N] [-i PATTERN] [--label LABEL]
                    [--exclude-label LABEL] [-x] [-p] [--preserve-failed DIR] [-t TIMEOUT]
-                   [--timeout-factor FACTOR] [--max-processors N] [-r FILE] [--junit FILE] [--durations N] [-q] [--color WHEN] [-v | -vv]
+                   [--timeout-factor FACTOR] [--max-processors N] [-r FILE] [--junit FILE] [--durations N] [-q]
+                   [--color WHEN] [-v | -vv]
 ```
 
 | Option | Default | Description |
@@ -325,9 +326,9 @@ pseudotest-record [-v | -vv] write RECORD REPORT... [-k KEY=VALUE]
 pseudotest-record [-v | -vv] check RECORD REPORT... [-k KEY=VALUE]
 ```
 
-`write` writes the record of the baseline whose outputs are in the reports of `pseudotest-compare`, replacing it. `check`
-prints how the reports differ from the record. An input that did not complete with the baseline, or did not end as
-expected, is a difference for `check`, and `write` then writes nothing. Both exit with 1.
+`write` writes the record of the baseline whose outputs are in the reports of `pseudotest-compare`, replacing it.
+`check` prints how the reports differ from the record. An input that did not complete with the baseline, or did not end
+as expected, is a difference for `check`, and `write` then writes nothing. Both exit with 1.
 
 | Option | Default | Description |
 |---|---|---|
@@ -417,9 +418,11 @@ tests/solver.yaml:
   names, the elements are nested under the names of the matches.
 - With `--tolerance-factor`, the test file has its `Tolerance factor`. The tolerances are those of the test file.
 - A disabled test has `Enabled: false` and no inputs. An input that did not run only has the `reason`, and
-  `Enabled: false` if it is disabled, or `Execution: skip` if an input it needs failed or did not run, or after a failure with `--fail-fast`. The inputs that
-  are not selected, with `--input` or `--failed`, are absent.
-- A test file stopped by an error, e.g. a mistake in it, has no document. Neither has one that did not run.
+  `Enabled: false` if it is disabled, or `Execution: skip` if an input it needs failed or did not run, or after a
+  failure with `--fail-fast`. The inputs that are not selected, with `--input` or `--failed`, are absent.
+- The document of a test file that did not run to its end only has a `reason`: the message of the error, e.g. a mistake
+  in the test file, or that it did not run, after a failure with `--fail-fast` or an interruption. A test file without
+  any selected input has no document.
 
 ### JUnit XML report
 
@@ -461,8 +464,8 @@ tests/solver.yaml:
 ```
 
 - An exit code is empty when the execution timed out or could not start.
-- The `kind` of a difference is `text`, with the first `line` that differs, the `count` of lines that were changed, added
-  or removed, or that differ by position if there are too many to look for those that moved, and that first line
+- The `kind` of a difference is `text`, with the first `line` that differs, the `count` of lines that were changed,
+  added or removed, or that differ by position if there are too many to look for those that moved, and that first line
   in both files, empty when a file is shorter; `binary`, with the first `byte` that differs and the `count` of bytes; or
   `only in baseline` or `only in candidate`.
 - `Outputs` has the SHA-256 of each file that the input wrote or changed with the baseline, whatever the candidate does,
@@ -482,8 +485,8 @@ commit = "0c2b68b"
 
 - The values given with `--key` come first. They are strings, and their keys are made of letters, digits, `_` and `-`,
   and cannot be `hashes`.
-- `hashes` has one hash for each test file, named as in the report, in the order of their names. It is the SHA-256 of the
-  sorted lines `<input>\t<path>\t<sha256>\n`, in UTF-8, one for each of the `Outputs` of all the inputs. The hash
+- `hashes` has one hash for each test file, named as in the report, in the order of their names. It is the SHA-256 of
+  the sorted lines `<input>\t<path>\t<sha256>\n`, in UTF-8, one for each of the `Outputs` of all the inputs. The hash
   changes when an output, its name or that of its input does. It does not depend on the matches or the candidate.
 
 ## Public API

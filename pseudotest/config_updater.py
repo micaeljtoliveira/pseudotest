@@ -44,7 +44,15 @@ from pseudotest.config import check_writable, matches_pattern, merged_mappings, 
 from pseudotest.exceptions import CliError, ExtractionError, NoInputError
 from pseudotest.left_files import LeftFiles
 from pseudotest.match_tree import MatchGroup, MatchLeaf, leaves, named_leaves
-from pseudotest.matchers import is_left_over, is_table_match, non_updatable_keys, reference_keys, table_range
+from pseudotest.matchers import (
+    is_left_over,
+    is_table_match,
+    non_updatable_keys,
+    read_table,
+    reference_keys,
+    table_name,
+    table_range,
+)
 from pseudotest.results import MatchResult
 from pseudotest.tables import TableFormat, find_lost_number, has_values
 
@@ -280,16 +288,15 @@ class MatchUpdater:
         fixed_keys = non_updatable_keys()
         shared = {key for key in reference_keys() if key in match_def and not isinstance(match_def[key], list)}
         for index, result in enumerate(results):
-            if not self._is_selected(path, result.name):
-                continue
+            is_selected = self._is_selected(path, result.name)
             # Skip protected matches, extraction failures and non-updatable references
             if result.params.get("protected") or result.calculated is None or result.reference_key in fixed_keys:
                 continue
             if self.mode is UpdateMode.TOLERANCE:
-                self.modified |= self._update_tolerance(match_def, index, results)
-            elif not result.passed or self.mode is UpdateMode.REFERENCE_ALL:
+                self.modified |= is_selected and self._update_tolerance(match_def, index, results)
+            elif is_selected and (not result.passed or self.mode is UpdateMode.REFERENCE_ALL):
                 self.modified |= self._update_reference(match_def, index, results)
-            else:
+            elif result.passed:
                 # Another input sharing the match must not change a reference that suits this one
                 slot = 0 if self._needs_scalar(match_def, result.reference_key or "", len(results)) else index
                 self._references.setdefault((id(match_def), slot), result.reference)
@@ -353,7 +360,7 @@ class MatchUpdater:
             return f"as it is not possible: {e}"
         lines, table_format = new.split("\n"), TableFormat.of(params)
         if not has_values(lines, table_format):
-            return f"as '{params['file']}' has no values"
+            return f"as there are no values in {table_name(params)}"
         lost = find_lost_number(lines, old.split("\n"), table_format)
         return None if lost is None else f"as '{params['file']}' has '{lost}' instead of a number"
 
@@ -473,7 +480,8 @@ class MatchUpdater:
 
 def _match_names(path: Sequence[str], element: str) -> set[str]:
     """Return the names by which a match can be selected: its own ones, those of its groups, and its whole path."""
-    return {*path, element, " > ".join(path), " > ".join([*path[:-1], element])}
+    paths = [" > ".join(path[:end]) for end in range(1, len(path) + 1)]
+    return {*path, element, *paths, " > ".join([*path[:-1], element])}
 
 
 def _read_text(file: Path) -> str:
@@ -483,12 +491,12 @@ def _read_text(file: Path) -> str:
 
 def _read_table_text(file: Path, params: Mapping[str, Any]) -> str | None:
     """Return the text of the table of a match in a file, or None if it is not there."""
-    # Without changing the ends of the lines
-    lines = list(io.StringIO(_read_text(file), newline=""))
     try:
-        table = table_range(lines, params)
+        # In the lines that the match has read, whose ends are not those of the file
+        table = table_range(read_table(file), params)
     except ExtractionError:
         return None
+    lines = list(io.StringIO(_read_text(file), newline=""))
     return "".join(lines[table.start : table.stop])
 
 
