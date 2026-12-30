@@ -1282,8 +1282,13 @@ Version 2 finds mistakes in the test files that version 1 ignored, so some test 
     | The column is inside a number | Correct `column`, which was extracting only the end of the number |
     | The input ended with another exit code | `ExpectedFailure: 1` means the exit code 1. Write `true` for any failure |
     | The input timed out or could not be started | It is no longer an expected failure |
+    | A program that reads its standard input stops | Its standard input is empty, unless it has `InputMethod: stdin` |
 
-3. In CI, a single command can replace a loop over the test files:
+3. Look at the scripts that use the commands. Some
+   [exit codes and names in the reports](https://github.com/micaeljtoliveira/pseudotest/blob/main/CHANGELOG.md) are
+   different, and `pseudotest-compare` fails when there was nothing to compare.
+
+4. In CI, a single command can replace a loop over the test files:
 
     ```bash
     pseudotest tests/ -D ./bin -j 0 --junit results.xml

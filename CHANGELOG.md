@@ -5,143 +5,168 @@ All notable changes to `pseudotest` are listed here. The format is based on
 
 ## [Unreleased]
 
-### Changed
+## [2.0.0] - 2026-12-30
 
-**These changes need a new major version, 2.0.0, as they can make a test that passed fail, or stop with an error.** In
-most cases, such a test was not checking what it seemed to check:
+Version 2 checks the test files much more strictly, runs whole directories of them, in parallel if asked to, and has new
+matches, options and reports.
+
+### Incompatible changes
+
+These changes can make a test that passed fail, or stop with an error. In most cases, such a test was not checking what
+it seemed to check. The [User Guide](docs/user-guide.md#upgrading-from-1x) says how to upgrade, step by step.
+
+Errors in a test file, which `pseudotest --check` finds without running anything:
 
 - The whole test file is checked before the first input runs, and mistakes that were ignored are errors: an unknown key
   such as `Matchs:`, match parameters without a match name, no `Inputs`, two reference parameters in one match, a value
-  of the wrong type, a parameter without effect such as `field` with `count`, or two matches with the same name.
-  Top-level keys used to define YAML anchors must now start with `x-`. ([#19])
+  of the wrong type, or two matches with the same name. ([#19])
+- Top-level keys used to define YAML anchors must now start with `x-`. ([#19])
 - `yes` and `no` are errors where `true` or `false` is expected. They are strings in YAML 1.2, so `ExpectedFailure: no`
   meant `true`. ([#19])
-- `ExpectedFailure: true` needs a non-zero exit code. A timeout and an executable that cannot be started are failures.
-  ([#20])
-- A `column` match fails when the column is inside a number, instead of extracting the end of it. Two numbers that touch
-  cannot be told apart from a longer one, so they fail too. ([#21])
-- A reference in quotes is compared as a string, without tolerance; the failure says so when it looks like a number.
-  Remove the quotes to compare numbers. ([#23])
-- Integers are compared with all their digits, and numbers too large for
-  double precision are not all equal. ([#23])
-- A match fails if its file was written by a previous input and not by this one, or if it is the copy of an extra file
-  that the program did not change. The new parameter `from_previous: true` allows it. ([#24], [#41])
-- Two different files that would be copied to the same name in the working directory, e.g. `ExtraFiles: [a/x, b/x]`, are
-  an error. One of them silently replaced the other. ([#41])
 - Matches and groups cannot be named `regex`, `rtol`, `occurrence`, `reference_file`, `from_previous`, `aggregate`,
   `file_is_missing`, `field_tol`, `comment`, `skip_lines`, `lines` or `known_failure`, which are now match
   parameters. ([#24], [#32], [#33], [#36], [#61], [#69], [#96], [#97])
-- `ExpectedFailure: 1` needs the exit code 1, and any other integer that exit code. They accepted any failure.
-  ([#40])
-- `pseudotest-compare` fails when no file was compared, and giving the same directory for both builds is an error.
-  ([#28])
+- A parameter without effect is an error: `field` with `count`, `tol` with `file_is_present` or when `value` is not a
+  number, or `RenameTo` without `InputMethod: rename`. ([#19], [#49])
+- The top-level `Matches` must be valid even if every input replaces them. ([#49])
+- Two different files that would be copied to the same name in the working directory, e.g. `ExtraFiles: [a/x, b/x]`, are
+  an error, as one of them silently replaced the other. So is a file that would be copied to `stdout` or `stderr`, which
+  the output of the executable overwrites. ([#41], [#48])
+
+Matches and executions that passed, and can now fail:
+
+- A match fails if its file was written by a previous input and not by this one, or if it is the copy of an extra file
+  that the program did not change. The new parameter `from_previous: true` allows it. ([#24], [#41])
+- A reference in quotes is compared as a string, without tolerance; the failure says so when it looks like a number.
+  Remove the quotes to compare numbers. ([#23])
+- Integers are compared with all their digits, and numbers too large for double precision are not all equal. ([#23])
+- A `column` match fails when the column is inside a number, instead of extracting the end of it. Two numbers that touch
+  cannot be told apart from a longer one, so they fail too. ([#21])
 - The precision of a complex magnitude is that of the printed parts, and not that of the computed number, so a tolerance
   smaller than it is an error. ([#45])
-- More parameters without effect are errors: `tol` or `rtol` with `file_is_present` or when `value` is not a number,
-  `from_previous` with `count_files`, and `RenameTo` without `InputMethod: rename`. The top-level `Matches` must be valid
-  even if every input replaces them. ([#49])
-- In a match type registered with `register_match_handler`, a parameter that is not one of its `keys` is an error, unless
-  the type has none. ([#47])
-- `--timeout` must be a positive number, and accepts decimals. ([#48])
-- A test file given twice to `pseudotest` is run once. ([#57])
-- An input or extra file cannot be copied to `stdout` or `stderr`, which are overwritten by the output of the executable.
-  ([#48])
-
-- In the Python interface, the argument `executor` of `PseudoTestRunner` is internal, and must be given by name. ([#86])
+- `ExpectedFailure: true` needs a non-zero exit code. A timeout and an executable that cannot be started are failures.
+  ([#20])
+- `ExpectedFailure: 1` needs the exit code 1, and any other integer that exit code. They accepted any failure.
+  ([#40])
+- The executable has an empty standard input, except with `InputMethod: stdin`. ([#29])
 - The processes that an executable leaves in the background are stopped when it ends. ([#82])
 
-The [User Guide](docs/user-guide.md#upgrading-from-1x) says how to upgrade.
+Commands and reports, for the scripts that use them:
 
-Other changes:
-
+- `pseudotest-compare` fails when no file was compared, and giving the same directory for both builds is an error.
+  ([#28])
+- `pseudotest-update` and `pseudotest` exit with code 3 when a file cannot be written. It was 99. ([#26])
+- An interruption with Ctrl-C ends with the code 130, and prints a single line. ([#48])
+- `--timeout` must be a positive number. It also accepts decimals. ([#48])
 - In the report, the only element of a broadcast match with `match: [name]` is called `name` and not after the match, a
   match called `1` has a text key, and the elements of several matches with the same names are nested under the names of
   the matches. ([#27])
-- The executables, the input files and the `ExtraFiles` of all the inputs are checked before the first one runs. ([#19])
+
+Python interface:
+
+- In a match type registered with `register_match_handler`, a parameter that is not one of its `keys` is an error,
+  unless the type has none. ([#47])
+- An exception in a registered match type makes the match fail, instead of stopping the test file. ([#47])
+- The argument `executor` of `PseudoTestRunner` is internal, and must be given by name. ([#86])
+
+### Changed
+
+- The executables, the input files and the `ExtraFiles` of all the inputs, and the paths of the reports and of the
+  updated test file, are checked before the first input runs. ([#19], [#50])
 - When it is asked to end (`SIGTERM` or `SIGHUP`), a command stops the executable, removes the working directory, and
   ends with the code 128 plus that of the signal. ([#29])
-- `pseudotest-update` and `pseudotest` exit with code 3 when a file cannot be written. It was 99. ([#26])
-- The paths of the reports and of the updated test file are checked before the first input runs. ([#50])
-- `pseudotest-update` replaces the test file at once, so that an interruption or a full disk does not damage it.
-  ([#50])
-- An interruption with Ctrl-C prints a single line, and ends with the code 130. ([#48])
-- An exception in a registered match type makes the match fail, instead of stopping the test file. ([#47])
 - The files are read as UTF-8, whatever the locale. ([#48])
-- The executable has an empty standard input, except with `InputMethod: stdin`. ([#29])
 - A run in which no match is evaluated prints a warning. ([#19])
+- A failed execution gives its exit code. ([#40])
+- The control characters of the values are escaped in the details of a failure. ([#87])
 - `pseudotest-compare` counts the lines that were changed, added or removed. An added line made all the following ones
   different. ([#54])
-- Large tables that differ from their reference are compared about three times faster. ([#55])
-- A failed execution gives its exit code. ([#40])
-- `pseudotest-update -o FILE` always writes `FILE`. ([#26])
-- `pseudotest-update -t` gives integers, e.g. a `count`, the exact difference as tolerance, instead of adding 10%. ([#88])
-- `pseudotest-update -r` and `-R` only keep the number of digits of a reference if the rounding uses at most half of the
-  tolerance. ([#88])
-- The control characters of the values are escaped in the details of a failure. ([#87])
-- The matches that several inputs share are read once, which makes a test with many of them about three times faster, and
-  `pseudotest-compare` does not read the extra files that the programs leave as they are. ([#89])
+- `pseudotest-update`:
+    - replaces the test file at once, so that an interruption or a full disk does not damage it; ([#50])
+    - always writes the file of `-o FILE`; ([#26])
+    - with `-t`, gives integers, e.g. a `count`, the exact difference as tolerance, instead of adding 10%; ([#88])
+    - with `-r` and `-R`, only keeps the number of digits of a reference if the rounding uses at most half of the
+      tolerance. ([#88])
+- The matches that several inputs share are read once, which makes a test with many of them about three times faster,
+  and `pseudotest-compare` does not read the extra files that the programs leave as they are. ([#89])
 
 ### Added
+
+Running tests:
+
+- `pseudotest`, `pseudotest-update` and `pseudotest-compare` accept several test files, and directories containing them,
+  and `-j/--jobs N` runs several at the same time. The summary counts the test files that are skipped. The hidden files
+  of a directory are not run, nor its YAML files with neither `Name` nor `Inputs`.
+  ([#34], [#57], [#60], [#86], [#87], [#91])
+- `--max-processors` limits the number of processors used by the test files that run at the same time. ([#93])
+- `pseudotest --check` only checks the test files, and that the files they use exist. ([#57])
+- `-i/--input PATTERN` only runs some of the inputs, and those that they need. `--list` lists the selected inputs.
+  ([#37], [#66], [#94])
+- `Labels`, with `--label` to only run the test files that have one of them, and `--exclude-label` to leave them
+  out. ([#57], [#94])
+- `--failed REPORT` does not run again the inputs that passed according to a report, and `-x/--fail-fast` stops at the
+  first failure. ([#94])
+- `--timeout-factor` multiplies all the timeouts, and `pseudotest --tolerance-factor` all the tolerances, e.g. for a
+  build in single precision. ([#58], [#92])
+- `--preserve-failed DIR` moves the working directories of the failures to `DIR`. ([#95])
+- `MPIEXEC_NUMPROC_FLAG`, an environment variable with the flag of the MPI launcher. ([#64])
+- Without `-D/--directory`, the executables are also looked up in the directories of `PATH`. ([#65])
+
+Output and reports:
+
+- `--junit` writes a JUnit XML report, with the standard output and error of the failed executions.
+  ([#34], [#57], [#67])
+- The YAML report has the `reason` why an execution failed, or why a test file did not run to its end. ([#67], [#94])
+- `-q/--quiet` only shows the failures, and `--color`, `NO_COLOR` and `FORCE_COLOR` select when to use colours. ([#68])
+- `--durations N` lists the slowest inputs. ([#100])
+
+Inputs:
+
+- `Arguments` and `Environment`, for the command line and the environment variables of the executable. ([#35])
+- `File`, the input file of an input, whose name is then free, so that several inputs can have the same file, and
+  `InputMethod: none`, for a program without an input file. ([#62])
+- `Timeout`, for an input, and an exit code as the value of `ExpectedFailure`. ([#40])
+- `Enabled: false` skips an input, `RequiresEnvironment` skips a test file or an input depending on environment
+  variables, and `DependsOn` skips an input if one that it needs failed. ([#37], [#63], [#66])
+- `KnownFailure`, for an input, and `known_failure`, for a match or a group, give the reason of a failure that does not
+  fail the test. A message says when it does not fail any more. ([#96])
+- `ExtraFiles` accepts directories and patterns. ([#41])
+- `Defaults`, a file with the top-level keys that several test files share. ([#91])
+
+Matches:
 
 - `rtol`, a tolerance relative to the reference value. ([#32])
 - `occurrence`, to select another line than the first one containing a text, e.g. the last one, and `regex`, to search
   for a regular expression. ([#33])
-- `pseudotest` accepts several test files, and writes a JUnit XML report with `--junit`. ([#34])
-- `Arguments` and `Environment`, for the command line and the environment variables of the executable. ([#35])
-- `reference_file`, to compare a table, or one of its columns, with a reference file. ([#36])
-- `-i/--input PATTERN` runs some of the inputs only, and `Enabled: false` skips an input. ([#37])
-- `Plugins`, Python files that register new match types. ([#38])
+- `field: -1` is the last field, and `file_is_missing` checks that there is no such file. ([#69])
+- `aggregate` compares the sum or an extremum of a column. ([#69])
+- `reference_file` compares a table, or one of its columns, with a reference file. `field_tol` gives the tolerance of
+  each field. ([#36], [#61])
+- For both of them, `comment` and `skip_lines` tell which lines are not values, and `grep` or `regex`, with
+  `occurrence`, `line` and the new `lines`, find a table inside a file. ([#61], [#97])
+- Numbers with a three-digit exponent written by Fortran without a letter, e.g. `0.15-100`, and the parts of complex
+  numbers in parentheses. ([#39])
+- The parameters of a match replace the inherited ones that do the same thing, e.g. `column` an inherited `field`, which
+  was an error. ([#33], [#49])
+
+Updating and comparing:
+
+- `pseudotest-update --dry-run` shows the changes without writing them. ([#70])
+- `pseudotest-update --match` only updates the matches or the groups with some names. ([#99])
+- `pseudotest-update -r` and `-R` replace the reference files of table matches. ([#61])
+- `pseudotest-compare --streams` compares the standard output and error too. ([#42])
+- An element of the masks file of `pseudotest-compare` can have `ignore: true`, for files that are not compared, or
+  `tol` and `rtol`, the tolerances of the numbers of a file, instead of a `mask`. ([#59])
+- `pseudotest-record`, which writes a record of the outputs of a baseline from the reports of `pseudotest-compare`, with
+  one hash for each test file, and checks later reports against it.
+
+Plugins and Python interface:
+
+- `Plugins`, Python files or modules of installed packages that register new match types. ([#38], [#98])
 - A registered match type can return a number, which is exact, instead of a text. ([#45])
 - The handler of a registered match type receives the directory of the test file if it has a third parameter called
   `test_dir`, without a default value, e.g. to read a reference file. ([#52])
-- Numbers with a three-digit exponent written by Fortran without a letter, e.g. `0.15-100`, and the parts of complex
-  numbers in parentheses. ([#39])
-- `Timeout`, for an input, and an exit code as the value of `ExpectedFailure`. ([#40])
-- `ExtraFiles` accepts directories and patterns. ([#41])
-- `pseudotest-compare --streams` compares the standard output and error too. ([#42])
-- `pseudotest`, `pseudotest-update` and `pseudotest-compare` accept several test files, and directories containing them,
-  and `-j/--jobs N` runs several at the same time. `--junit` works with all three. The summary counts the test files
-  that are skipped. The hidden files of a directory are not run, nor its YAML files with neither `Name` nor
-  `Inputs`. ([#57], [#60], [#86], [#87], [#91])
-- `pseudotest --check` only checks the test files, and that the files they use exist. ([#57])
-- `Labels`, and `--label` to only run the test files that have one of them. ([#57])
-- `File`, the input file of an input, whose name is then free, so that several inputs can have the same file, and
-  `InputMethod: none`, for a program without an input file. ([#62])
-- `RequiresEnvironment` skips a test file or an input depending on environment variables. ([#63])
-- `DependsOn` skips an input if one that it needs failed, and `--input` also selects those that an input needs. ([#66])
-- `field: -1` is the last field, `aggregate` compares the sum or an extremum of a column, and `file_is_missing` checks
-  that there is no such file. ([#69])
-- In a table match, `field_tol` gives the tolerance of each field. `comment` and `skip_lines` tell which lines are not
-  values, also for `aggregate`. ([#61])
-- `pseudotest-update -r` and `-R` replace the reference files of table matches. ([#61])
-- `pseudotest-update --dry-run` shows the changes without writing them. ([#70])
-- An element of the masks file of `pseudotest-compare` can have `ignore: true`, for files that are not compared, or
-  `tol` and `rtol`, the tolerances of the numbers of a file, instead of a `mask`. ([#59])
-- `--timeout-factor` multiplies all the timeouts, including those of the inputs. ([#58])
-- `MPIEXEC_NUMPROC_FLAG`, an environment variable with the flag of the MPI launcher. ([#64])
-- `-q/--quiet` only shows the failures, and `--color`, `NO_COLOR` and `FORCE_COLOR` select when to use colours. ([#68])
-- The JUnit report has the standard output and error of the failed executions, and the YAML report the `reason` of their
-  failure. ([#67])
-- Without `-D/--directory`, the executables are also looked up in the directories of `PATH`. ([#65])
-- `pseudotest-record`, which writes a record of the outputs of a baseline from the reports of `pseudotest-compare`, with
-  one hash for each test file, and checks later reports against it.
 - `RunSummary.inputs` has an `InputResult` for each input, and `MatchResult.groups` the groups of a match. ([#34])
-- The parameters of a match replace the inherited ones that do the same thing, e.g. `column` an inherited `field`, which
-  was an error. ([#33], [#49])
-- `--list` lists the selected inputs, `--exclude-label` leaves out some test files, `--failed REPORT` the inputs that
-  passed according to a report, and `-x/--fail-fast` stops at the first failure. The report has the reason why a test file
-  did not run to its end. ([#94])
-- `pseudotest-update --match` only updates the matches or the groups with some names. ([#99])
-- `pseudotest --tolerance-factor` multiplies all the tolerances, e.g. for a build in single precision. ([#92])
-- `--max-processors` limits the number of processors used by the test files that run at the same time. ([#93])
-- `--preserve-failed DIR` moves the working directories of the failures to `DIR`. ([#95])
-- `Defaults`, a file with the top-level keys that several test files share. ([#91])
-- `KnownFailure`, for an input, and `known_failure`, for a match or a group, give the reason of a failure that does not
-  fail the test. A message says when it does not fail any more. ([#96])
-- `grep` or `regex`, with `occurrence`, `line` and the new `lines`, find a table inside a file, for `reference_file` and
-  `aggregate`. ([#97])
-- `Plugins` accepts the modules of installed packages. ([#98])
-- `--durations N` lists the slowest inputs. ([#100])
 - `UsageError` can be imported from `pseudotest`. ([#30])
 - The package has type annotations that type checkers can use. ([#31])
 
@@ -170,7 +195,7 @@ Other changes:
       an anchor ([#46]);
     - does not stop at extremely small or large differences ([#46]);
     - updates the test file even if the report cannot be written;
-    - keeps the integers as they are written: `-007` was replaced by `-07`, and `+5` by `5`, also in `Arguments`;
+    - keeps the integers as they are written: `-007` was replaced by `-07`, and `+5` by `5`;
       ([#78])
     - keeps CRLF line endings, and a final `...` with the comments around it ([#78]).
 - The report has the calculated values with all their digits, and the inherited parameters in a fixed order. ([#27])
@@ -181,7 +206,6 @@ Other changes:
 - A second Ctrl-C does not leave the processes of the executable running. ([#82])
 - Read-only `ExtraFiles` can be used with several inputs. ([#29])
 - The working directory is removed even if the program makes some of its subdirectories read-only. ([#48])
-- An input can run after another one made the copy of an extra directory read-only.
 - An executable that is starting when the command is interrupted is stopped too.
 - A `column` just after the end of a line is out of range, instead of giving an empty text. ([#48])
 - A character that the terminal does not have, or a null character in the test file, is not an internal error. ([#48])
@@ -389,7 +413,6 @@ First release:
 [#51]: https://github.com/micaeljtoliveira/pseudotest/issues/51
 [#52]: https://github.com/micaeljtoliveira/pseudotest/issues/52
 [#54]: https://github.com/micaeljtoliveira/pseudotest/issues/54
-[#55]: https://github.com/micaeljtoliveira/pseudotest/issues/55
 [#57]: https://github.com/micaeljtoliveira/pseudotest/issues/57
 [#58]: https://github.com/micaeljtoliveira/pseudotest/issues/58
 [#59]: https://github.com/micaeljtoliveira/pseudotest/issues/59
@@ -425,7 +448,8 @@ First release:
 [#99]: https://github.com/micaeljtoliveira/pseudotest/issues/99
 [#100]: https://github.com/micaeljtoliveira/pseudotest/issues/100
 
-[Unreleased]: https://github.com/micaeljtoliveira/pseudotest/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/micaeljtoliveira/pseudotest/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/micaeljtoliveira/pseudotest/compare/v1.1.0...v2.0.0
 [1.1.0]: https://github.com/micaeljtoliveira/pseudotest/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/micaeljtoliveira/pseudotest/compare/v0.3.1...v1.0.0
 [0.3.1]: https://github.com/micaeljtoliveira/pseudotest/compare/v0.3.0...v0.3.1
