@@ -20,6 +20,10 @@ def passed_inputs(report: Path) -> dict[str, list[str]]:
     passed: dict[str, dict[str, bool]] = {}
     for document in load_report(report, "pseudotest"):
         for test_file, test in document.items():
+            if isinstance(test, Mapping) and "reason" in test and "Inputs" not in test:
+                # It was not run to the end, so that the older results do not count
+                passed.pop(str(test_file), None)
+                continue
             try:
                 results = {str(name): _has_passed(entry) for name, entry in test["Inputs"].items()}
             except (AttributeError, KeyError, TypeError) as e:

@@ -196,7 +196,7 @@ pseudotest TEST_FILE... [-D DIRECTORY] [-i PATTERN] [--label LABEL] [--exclude-l
 | `-i, --input PATTERN` | all | Only run the inputs whose name matches `PATTERN`, in which `*`, `?` and `[abc]` have their usual meaning; the exact name of an input only matches this input. It can be repeated. The inputs that the selected ones need, with `DependsOn`, run too, but `pseudotest-update` does not change their matches. It is an error if no input of any test file matches, whether or not other test files are disabled |
 | `--label LABEL` | all | Only run the test files that have `LABEL` in their `Labels`. It can be repeated, for the files that have any of the labels. It is an error if there is none |
 | `--exclude-label LABEL` | none | Do not run the test files that have `LABEL` in their `Labels`, even if `--label` selects them. It can be repeated, for the files that have any of the labels. It is an error if nothing is left |
-| `--failed REPORT` | — | Do not run the inputs that passed according to `REPORT`, a report written by `-r`. If an input is there several times, the last one counts. The others run: those that failed or were skipped, and those that are not in the report, in which the test files must have the same paths. An input that passed still runs if another one needs it. It is not an error if everything passed |
+| `--failed REPORT` | — | Do not run the inputs that passed according to `REPORT`, a report written by `-r`. If an input is there several times, the last one counts. The others run: those that failed or were skipped, and those that are not in the report, in which the test files must have the same paths. All the inputs of a test file that did not run to its end, e.g. because of an error, run again. Do not use the same report from several directories, as their test files could have the same paths. An input that passed still runs if another one needs it. It is not an error if everything passed |
 | `-x, --fail-fast` | off | After the first failure, skip the other inputs of the test file, and the other test files. With `--jobs`, the test files that are running go on to their end |
 | `--list` | off | Only list the selected inputs, under their test files, with the labels and the reasons why something is disabled. It cannot be used with `-r`, `--junit` or `--durations` |
 | `-p, --preserve` | off | Keep the working directory after the run |
@@ -405,9 +405,11 @@ tests/solver.yaml:
   mappings, and broadcast elements appear under their own names. If two matches of a group have elements with the same
   names, the elements are nested under the names of the matches.
 - A disabled test has `Enabled: false` and no inputs. An input that did not run only has the `reason`, and
-  `Enabled: false` if it is disabled, or `Execution: skip` if an input it needs failed or did not run, or after a failure with `--fail-fast`. The inputs that
-  are not selected, with `--input` or `--failed`, are absent.
-- A test file stopped by an error, e.g. a mistake in it, has no document. Neither has one that did not run.
+  `Enabled: false` if it is disabled, or `Execution: skip` if an input it needs failed or did not run, or after a
+  failure with `--fail-fast`. The inputs that are not selected, with `--input` or `--failed`, are absent.
+- The document of a test file that did not run to its end only has a `reason`: the message of the error, e.g. a mistake
+  in the test file, or that it did not run, after a failure with `--fail-fast` or an interruption. A test file without
+  any selected input has no document.
 
 ### JUnit XML report
 

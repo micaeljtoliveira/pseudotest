@@ -822,8 +822,8 @@ pseudotest tests/ -D ./bin --report report.yaml --failed report.yaml
 
 `--failed` leaves out the inputs that passed according to a report. As each run adds its results to the report, the
 second command can be repeated until nothing is left. Remove the report to run everything again, e.g. after a change
-that could break an input that passed. `--fail-fast`, or `-x`, stops at the first failure: with `--failed`, the inputs
-that were not reached run the next time.
+that could break an input that passed. The report must exist, but it can be empty. `--fail-fast`, or `-x`, stops at the
+first failure: with `--failed`, the inputs that were not reached run the next time.
 
 ### Checking test files without running them
 
@@ -935,8 +935,8 @@ The exit code is that of the test before the update, so it is `1` when a match f
 `pseudotest` again to check the updated file.
 
 `pseudotest-update` also accepts several test files or directories, except with `--output`, and the options of
-`pseudotest`, except `--check`, `--list` and `--fail-fast`. `--timeout` and `--report` only have long options, as `-t` and `-r` select the update
-mode. Nothing is updated if one of them is missing or is not a test file.
+`pseudotest`, except `--check`, `--list` and `--fail-fast`. `--timeout` and `--report` only have long options, as `-t`
+and `-r` select the update mode. Nothing is updated if one of them is missing or is not a test file.
 
 ### What is never updated
 
@@ -1211,8 +1211,8 @@ out of range. Add `-p` to keep the working directory, and open the file there to
 
 A timeout is reported as `=== case_01.in: timed out after 600 s ===`.
 
-- Increase `--timeout`, or the `Timeout` of the input. On a slow machine or with a debug build, multiply all of them with
-  `--timeout-factor`.
+- Increase `--timeout`, or the `Timeout` of the input. On a slow machine or with a debug build, multiply all of them
+  with `--timeout-factor`.
 - Add `-vv` to see the full output of the executable.
 - The executable and the processes it started are asked to stop, and killed after 5 seconds. When the executable ends by
   itself, the processes that it left in the background are killed.

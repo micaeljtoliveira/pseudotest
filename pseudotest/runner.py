@@ -259,7 +259,9 @@ class PseudoTestRunner:
                     updated = test_config.select_inputs(inputs, needed=False, passed=passed_inputs)
                     for name in selected:
                         if fail_fast and not self.summary.passed:
-                            report_inputs[name] = self._skip_input(InputResult(name, skip_reason=STOPPED))
+                            disabled = test_config.disabled_reason(name)
+                            skipped = InputResult(name, enabled=disabled is None, skip_reason=disabled or STOPPED)
+                            report_inputs[name] = self._skip_input(skipped)
                             continue
                         self._updating = name in updated
                         report_inputs[name] = self._run_input(test_config, name, directory, work_dir, timeout)

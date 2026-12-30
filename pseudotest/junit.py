@@ -25,7 +25,7 @@ class TestFileResult:
         error: Message of this error
         suite: Its test suite in the JUnit report, if there is one, see :func:`suite_xml`
         skipped: Whether nothing was run, as the test is disabled or none of its inputs is selected
-        stopped: Whether it was not run because of the failure of another one, with ``--fail-fast``
+        skip_reason: Why nothing was run, if no input is selected or, with ``--fail-fast``, another test file failed
         durations: Elapsed time of each input, in seconds
     """
 
@@ -38,8 +38,13 @@ class TestFileResult:
     error: str | None = None
     suite: str | None = None
     skipped: bool = False
-    stopped: bool = False
+    skip_reason: str | None = None
     durations: dict[str, float] = field(default_factory=dict)
+
+    @property
+    def stopped(self) -> bool:
+        """Whether it was not run because of the failure of another one."""
+        return self.skip_reason == STOPPED
 
     @property
     def unselected(self) -> bool:
@@ -62,11 +67,7 @@ def write_junit(file: Path, results: Iterable[TestFileResult]) -> None:
             root.append(ET.fromstring(result.suite))
             continue
         suite = ET.Element("testsuite", name=_clean(result.path))
-        outcome, message = (
-            ("error", result.error)
-            if result.error is not None
-            else ("skipped", STOPPED if result.stopped else "No input selected")
-        )
+        outcome, message = ("error", result.error) if result.error is not None else ("skipped", result.skip_reason)
         _add_case(suite, result.path, "pseudotest", outcome, message)
         root.append(_with_counts(suite))
     ET.indent(root)

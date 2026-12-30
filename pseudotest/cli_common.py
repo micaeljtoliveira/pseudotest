@@ -167,6 +167,8 @@ def add_failed_argument(parser: argparse.ArgumentParser) -> None:
         metavar="REPORT",
         help="Do not run the inputs that passed the last time that they are in the YAML report REPORT",
     )
+    # In the reports that this option can read
+    parser.set_defaults(reports_unfinished=True)
 
 
 def add_fail_fast_argument(parser: argparse.ArgumentParser) -> None:
@@ -196,7 +198,7 @@ def add_common_arguments(
     """
     add_logging_arguments(parser)
     # Those that only some commands have
-    parser.set_defaults(failed=None, fail_fast=False, matches=[])
+    parser.set_defaults(failed=None, fail_fast=False, matches=[], reports_unfinished=False)
     parser.add_argument("test_files", nargs="+", metavar="test_file", help="YAML files describing the tests to run")
     parser.add_argument(
         "-i",

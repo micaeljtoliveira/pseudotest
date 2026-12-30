@@ -413,7 +413,7 @@ class BuildComparator:
             scope = test_config.input_scope(input_name)
             needed = next((name for name in scope.get("DependsOn", []) if name in skipped), None)
             reason = test_config.disabled_reason(input_name)
-            if fail_fast and any(not result.passed for result in summary.inputs):
+            if not reason and fail_fast and any(not result.passed for result in summary.inputs):
                 reason = STOPPED
             elif needed and not reason:
                 reason = f"Input '{needed}', which it needs, {skipped[needed]}"
