@@ -1,4 +1,4 @@
-"""Commands run at the same time, for the test files that ``pseudotest-compare`` runs in parallel.
+"""Commands run at the same time, for the test files run in parallel, see :mod:`pseudotest.suite`.
 
 Each test file has its own process, as the state of the YAML reader, of the logging and of the signals is not shared
 safely between threads, and an executable that ends the process only stops its own test file.

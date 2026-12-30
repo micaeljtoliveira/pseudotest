@@ -501,6 +501,8 @@ class TestExecution:
         pid_file = ws.work_root / "pid"
         while not (pid_file.exists() and pid_file.read_text()):
             time.sleep(0.02)
+        # The executable can run before Popen returns in the command, which then does not know it yet
+        time.sleep(0.2)
         process.send_signal(number)
         assert process.wait(10) == 128 + number
         # The working directory is removed too
@@ -634,6 +636,14 @@ class TestMPI:
         ws.mock()
         ws.config("Name: Serial\nExecutable: mock.py\nInputs:\n  input.txt:\n    Processors: 4\n")
         assert ws.run().rc == ExitCode.OK
+
+    @pytest.mark.parametrize(
+        ("options", "limit"), [("--timeout-factor=0.5", "0.1"), ("--timeout-factor=2 --timeout=9", "0.4")]
+    )
+    def test_timeout_factor(self, ws, options, limit):
+        ws.mock(sleep=30)
+        ws.config("Name: Test\nExecutable: mock.py\nTimeout: 0.2\nInputs:\n  input.txt:\n")
+        assert f"timed out after {limit} s" in ws.run(*options.split()).out
 
     def test_launcher_runs_executable(self, ws, monkeypatch):
         """A fake launcher records its process-count arguments, then runs the executable."""

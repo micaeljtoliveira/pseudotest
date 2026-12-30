@@ -31,6 +31,7 @@ class TestMain:
             update_mode=None,
             update_output=None,
             inputs=[],
+            check_only=False,
         )
 
     def test_short_options(self):
@@ -46,13 +47,14 @@ class TestMain:
             assert pseudotest.main(["test.yaml"]) == ExitCode.TEST_FAILURE
         runner_class.return_value.run.assert_called_once_with(
             "test.yaml",
-            ".",
+            None,
             preserve_workdir=False,
             timeout=600,
             report_file=None,
             update_mode=None,
             update_output=None,
             inputs=[],
+            check_only=False,
         )
 
 

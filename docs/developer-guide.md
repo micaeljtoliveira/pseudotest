@@ -8,6 +8,7 @@ test file format, the command-line options and the exit codes, which are not rep
 ```
 pseudotest/
   cli_common.py         # Options, logging set-up and error handling of the entry points
+  suite.py              # Runs of several test files, one after the other or at the same time
   cli_run.py            # Entry point: pseudotest
   cli_update.py         # Entry point: pseudotest-update
   cli_compare.py        # Entry point: pseudotest-compare
@@ -30,7 +31,7 @@ pseudotest/
   junit.py              # JUnit XML report of several test files
   build_comparator.py   # Comparison of the files written by two builds (BuildComparator)
   masks.py              # Text ignored by the comparison of two builds
-  workers.py            # Processes comparing several test files at the same time
+  workers.py            # Processes running several test files at the same time
   baseline_record.py    # Record of the outputs of a baseline: format, hashes and comparison
   config.py             # YAML loading, validation and writing, scope helpers, and broadcast expansion
   formatting.py         # Terminal output (match results, failed executions), colors, and indentation
@@ -81,8 +82,13 @@ tests/
    `RunSummary` of the run, which counts the failed executions and holds the `MatchResult` of every match. The
    entry points exit with its `exit_code`.
 
-`cli_run.run_tests()` calls it once per test file, each with its own `PseudoTestRunner`, and collects a `TestFileResult`
+The entry points give `suite.run_suite` a function that runs a test file: `cli_run.run_test`, with its own
+`PseudoTestRunner`, or `cli_compare.compare_builds`. It is called once per test file, and a `TestFileResult` is collected
 for each, from which the list of the test files and the JUnit report are written.
+
+With `--jobs`, `workers.run_commands` runs one process per test file, which writes its report and its `TestFileResult`
+to files of its own. The command prints and appends them in the order of the test files. When it is interrupted, it asks
+the processes to end, and each one stops its executable and removes its working directory.
 
 Key design choices:
 
@@ -108,10 +114,6 @@ Key design choices:
 
 The executor is told to keep the copy of the input, which is removed after the comparison, so that a program that writes
 its results over its input is compared too.
-
-With `--jobs`, `workers.run_commands` runs one process per test file, which writes its report and its outcome to files
-of its own. The command prints and appends them in the order of the test files. When it is interrupted, it asks the
-processes to end, and each one stops its executable and removes its working directory.
 
 ### Record of a baseline
 
@@ -151,7 +153,7 @@ User errors raise `UsageError` (a `CliError` with exit code 2):
 - `matchers.check_parameters`: no `file` or `directory`, and, for the built-in match types, missing, conflicting or
   invalid parameters.
 - `plugins.load_plugins`: missing plugin, or one that raises an exception or exits.
-- `TestConfig.select_inputs`: no input matches the patterns. This `NoInputError` is not an error for `cli_run.run_tests`
+- `TestConfig.select_inputs`: no input matches the patterns. This `NoInputError` is not an error for `suite.run_suite`
   if another test file has such an input.
 - `TestExecutor`: no `Executable`, executable missing or not executable, missing input or extra file, two files with the
   same name in the working directory. `check_files` finds them before the first input runs.
@@ -161,7 +163,7 @@ The keys, the parameters and the types of their values are in the tables of `sch
 change to add one, besides the reference. Handlers can rely on these checks.
 
 The entry points add their shared arguments with `cli_common.add_common_arguments`, and run the test with
-`cli_run.run_tests`, which passes the run to `cli_common.handle_errors`. It turns a `CliError` into its exit code with a
+`suite.run_suite`, which passes each run to `cli_common.handle_errors`. It turns a `CliError` into its exit code with a
 one-line `ERROR:` message, and any other exception, including a `SystemExit` that does not come from a signal, into
 `ExitCode.INTERNAL` (99). With `-vv`, the traceback is printed too. `config.write_file` raises a plain `CliError`, with
 the exit code `ExitCode.RUNTIME` (3).

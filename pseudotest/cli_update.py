@@ -14,10 +14,12 @@ The updated config is written back to the original file unless
 """
 
 import argparse
+from pathlib import Path
 
 from pseudotest.cli_common import add_common_arguments
-from pseudotest.cli_run import run_tests
+from pseudotest.cli_run import run_test
 from pseudotest.config_updater import UpdateMode
+from pseudotest.suite import run_suite
 
 
 def main(command_line_args: list[str] | None = None) -> int:
@@ -31,7 +33,8 @@ def main(command_line_args: list[str] | None = None) -> int:
     """
     argument_parser = argparse.ArgumentParser(
         prog="pseudotest-update",
-        description="Run regression tests and update the YAML config to fix match failures",
+        description="Run regression tests and update the YAML config to fix match failures. "
+        "A test_file can also be a directory, of which every YAML file is updated.",
     )
     # -t and -r select the update mode, so the timeout and the report only have long options
     add_common_arguments(argument_parser, timeout_flags=("--timeout",), report_flags=("--report",))
@@ -69,6 +72,8 @@ def main(command_line_args: list[str] | None = None) -> int:
         metavar="FILE",
         help="Write updated config to FILE instead of overwriting the original",
     )
-    parsed_args = argument_parser.parse_args(command_line_args)
-    [result] = run_tests([parsed_args.test_file], parsed_args, parsed_args.update_mode, parsed_args.output)
-    return result.exit_code
+    argument_parser.set_defaults(check=False)
+    args = argument_parser.parse_args(command_line_args)
+    if args.output and (len(args.test_files) > 1 or Path(args.test_files[0]).is_dir()):
+        argument_parser.error("--output needs a single test file")
+    return run_suite(run_test, args)

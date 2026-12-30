@@ -69,16 +69,16 @@ and checks that its second field is `-42.5000` within `1e-4`.
 
 | Command | Description |
 |---|---|
-| `pseudotest TEST_FILE... -D DIR` | Run the tests. Options: `-i PATTERN` select inputs, `-t` timeout per input (default 600 s), `-r FILE` append a YAML report, `--junit FILE` write a JUnit XML report, `-p` keep the working directory, `-v`/`-vv` more messages |
-| `pseudotest-update TEST_FILE -D DIR -t` | Run the test and set the tolerances of failing numeric matches |
-| `pseudotest-update TEST_FILE -D DIR -r` | Run the test and replace the reference values of failing matches |
-| `pseudotest-update TEST_FILE -D DIR -R` | Run the test and replace the reference values of all matches |
+| `pseudotest TEST_FILE... -D DIR` | Run the tests. Options: `-i PATTERN` select inputs, `-t` timeout per input (default 600 s), `-r FILE` append a YAML report, `--junit FILE` write a JUnit XML report, `-j N` run several test files at the same time, `--check` only check them, `-p` keep the working directory, `-v`/`-vv` more messages |
+| `pseudotest-update TEST_FILE... -D DIR -t` | Run the tests and set the tolerances of failing numeric matches |
+| `pseudotest-update TEST_FILE... -D DIR -r` | Run the tests and replace the reference values of failing matches |
+| `pseudotest-update TEST_FILE... -D DIR -R` | Run the tests and replace the reference values of all matches |
 | `pseudotest-compare TEST_FILE... -b DIR -c DIR` | Run the tests, or those of a directory, with two builds and check that their output files are identical. `-m FILE` gives the text to ignore, `-s` compares `stdout` and `stderr` too, `-j N` runs `N` test files at the same time |
 | `pseudotest-record write RECORD REPORT...` | Write a record of the outputs in the reports of `pseudotest-compare`; `check` compares later reports with it |
 
-`pseudotest-update` overwrites the test file, or writes to the file given by `-o FILE`. Matches marked
-`protected: true` are never updated. It also accepts `-p`, and `--timeout` and `--report` (long options only, as `-t`
-and `-r` select the update mode).
+`pseudotest-update` overwrites the test files, or writes a single one to the file given by `-o FILE`. Matches marked
+`protected: true` are never updated. It also accepts `-i`, `-j`, `--junit` and `-p`, and `--timeout` and `--report`
+(long options only, as `-t` and `-r` select the update mode).
 
 Exit codes: `0` all passed, `1` an execution or a match failed, or two builds or a record differ, `2` invalid file or
 command line, `3` a file cannot be written, `99` internal error.

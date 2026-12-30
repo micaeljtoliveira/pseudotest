@@ -96,7 +96,7 @@ class PseudoTestRunner:
         self,
         test_config: TestConfig,
         input_filename: str,
-        executable_directory: Path,
+        executable_directory: Path | None,
         work_dir: Path,
         timeout: float,
     ) -> dict[str, Any]:
@@ -149,25 +149,28 @@ class PseudoTestRunner:
     def run(
         self,
         test_file_path: str,
-        executable_directory: str,
+        executable_directory: str | None,
         preserve_workdir: bool,
         timeout: float,
         report_file: str | None = None,
         update_mode: UpdateMode | str | None = None,
         update_output: str | None = None,
         inputs: Sequence[str] = (),
+        check_only: bool = False,
     ) -> RunSummary:
         """Main entry point for running tests.
 
         Args:
             test_file_path: Path to YAML test configuration file
-            executable_directory: Directory containing executable binaries
+            executable_directory: Directory containing executable binaries, or None for the current directory and then
+                those of ``PATH``
             preserve_workdir: Whether to preserve temporary working directory
             timeout: Execution timeout in seconds
             report_file: Optional path to write a YAML execution report
             update_mode: Optional update mode, or its value (``"tolerance"``, ``"reference"`` or ``"reference_all"``)
             update_output: Optional alternative path for updated config file
             inputs: Names of the inputs to run, or patterns such as ``"water_*"`` (default: all of them)
+            check_only: Whether to only check the test file and the files it uses, except the executables
 
         Returns:
             The summary of the run, whose ``exit_code`` is the exit code of the command running the test
@@ -183,32 +186,21 @@ class PseudoTestRunner:
         test_config = open_test(test_config_file, (report_file, updated_file), self.colors)
         self.summary = RunSummary(test_config.name, enabled=test_config.enabled)
 
+        directory = None if executable_directory is None else Path(executable_directory)
         report_inputs: dict[str, Any] = {}
         if self.summary.enabled:
             test_config.validate()
             with load_plugins(test_config.directory / name for name in test_config.data.get("Plugins", [])):
-                matches = {name: self._parse_matches(test_config, name) for name in test_config.data["Inputs"]}
-                # Those that every input replaces must be valid too
-                shared_matches = parse_matches(test_config.data.get("Matches") or {}, "Matches")
-                if self.updater:
-                    self.updater.register([*matches.values(), shared_matches])
-                selected = select_inputs(test_config, inputs, self.executor, [Path(executable_directory)])
-                for name in selected:
-                    # The files of a disabled input can be missing
-                    if test_config.input_scope(name).get("Enabled", True):
-                        check_reference_files(matches[name], test_config.directory)
-
+                selected = self._check(test_config, inputs, [] if check_only else [directory])
+                if check_only:
+                    self.summary.inputs = [InputResult(name) for name in selected]
+                    print("The test file is valid")
+                    return self.summary
                 with working_directory(preserve_workdir) as work_dir:
                     print("Inputs:")
                     # All the inputs run in the same working directory
-                    for input_filename in selected:
-                        report_inputs[input_filename] = self._run_input(
-                            test_config,
-                            input_filename,
-                            Path(executable_directory),
-                            work_dir,
-                            timeout,
-                        )
+                    for name in selected:
+                        report_inputs[name] = self._run_input(test_config, name, directory, work_dir, timeout)
             self._print_summary()
         else:
             print("Test disabled: skipping test")
@@ -223,6 +215,22 @@ class PseudoTestRunner:
             ReportWriter.write(report_file, test_file_path, test_config.data, report_inputs)
 
         return self.summary
+
+    def _check(
+        self, test_config: TestConfig, patterns: Sequence[str], executable_directories: list[Path | None]
+    ) -> list[str]:
+        """Check the matches of the test and the files it uses, and return the inputs to run."""
+        matches = {name: self._parse_matches(test_config, name) for name in test_config.data["Inputs"]}
+        # Those that every input replaces must be valid too
+        shared_matches = parse_matches(test_config.data.get("Matches") or {}, "Matches")
+        if self.updater:
+            self.updater.register([*matches.values(), shared_matches])
+        selected = select_inputs(test_config, patterns, self.executor, executable_directories)
+        for name in selected:
+            # The files of a disabled input can be missing
+            if test_config.input_scope(name).get("Enabled", True):
+                check_reference_files(matches[name], test_config.directory)
+        return selected
 
     def _print_summary(self) -> None:
         """Print the numbers of failed executions, of matches, and of failed matches."""

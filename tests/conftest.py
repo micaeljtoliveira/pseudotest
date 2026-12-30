@@ -181,6 +181,8 @@ def ws(
     """A workspace for end-to-end tests, see :class:`Workspace`."""
     workspace = Workspace(tmp_path, capsys, caplog)
     monkeypatch.setattr(tempfile, "tempdir", str(workspace.work_root))
+    # For the processes of --jobs
+    monkeypatch.setenv("TMPDIR", str(workspace.work_root))
     return workspace
 
 

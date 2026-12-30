@@ -31,7 +31,10 @@ def open_test(test_file: Path, written_files: Iterable[str | Path | None], color
 
 
 def select_inputs(
-    test_config: TestConfig, patterns: Sequence[str], executor: TestExecutor, executable_directories: Iterable[Path]
+    test_config: TestConfig,
+    patterns: Sequence[str],
+    executor: TestExecutor,
+    executable_directories: Iterable[Path | None],
 ) -> list[str]:
     """Return the names of the inputs to run, after checking that the files they need exist.
 
@@ -39,13 +42,14 @@ def select_inputs(
         test_config: Test, whose inputs are valid
         patterns: Names of the inputs, or patterns, see :meth:`~pseudotest.config.TestConfig.select_inputs`
         executor: Executor of the inputs
-        executable_directories: Directories where each input is run from
+        executable_directories: Directories containing the executables, or None for the default ones. The executables
+            are not checked if there is none
 
     Raises:
         UsageError: If a file is missing, or no input is selected
     """
     names = test_config.select_inputs(patterns)
-    for directory in executable_directories:
-        for name in names:
-            executor.check_files(test_config.input_scope(name), Path(name), test_config.directory, directory)
+    directories = list(executable_directories)
+    for name in names:
+        executor.check_files(test_config.input_scope(name), Path(name), test_config.directory, directories)
     return names

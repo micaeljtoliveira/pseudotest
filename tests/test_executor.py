@@ -52,11 +52,27 @@ class TestResolveExecutable:
         monkeypatch.chdir(tmp_path)
         assert TestExecutor._resolve_executable(ChainMap({"Executable": "prog"}), Path("a.inp"), Path()) == path
 
+    def test_directories_of_path(self, tmp_path, program, monkeypatch):
+        """An installed program is not tested instead of a build that is missing."""
+        path = program("")
+        (tmp_path / "empty").mkdir()
+        monkeypatch.chdir(tmp_path / "empty")
+        monkeypatch.setenv("PATH", "..")
+        scope = ChainMap({"Executable": "prog"})
+        assert TestExecutor._resolve_executable(scope, Path("a.inp"), None).resolve() == path
+        with pytest.raises(UsageError, match="'prog' not available at prog$"):
+            TestExecutor._resolve_executable(scope, Path("a.inp"), Path())
+        with pytest.raises(UsageError, match="'./prog' not available at prog$"):
+            TestExecutor._resolve_executable(ChainMap({"Executable": "./prog"}), Path("a.inp"), None)
+        path.unlink()
+        with pytest.raises(UsageError, match="'prog' not available at prog nor in PATH$"):
+            TestExecutor._resolve_executable(scope, Path("a.inp"), None)
+
 
 class TestCheckFiles:
     def check(self, tmp_path, program, scope):
         program("")
-        TestExecutor().check_files(ChainMap({"Executable": "prog"}, scope), Path("input.txt"), tmp_path, tmp_path)
+        TestExecutor().check_files(ChainMap({"Executable": "prog"}, scope), Path("input.txt"), tmp_path, [tmp_path])
 
     def test_missing_input_file(self, tmp_path, program):
         with pytest.raises(UsageError, match="Input file not found"):
@@ -204,6 +220,13 @@ class TestBuildCommand:
         monkeypatch.setenv("MPIEXEC", mpiexec)
         command = TestExecutor._build_command(self.EXE, "input.txt", "argument", ChainMap({"Processors": 4}))
         assert command == [*launcher, self.EXE, "input.txt"]
+
+    @pytest.mark.parametrize("launcher", ["srun", "custom_mpi"])
+    def test_flag_of_the_launcher(self, monkeypatch, launcher):
+        monkeypatch.setenv("MPIEXEC", launcher)
+        monkeypatch.setenv("MPIEXEC_NUMPROC_FLAG", "--tasks")
+        command = TestExecutor._build_command(self.EXE, "inp", "rename", ChainMap({"Processors": 4}))
+        assert command == [launcher, "--tasks", "4", self.EXE]
 
     def test_arguments(self, monkeypatch):
         """The arguments come before the input file, so that the last one can be the option that takes it."""

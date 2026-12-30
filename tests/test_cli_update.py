@@ -28,13 +28,14 @@ def test_update_mode(flag, mode):
         assert pseudotest.update_main(["test.yaml", flag]) == ExitCode.OK
     runner_class.return_value.run.assert_called_once_with(
         "test.yaml",
-        ".",
+        None,
         preserve_workdir=False,
         timeout=600,
         report_file=None,
         update_mode=mode,
         update_output=None,
         inputs=[],
+        check_only=False,
     )
 
 
@@ -67,6 +68,7 @@ def test_options_passed_to_runner():
         update_mode=UpdateMode.REFERENCE,
         update_output="updated.yaml",
         inputs=["a*"],
+        check_only=False,
     )
 
 

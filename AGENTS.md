@@ -9,9 +9,9 @@ Instructions for coding agents working on this repository. They complement the
 files in a temporary working directory, and checks the files it writes against reference values, with tolerances for
 numbers. Four commands are installed:
 
-- `pseudotest`: run the test of a YAML test file;
-- `pseudotest-update`: run it and update the tolerances (`-t`) or the reference values (`-r`, `-R`) of the test file;
-- `pseudotest-compare`: run it with two builds and check that they write identical files;
+- `pseudotest`: run the tests of YAML test files;
+- `pseudotest-update`: run them and update the tolerances (`-t`) or the reference values (`-r`, `-R`) of the test files;
+- `pseudotest-compare`: run them with two builds and check that they write identical files;
 - `pseudotest-record`: write and check a record of the files written by a build, from the reports of
   `pseudotest-compare`.
 
@@ -34,6 +34,7 @@ coverage at 100%.
 
 ```
 CLI (cli_run.py / cli_update.py)        argument parsing; logging and error handling in cli_common.py (handle_errors)
+  ├─> run_suite()                       suite.py: several test files, with --jobs in a process each (workers.py)
   └─> PseudoTestRunner.run()            runner.py: one working directory shared by the inputs, run in order
         ├─> TestConfig                  config.py: YAML loading, validation and writing, scopes, broadcast
         │     └─> schema.py             keys, match parameters and the values they accept

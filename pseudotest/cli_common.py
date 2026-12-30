@@ -4,6 +4,7 @@ import argparse
 import io
 import logging
 import math
+import os
 import signal
 import sys
 import threading
@@ -120,6 +121,20 @@ def _positive_number(text: str) -> float:
     return int(value) if value.is_integer() else value
 
 
+def _jobs(text: str) -> int:
+    """Return the number of jobs given on the command line, 0 being one per processor."""
+    if not text.isdecimal():
+        raise argparse.ArgumentTypeError(f"{text!r} is not a positive integer or 0")
+    return int(text) or _available_processors()
+
+
+def _available_processors() -> int:
+    """Return the number of processors that the command can use, which a batch system can restrict."""
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1  # e.g. on macOS
+
+
 def add_logging_arguments(parser: argparse.ArgumentParser) -> None:
     """Add the options of all the commands to *parser*: the version and the verbosity."""
     parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
@@ -138,9 +153,8 @@ def add_common_arguments(
     timeout_flags: tuple[str, ...],
     report_flags: tuple[str, ...],
     directory: bool = True,
-    several_files: bool = False,
 ) -> None:
-    """Add the arguments shared by the commands to *parser*.
+    """Add the arguments shared by the commands that run tests to *parser*, see :mod:`pseudotest.suite`.
 
     The flags of the timeout and of the report differ between the commands, as ``-t`` and ``-r`` select the update mode
     of ``pseudotest-update``.
@@ -150,13 +164,9 @@ def add_common_arguments(
         timeout_flags: Flags of the timeout option
         report_flags: Flags of the report option
         directory: Whether to add the option giving the directory of the executables
-        several_files: Whether the command accepts several test files, as a list
     """
     add_logging_arguments(parser)
-    if several_files:
-        parser.add_argument("test_files", nargs="+", metavar="test_file", help="YAML files describing the tests to run")
-    else:
-        parser.add_argument("test_file", help="YAML file describing the test to run")
+    parser.add_argument("test_files", nargs="+", metavar="test_file", help="YAML files describing the tests to run")
     parser.add_argument(
         "-i",
         "--input",
@@ -167,7 +177,12 @@ def add_common_arguments(
         help="Only run the inputs whose name matches PATTERN, e.g. 'water_*' (can be repeated)",
     )
     if directory:
-        parser.add_argument("-D", "--directory", default=".", help="Directory containing the executables")
+        parser.add_argument(
+            "-D",
+            "--directory",
+            default=None,
+            help="Directory containing the executables (default: the current one, and then those of PATH)",
+        )
     parser.add_argument("-p", "--preserve", action="store_true", help="Preserve working directory after test")
     parser.add_argument(
         *timeout_flags,
@@ -177,5 +192,23 @@ def add_common_arguments(
         help="Execution timeout of each input without its own 'Timeout', in seconds (default: 600, i.e., 10 minutes)",
     )
     parser.add_argument(
+        "--timeout-factor",
+        type=_positive_number,
+        default=1,
+        metavar="FACTOR",
+        help="Multiply all the timeouts, including the 'Timeout' of the inputs, e.g. for a slow machine (default: 1)",
+    )
+    parser.add_argument(
+        "-j",
+        "--jobs",
+        type=_jobs,
+        default=1,
+        metavar="N",
+        help="Number of test files run at the same time, or 0 for one per available processor (default: 1)",
+    )
+    parser.add_argument(
         *report_flags, dest="report", default=None, metavar="FILE", help="Append a YAML execution report to FILE"
+    )
+    parser.add_argument(
+        "--junit", default=None, metavar="FILE", help="Write a JUnit XML report of all the test files to FILE"
     )

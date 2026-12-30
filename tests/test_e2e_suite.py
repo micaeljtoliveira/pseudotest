@@ -1,16 +1,18 @@
 """End-to-end tests of the selection of inputs, of the runs of several test files, of plugins and of JUnit reports."""
 
 import logging
+import re
 import signal
 import sys
 import xml.etree.ElementTree as ET
 from collections import ChainMap
 from contextlib import nullcontext
 from functools import partial, wraps
+from pathlib import Path
 
 import pytest
 
-from pseudotest import PseudoTestRunner, UsageError, main
+from pseudotest import PseudoTestRunner, UsageError, main, update_main
 from pseudotest.exceptions import ExitCode
 from pseudotest.matchers import match, register_match_handler, reserved_keys
 
@@ -121,11 +123,12 @@ class TestSeveralFiles:
             str(ws.config(text.format("Good", "-42.5"), "good.yaml")),
             str(ws.config(text.format("Bad", "-42"), "bad.yaml")),
             str(ws.config("Name: Invalid\nInput: {}\n", "invalid.yaml")),
+            str(ws.config(text.format("Also good", "-42.5"), "also_good.yaml")),
         ]
 
     @pytest.mark.parametrize(
         ("selected", "rc", "failed"),
-        [([0, 0], ExitCode.OK, 0), ([1, 0], ExitCode.TEST_FAILURE, 1), ([2, 1, 0], ExitCode.USAGE, 2)],
+        [([0, 3], ExitCode.OK, 0), ([1, 0], ExitCode.TEST_FAILURE, 1), ([2, 1, 0], ExitCode.USAGE, 2)],
     )
     def test_exit_code_is_the_worst(self, ws, selected, rc, failed):
         ws.mock()
@@ -137,6 +140,33 @@ class TestSeveralFiles:
         assert "***** Good *****" in result.out
         assert f"Total test files  : {len(selected):5}" in result.out
         assert f"Failed test files : {failed:5}" in result.out
+
+    @pytest.mark.parametrize("command", [main, update_main])
+    def test_jobs(self, ws, command):
+        """The outcome is the same as one after the other, with everything in the order of the files."""
+        ws.mock()
+        files = self.files(ws)
+        junit = ws.root / "junit.xml"
+        outcomes = []
+        for jobs in ("1", "4"):
+            args = ["-R", "--report"] if command is update_main else ["-r"]
+            args += [str(ws.report), "--junit", str(junit), "-D", str(ws.bin), "-j", jobs]
+            self.files(ws)
+            result = ws._call(command, [*files, *args])
+            assert result.rc == ExitCode.USAGE
+            updated = [Path(file).read_text() for file in files]
+            texts = [result.out, ws.report.read_text(), junit.read_text(), *updated]
+            outcomes.append([re.sub(r"\d+\.\d+(e-\d+)?s?\b|pseudotest_\w+", "", text) for text in texts])
+            assert ("-42.5" in updated[1]) == (command is update_main)
+            ws.report.unlink()
+        assert outcomes[0] == outcomes[1]
+
+    def test_updated_file_needs_a_single_test_file(self, ws, capsys):
+        for files in (self.files(ws), [str(ws.root)]):
+            with pytest.raises(SystemExit) as exit_info:
+                update_main([*files, "-r", "-o", str(ws.root / "new.yaml")])
+            assert exit_info.value.code == ExitCode.USAGE
+            assert "--output needs a single test file" in capsys.readouterr().err
 
     def test_no_summary_for_a_single_file(self, ws):
         ws.mock()
@@ -223,6 +253,50 @@ class TestSeveralFiles:
         result = ws.run("--junit", str(ws.root / "missing" / "junit.xml"), test_file=ws.root / "good.yaml")
         assert result.rc == ExitCode.RUNTIME
         assert "Cannot write" in result.log
+
+
+class TestCheck:
+    """The --check option."""
+
+    CONFIG = "Name: T\nExecutable: missing\nInputs:\n  input.txt:\n    Matches:\n      a: {file: f, KEYS}\n"
+
+    def test_valid(self, ws):
+        """The program does not have to be built."""
+        ws.config(self.CONFIG.replace("KEYS", "size: 1"))
+        result = ws.run("--check")
+        assert (result.rc, result.out) == (ExitCode.OK, "***** T *****\nThe test file is valid\n")
+        assert list(ws.work_root.iterdir()) == []
+
+    @pytest.mark.parametrize(
+        ("old", "new", "message"),
+        [
+            ("KEYS", "siz: 1", "Unknown match parameter 'siz'"),
+            ("KEYS", "reference_file: table", "Reference file not found"),
+            ("input.txt", "other.txt", "Input file not found"),
+            ("Executable: missing\n", "", "No 'Executable' defined"),
+        ],
+    )
+    def test_mistake(self, ws, old, new, message):
+        ws.config(self.CONFIG.replace(old, new).replace("KEYS", "size: 1"))
+        result = ws.run("--check")
+        assert result.rc == ExitCode.USAGE
+        assert message in result.log
+
+    @pytest.mark.parametrize(("pattern", "rc"), [("input*", ExitCode.OK), ("water*", ExitCode.USAGE)])
+    def test_selected_inputs(self, ws, pattern, rc):
+        """A test file without any of the selected inputs is not a mistake if another one has some."""
+        ws.input("other.in")
+        ws.config("Name: Other\nExecutable: missing\nInputs:\n  other.in:\n", "other.yaml")
+        ws.config(self.CONFIG.replace("KEYS", "size: 1"))
+        files = [str(ws.test_file), str(ws.root / "other.yaml")]
+        assert ws._call(main, [*files, "--check", "-i", pattern]).rc == rc
+
+    @pytest.mark.parametrize("option", ["--report", "--junit"])
+    def test_no_report(self, ws, capsys, option):
+        with pytest.raises(SystemExit) as exit_info:
+            ws.run("--check", option, "report")
+        assert exit_info.value.code == ExitCode.USAGE
+        assert "--check cannot be used with a report" in capsys.readouterr().err
 
 
 class TestPlugins:

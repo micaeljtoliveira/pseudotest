@@ -6,10 +6,12 @@ import signal
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 
 import pytest
 
-from pseudotest import cli_compare, compare_main
+from pseudotest import compare_main
+from pseudotest import suite as suite_module
 from pseudotest.exceptions import ExitCode
 from pseudotest.formatting import Colors
 
@@ -105,7 +107,7 @@ def test_directory_without_test_files(ws, suite):
 def test_one_job_per_available_processor(suite, monkeypatch, bound):
     """A batch system can bind the command to some of the processors, except on macOS."""
     jobs = []
-    monkeypatch.setattr(cli_compare, "run_commands", lambda commands, number, on_end: jobs.append(number))
+    monkeypatch.setattr(suite_module, "run_commands", lambda commands, number, on_end: jobs.append(number))
     monkeypatch.setattr(os, "cpu_count", lambda: 5)
     if bound:
         monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {2, 7}, raising=False)
@@ -126,14 +128,14 @@ def test_report_that_cannot_be_written(ws, suite, jobs):
 
 def test_many_files(ws, suite, monkeypatch):
     """The list of the test files is longer than what a system accepts as an argument."""
-    monkeypatch.setattr(cli_compare, "_WORKER", ["true"])
+    monkeypatch.setattr(suite_module, "_WORKER", ["true"])
     files = [ws.root / ("x" * 200) / f"{index}.yaml" for index in range(600)]
     result = suite("-j", "2", files=files)
     assert result.log.count("its process ended with code 0") == len(files)
 
 
 def test_colors_of_the_workers(suite, monkeypatch):
-    monkeypatch.setattr(cli_compare, "Colors", lambda: Colors(enabled=True))
+    monkeypatch.setattr(suite_module, "Colors", lambda: Colors(enabled=True))
     assert suite("-j", "2").out.count("[\033[32m OK \033[0m]") == 4
 
 
@@ -158,16 +160,46 @@ def test_worker(ws, suite, tmp_path):
         "inputs": [],
         "streams": False,
         "verbose": 0,
+        "timeout_factor": 1,
+        "junit": None,
     }
-    cli_compare.run_worker(path, json.dumps(options), "false", str(tmp_path / "outcome"))
-    assert json.loads((tmp_path / "outcome").read_text()) == {"path": path, "exit_code": 0, "inputs": 1}
+    suite_module.run_worker(
+        "pseudotest.cli_compare:compare_builds", path, json.dumps(options), "false", str(tmp_path / "outcome")
+    )
+    outcome = json.loads((tmp_path / "outcome").read_text())
+    assert outcome == {"path": path, "exit_code": 0, "inputs": 1, "error": None, "suite": None}
 
 
 def test_worker_that_stops(suite, monkeypatch):
-    monkeypatch.setattr(cli_compare, "_WORKER", [sys.executable, "-c", "raise SystemExit(7)"])
+    monkeypatch.setattr(suite_module, "_WORKER", [sys.executable, "-c", "raise SystemExit(7)"])
     result = suite("-j", "2")
     assert result.rc == ExitCode.INTERNAL
     assert result.log.count("its process ended with code 7") == 3
+
+
+@EACH_WAY
+def test_junit(ws, suite, jobs):
+    ws.executable("#!/bin/sh\nexit 1\n", "fails")
+    ws.executable("#!/bin/sh\nexit 1\n", "../new/fails")
+    ws.config("Name: D\nExecutable: fails\nInputs:\n  ../input.txt:\n", "suite/d.yaml")
+    ws.config("Name: E\nEnabled: false\n", "suite/e.yaml")
+    junit = ws.root / "junit.xml"
+    assert suite("-j", jobs, "--junit", str(junit)).rc == ExitCode.TEST_FAILURE
+    suites = ET.parse(junit).getroot()
+    counts = [[suite.get(key) for key in ("tests", "failures", "skipped")] for suite in suites]
+    assert counts == [["1", "0", "0"], ["1", "1", "0"], ["1", "0", "0"], ["2", "1", "0"], ["1", "0", "1"]]
+    case = suites[1][0]
+    assert case.get("classname") == f"{ws.root}/suite/b.yaml.b.in"
+    assert float(case.get("time")) > 0
+    assert case[0].get("message") == "f:1: first of 1 different lines"
+    assert case[0].text.splitlines()[1:] == ["  baseline  : '1'", "  candidate : '2'"]
+    assert "No input ran successfully" in suites[3][1][0].get("message")
+
+
+def test_timeout_factor(ws, suite):
+    ws.mock({"f": "1"}, name="same.py", sleep=30)
+    result = suite("--timeout-factor", "0.001", files=[ws.root / "suite" / "c.yml"])
+    assert "baseline timed out after 0.6 s" in result.out
 
 
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP])
